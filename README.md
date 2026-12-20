@@ -109,3 +109,6 @@ Add login and SSL before any exposure beyond your home network.
 ## Licence
 
 MIT © Rasel Mahmud. Part of the Kirra family by Kirra Sync AU.
+
+## v2 full-featured
+Admin login with first-run setup (no default password), real Samba share management, zero-config bundles (Nextcloud+OnlyOffice prewired, Immich, AdGuard), settings and audit log. App installs run via Docker; on Proxmox use a privileged LXC with nesting+keyctl.

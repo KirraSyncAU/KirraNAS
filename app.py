@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""KirraNAS v1 — NAS dashboard + app store on Debian. Python stdlib only.
+"""KirraNAS v2 — NAS dashboard + app store on Debian. Python stdlib only.
 
 Overview/storage/shares/users management (config-recorded, snippets for admin
 to apply) and a Docker Compose app store. We do not recreate Immich,
 Jellyfin, Nextcloud or OnlyOffice — KirraNAS installs and manages them.
 """
-import argparse, html, json, os, shutil, socket, subprocess, sys, time
+import argparse, hashlib, hmac, html, json, os, secrets, shutil, socket, subprocess, sys, time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -172,7 +173,7 @@ def add_share(form):
         return {"ok": False, "error": "name and path required"}
     cfg.setdefault("shares", []).append(share)
     if not DEMO: save_json(CONFIG_PATH, cfg)
-    snippet = smb_snippet(share) if share["protocol"] == "smb" else nfs_snippet(share)
+    audit("share.add",share["name"]); snippet = smb_snippet(share) if share["protocol"] == "smb" else nfs_snippet(share)
     where = "/etc/samba/smb.conf then: sudo systemctl restart smbd" if share["protocol"] == "smb" \
         else "/etc/exports then: sudo exportfs -ra"
     return {"ok": True, "message": f"Share recorded. Admin: add this to {where}\n\n{snippet}"}
@@ -185,6 +186,94 @@ def add_user(form):
     cfg.setdefault("users", []).append(user)
     if not DEMO: save_json(CONFIG_PATH, cfg)
     return {"ok": True, "message": f"User '{user['name']}' recorded ({user['role']}). Admin: create the system account with: sudo adduser {user['name']}"}
+
+# --- v2: auth, audit, bundles, real shares ---
+SESSIONS={}
+def hash_pw(pw,salt=None):
+    salt=salt or secrets.token_hex(16)
+    h=hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(salt),200000).hex()
+    return {"salt":salt,"hash":h}
+def check_pw(pw,rec):
+    return hmac.compare_digest(hash_pw(pw,rec["salt"])["hash"],rec["hash"])
+def admin_rec():
+    return None if DEMO else config().get("admin")
+def audit(action,detail=""):
+    if DEMO: return
+    cfg=config(); cfg.setdefault("audit",[]).append({"t":time.strftime("%Y-%m-%d %H:%M:%S"),"action":action,"detail":detail})
+    cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
+def bundle_compose(bundle_id):
+    if bundle_id=="nextcloud-onlyoffice":
+        secret=secrets.token_hex(16)
+        return f"""services:
+  nextcloud:
+    image: nextcloud:latest
+    ports: ["8080:80"]
+    environment: ["NEXTCLOUD_TRUSTED_DOMAINS=*","ONLYOFFICE_URL=http://onlyoffice:80"]
+    volumes: ["./nextcloud:/var/www/html"]
+    depends_on: [onlyoffice]
+    restart: unless-stopped
+  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    ports: ["8082:80"]
+    environment: ["JWT_ENABLED=true","JWT_SECRET={secret}"]
+    volumes: ["./onlyoffice-data:/var/www/onlyoffice/Data","./onlyoffice-logs:/var/log/onlyoffice"]
+    restart: unless-stopped
+# Prewired: in Nextcloud install ONLYOFFICE app, server http://onlyoffice:80, secret above.
+"""
+    if bundle_id=="immich":
+        pw=secrets.token_hex(12)
+        return f"""services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:release
+    ports: ["2283:2283"]
+    environment: ["DB_HOSTNAME=immich-db","DB_USERNAME=immich","DB_PASSWORD={pw}","DB_DATABASE_NAME=immich","REDIS_HOSTNAME=immich-redis","UPLOAD_LOCATION=/data"]
+    volumes: ["./library:/data"]
+    depends_on: [immich-db, immich-redis]
+    restart: unless-stopped
+  immich-db:
+    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+    environment: ["POSTGRES_USER=immich","POSTGRES_PASSWORD={pw}","POSTGRES_DB=immich"]
+    volumes: ["./pgdata:/var/lib/postgresql/data"]
+    restart: unless-stopped
+  immich-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+"""
+    if bundle_id=="adguard":
+        return """services:
+  adguard:
+    image: adguard/adguardhome:latest
+    ports: ["53:53/tcp","53:53/udp","3000:3000","8083:80"]
+    volumes: ["./work:/opt/adguardhome/work","./conf:/opt/adguardhome/conf"]
+    restart: unless-stopped
+"""
+    return None
+BUNDLES=[{"id":"nextcloud-onlyoffice","name":"Nextcloud + OnlyOffice","port":8080,"description":"Documents bundle, prewired."},
+{"id":"immich","name":"Immich Photos","port":2283,"description":"Photos bundle with database + redis."},
+{"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."}]
+def install_bundle(bundle_id):
+    text=bundle_compose(bundle_id)
+    if not text: return {"ok":False,"error":"unknown bundle"}
+    folder=APPS_DIR/bundle_id; folder.mkdir(parents=True,exist_ok=True)
+    compose=folder/"docker-compose.yml"; compose.write_text(text)
+    audit("bundle.install",bundle_id)
+    if shutil.which("docker") and not DEMO:
+        r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=600)
+        return {"ok":r.returncode==0,"message":f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"}
+    return {"ok":True,"message":f"Bundle compose written to {compose}"}
+def apply_smb_shares():
+    cfg=config(); shares=[x for x in cfg.get("shares",[]) if x.get("protocol")=="smb"]
+    text="# KirraNAS shares\n"+"\n".join(smb_snippet(x) for x in shares)
+    try:
+        d=Path("/etc/samba/smb.conf.d"); d.mkdir(parents=True,exist_ok=True)
+        (d/"kirranas.conf").write_text(text)
+        main=Path("/etc/samba/smb.conf")
+        if main.exists() and "kirranas.conf" not in main.read_text():
+            main.write_text(main.read_text()+"\ninclude = /etc/samba/smb.conf.d/kirranas.conf\n")
+        subprocess.run(["smbcontrol","all","reload-config"],capture_output=True,timeout=20)
+        return "Samba config written and reload requested."
+    except Exception as ex:
+        return f"Samba apply needs root/samba: {ex}. Snippet:\n{text}"
 
 def page():
     ov = overview(); cfg = config(); st = state().get("apps", {})
@@ -207,6 +296,7 @@ def page():
         apps += (f"<div class=card data-cat=\"{e(a.get('category',''))}\" data-search=\"{search_text}\"><h3>{e(a['name'])}</h3>"
                  f"<p>{e(a.get('description',''))}</p>"
                  f"<p class=muted>{e(a.get('category',''))} · Port {a['port']} · {status}</p>{btn}</div>")
+    bundles_html=''.join(f"<div class=card><h3>{b['name']}</h3><p>{b['description']}</p><p class=muted>Port {b['port']}</p><button onclick=bundle('{b['id']}')>Install bundle</button></div>" for b in BUNDLES)
     cats = sorted({a.get("category", "") for a in CATALOG})
     cat_opts = "".join(f"<option>{e(c)}</option>" for c in cats)
     return f"""<!doctype html><html><head><meta charset=utf-8><title>KirraNAS</title>
@@ -241,7 +331,7 @@ input,select{{padding:8px;border-radius:8px;border:1px solid #3d2d73;background:
 <p><input id=appSearch placeholder="Search apps…" oninput=filterApps()> <select id=appCat onchange=filterApps()><option value="">All categories</option>{cat_opts}</select></p>
 <div class=grid id=appGrid>{apps}</div>
 <p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Install writes a docker-compose.yml under apps/&lt;name&gt;/ and starts it if Docker is available.</p></section>
-<pre id=out></pre>
+<section><h2>Zero-config Bundles</h2><div class=grid>{bundles_html}</div></section><section><h2>Settings & Audit</h2><p class=muted><a href=/logout style=color:#e8b64c>Logout</a></p><pre>{e(chr(10).join(str(x) for x in config().get('audit',[])[-20:]) or 'No audit entries yet')}</pre></section><pre id=out></pre>
 <script>
 async function post(url, data) {{
   const r = await fetch(url, {{method:'POST', headers:{{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'}},
@@ -256,6 +346,7 @@ function filterApps() {{
     c.style.display = ((!cat || c.dataset.cat === cat) && c.dataset.search.includes(q)) ? '' : 'none';
   }});
 }}
+function bundle(id){{ if(confirm('Install bundle '+id+'?')) post('/api/bundles/'+id+'/install',{{}}); }}
 function act(id, action) {{ if (confirm(action + ' ' + id + '?')) post('/api/apps/' + id + '/' + action, {{}}); }}
 document.getElementById('shareForm').onsubmit = e => {{ e.preventDefault(); post('/api/shares', Object.fromEntries(new FormData(e.target))); }};
 document.getElementById('userForm').onsubmit = e => {{ e.preventDefault(); post('/api/users', Object.fromEntries(new FormData(e.target))); }};
@@ -267,8 +358,25 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj).encode()
         self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def authed(self):
+        if DEMO: return True
+        c=SimpleCookie(self.headers.get("Cookie",""))
+        tok=c["kirranas_session"].value if "kirranas_session" in c else ""
+        return tok in SESSIONS
+    def login_page(self,setup=False,err=""):
+        title="Create admin account" if setup else "KirraNAS login"
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px}}button{{background:#e8b64c;border:0;font-weight:700}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><h1>{title}</h1><p>{err}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
+        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
+        if path=="/logout":
+            c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""; SESSIONS.pop(tok,None)
+            self.send_response(302);self.send_header("Location","/login");self.end_headers();return
+        if not DEMO and path not in ("/login","/setup","/icon.webp"):
+            if not admin_rec(): return self.login_page(setup=True)
+            if not self.authed(): return self.login_page()
+        if path in ("/login","/setup"):
+            return self.login_page(setup=not admin_rec() and not DEMO)
         if path == "/":
             body = page().encode()
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -290,6 +398,21 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json({"error": "not found"}, 404)
     def do_POST(self):
+        path0=urlparse(self.path).path
+        if path0 in ("/login","/setup"):
+            length=int(self.headers.get("Content-Length",0)); form=parse_qs(self.rfile.read(length).decode())
+            user=form.get("username",[""])[0].strip(); pw=form.get("password",[""])[0]
+            cfg=config()
+            if path0=="/setup" and not cfg.get("admin"):
+                if len(pw)<8: return self.login_page(True,"Password at least 8 characters")
+                cfg["admin"]={"username":user,**hash_pw(pw)}; save_json(CONFIG_PATH,cfg); audit("admin.setup",user)
+            rec=cfg.get("admin")
+            if rec and user==rec["username"] and check_pw(pw,rec):
+                tok=secrets.token_urlsafe(32); SESSIONS[tok]=user; audit("login",user)
+                self.send_response(302);self.send_header("Location","/");self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
+            return self.login_page(False,"Invalid login")
+        if not DEMO and not self.authed():
+            return self.send_json({"ok":False,"error":"login required"},401)
         if self.headers.get("X-KirraNAS") != "1":
             return self.send_json({"ok": False, "error": "cross-site POST blocked"}, 403)
         length = int(self.headers.get("Content-Length", 0))
@@ -300,7 +423,11 @@ class Handler(BaseHTTPRequestHandler):
             app_id, action = parts[2], parts[3]
             if action == "install": return self.send_json(install_app(app_id))
             if action in ("start", "stop"): return self.send_json(app_action(app_id, action))
-        if path == "/api/shares": return self.send_json(add_share({k: v for k, v in form.items()}))
+        if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(install_bundle(parts[2]))
+        if path == "/api/shares":
+            r=add_share(form)
+            if r.get("ok"): r["message"]+="\n"+apply_smb_shares()
+            return self.send_json(r)
         if path == "/api/users": return self.send_json(add_user(form))
         return self.send_json({"ok": False, "error": "not found"}, 404)
 
