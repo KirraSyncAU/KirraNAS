@@ -66,9 +66,7 @@ EOF
 
 # Bake KirraNAS itself into the image (no config.json, no passwords).
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-tar --warning=no-file-changed --exclude='./.git' --exclude='./__pycache__' --exclude='./config.json' \
-    --exclude='./iso-build' -cf - -C "$REPO_DIR" . \
-  | tar -xf - -C config/includes.chroot/opt/kirranas
+cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_DIR"/LICENSE config/includes.chroot/opt/kirranas/ && cp -a "$REPO_DIR"/assets config/includes.chroot/opt/kirranas/
 
 cat > config/hooks/live/0100-kirranas.hook.chroot <<'EOF'
 #!/bin/sh
