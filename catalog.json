@@ -1,138 +1,158 @@
 {
-  "version": 1,
+  "version": 2,
   "note": "KirraNAS app catalog. Docker is the default install method; LXC is an advanced option; Kirra apps are built in.",
   "apps": [
     {
       "id": "immich",
       "name": "Immich",
       "category": "Photos",
-      "description": "Self-hosted photo and video backup with timeline, search and sharing.",
+      "description": "Self-hosted photo & video backup: automatic phone backup, timeline, face/object search, albums and sharing \u2014 a private Google Photos alternative.",
       "image": "ghcr.io/immich-app/immich-server:release",
       "port": 2283,
       "container_port": 2283,
       "volumes": [
         "./library:/usr/src/app/upload"
-      ]
+      ],
+      "website": "https://immich.app",
+      "logo_url": "https://cdn.simpleicons.org/immich"
     },
     {
       "id": "photoprism",
       "name": "PhotoPrism",
       "category": "Photos",
-      "description": "AI-powered photo library with browsing, search and maps.",
+      "description": "AI-powered photo library: browse, search, maps, face recognition and automatic tagging of your originals.",
       "image": "photoprism/photoprism:latest",
       "port": 2342,
       "container_port": 2342,
       "volumes": [
         "./originals:/photoprism/originals",
         "./storage:/photoprism/storage"
-      ]
+      ],
+      "website": "https://www.photoprism.app",
+      "logo_url": "https://cdn.simpleicons.org/photoprism"
     },
     {
       "id": "jellyfin",
       "name": "Jellyfin",
       "category": "Media",
-      "description": "Free media server for movies, TV and music on every device.",
+      "description": "Free open-source media server for movies, TV, music and live TV \u2014 stream to phones, TVs and browsers, no subscription.",
       "image": "jellyfin/jellyfin:latest",
       "port": 8096,
       "container_port": 8096,
       "volumes": [
         "./config:/config",
         "./media:/media"
-      ]
+      ],
+      "website": "https://jellyfin.org",
+      "logo_url": "https://cdn.simpleicons.org/jellyfin"
     },
     {
       "id": "plex",
       "name": "Plex",
       "category": "Media",
-      "description": "Polished media server and player apps for the whole family.",
+      "description": "Polished media server with excellent player apps for the whole family; some features need Plex Pass.",
       "image": "lscr.io/linuxserver/plex:latest",
       "port": 32400,
       "container_port": 32400,
       "volumes": [
         "./config:/config",
         "./media:/media"
-      ]
+      ],
+      "website": "https://www.plex.tv",
+      "logo_url": "https://cdn.simpleicons.org/plex"
     },
     {
       "id": "emby",
       "name": "Emby",
       "category": "Media",
-      "description": "Media server with live TV and DVR support.",
+      "description": "Media server with live TV, DVR recording and parental controls for movies, shows and music.",
       "image": "emby/embyserver:latest",
       "port": 8097,
       "container_port": 8096,
       "volumes": [
         "./config:/config",
         "./media:/media"
-      ]
+      ],
+      "website": "https://emby.media",
+      "logo_url": "https://cdn.simpleicons.org/emby"
     },
     {
       "id": "metube",
       "name": "MeTube",
       "category": "Media",
-      "description": "Simple web downloader for online video and audio.",
+      "description": "Simple web UI to download YouTube and other videos (yt-dlp) straight onto your NAS.",
       "image": "ghcr.io/alexta69/metube:latest",
       "port": 8087,
       "container_port": 8081,
       "volumes": [
         "./downloads:/downloads"
-      ]
+      ],
+      "website": "https://github.com/alexta69/metube",
+      "logo_url": "https://cdn.simpleicons.org/youtube"
     },
     {
       "id": "nextcloud",
       "name": "Nextcloud",
       "category": "Files & Documents",
-      "description": "Files, sync, sharing and collaboration \u2014 your own cloud.",
+      "description": "Private cloud for files, calendars, contacts and collaboration \u2014 sync and share like Dropbox/Google Drive, on your hardware.",
       "image": "nextcloud:latest",
       "port": 8080,
       "container_port": 80,
       "volumes": [
         "./data:/var/www/html"
-      ]
+      ],
+      "website": "https://nextcloud.com",
+      "logo_url": "https://cdn.simpleicons.org/nextcloud"
     },
     {
       "id": "onlyoffice",
       "name": "OnlyOffice",
       "category": "Files & Documents",
-      "description": "Document editor for Word, Excel and PowerPoint in the browser; pre-wired with Nextcloud in the Documents bundle.",
+      "description": "Online office suite: edit Word, Excel and PowerPoint documents in the browser, pairs with Nextcloud.",
       "image": "onlyoffice/documentserver:latest",
       "port": 8082,
       "container_port": 80,
       "volumes": [
         "./data:/var/www/onlyoffice/Data"
-      ]
+      ],
+      "website": "https://www.onlyoffice.com",
+      "logo_url": "https://cdn.simpleicons.org/onlyoffice"
     },
     {
       "id": "filebrowser",
       "name": "File Browser",
       "category": "Files & Documents",
-      "description": "Lightweight web file manager for your shares.",
+      "description": "Lightweight web file manager: browse, upload, download and share files on the NAS from any browser.",
       "image": "filebrowser/filebrowser:latest",
       "port": 8084,
       "container_port": 80,
       "volumes": [
         "./data:/srv",
         "./database:/database"
-      ]
+      ],
+      "website": "https://filebrowser.org",
+      "logo_url": "https://cdn.simpleicons.org/files"
     },
     {
       "id": "paperless",
       "name": "Paperless-ngx",
       "category": "Files & Documents",
-      "description": "Scan, OCR and organise documents with full-text search.",
+      "description": "Document management: scan bills/letters, OCR makes them searchable, auto-tags and files them.",
       "image": "ghcr.io/paperless-ngx/paperless-ngx:latest",
       "port": 8000,
       "container_port": 8000,
       "volumes": [
         "./data:/usr/src/paperless/data",
         "./media:/usr/src/paperless/media"
-      ]
+      ],
+      "website": "https://docs.paperless-ngx.com",
+      "logo_url": "https://cdn.simpleicons.org/paperlessngx"
     },
     {
       "id": "syncthing",
       "name": "Syncthing",
       "category": "Files & Documents",
-      "description": "Continuous peer-to-peer file synchronisation between devices.",
+      "description": "Continuous peer-to-peer file sync between your devices \u2014 no cloud, encrypted, works over LAN and internet.",
       "image": "syncthing/syncthing:latest",
       "port": 8384,
       "container_port": 8384,
@@ -143,13 +163,15 @@
         "22000:22000/tcp",
         "22000:22000/udp",
         "21027:21027/udp"
-      ]
+      ],
+      "website": "https://syncthing.net",
+      "logo_url": "https://cdn.simpleicons.org/syncthing"
     },
     {
       "id": "adguard",
       "name": "AdGuard Home",
       "category": "Network & Security",
-      "description": "Network-wide ad and tracker blocking DNS, auto-configured by KirraGate/KirraNAS.",
+      "description": "Network-wide DNS ad, tracker and malware blocking for every device \u2014 no per-device app needed.",
       "image": "adguard/adguardhome:latest",
       "port": 3000,
       "container_port": 3000,
@@ -162,13 +184,15 @@
         "53:53/udp",
         "8088:80/tcp"
       ],
-      "note": "DNS uses port 53; first-run setup on port 3000."
+      "note": "DNS uses port 53; first-run setup on port 3000.",
+      "website": "https://adguard.com/en/adguard-home/overview.html",
+      "logo_url": "https://cdn.simpleicons.org/adguard"
     },
     {
       "id": "pihole",
       "name": "Pi-hole",
       "category": "Network & Security",
-      "description": "Classic DNS ad-blocker for the whole network.",
+      "description": "The original DNS sinkhole: blocks ads and trackers network-wide with query logs and statistics.",
       "image": "pihole/pihole:latest",
       "port": 8081,
       "container_port": 80,
@@ -179,25 +203,29 @@
         "53:53/tcp",
         "53:53/udp"
       ],
-      "note": "DNS uses port 53 \u2014 choose AdGuard or Pi-hole, not both on one host."
+      "note": "DNS uses port 53 \u2014 choose AdGuard or Pi-hole, not both on one host.",
+      "website": "https://pi-hole.net",
+      "logo_url": "https://cdn.simpleicons.org/pihole"
     },
     {
       "id": "vaultwarden",
       "name": "Vaultwarden",
       "category": "Network & Security",
-      "description": "Lightweight Bitwarden-compatible password manager.",
+      "description": "Lightweight Bitwarden-compatible password manager server \u2014 official Bitwarden apps connect to your own vault.",
       "image": "vaultwarden/server:latest",
       "port": 8083,
       "container_port": 80,
       "volumes": [
         "./data:/data"
-      ]
+      ],
+      "website": "https://github.com/dani-garcia/vaultwarden",
+      "logo_url": "https://cdn.simpleicons.org/bitwarden"
     },
     {
       "id": "tailscale",
       "name": "Tailscale",
       "category": "Network & Security",
-      "description": "Secure mesh VPN to reach your NAS from anywhere.",
+      "description": "Mesh VPN built on WireGuard: reach your NAS securely from anywhere without port forwarding.",
       "image": "tailscale/tailscale:latest",
       "port": 41641,
       "container_port": 41641,
@@ -207,13 +235,15 @@
       "extra_ports": [
         "41641:41641/udp"
       ],
-      "note": "No web UI; authenticate with the login link in the container log."
+      "note": "No web UI; authenticate with the login link in the container log.",
+      "website": "https://tailscale.com",
+      "logo_url": "https://cdn.simpleicons.org/tailscale"
     },
     {
       "id": "wazuh",
       "name": "Wazuh",
       "category": "Network & Security",
-      "description": "SIEM/XDR security monitoring \u2014 manager, indexer and dashboard (advanced, 4 GB+ RAM).",
+      "description": "Open-source SIEM/XDR: security monitoring, file integrity, vulnerability detection. Needs 4GB+ RAM.",
       "image": "wazuh/wazuh-manager:4.9.2",
       "port": 5601,
       "container_port": 5601,
@@ -225,25 +255,29 @@
         "1515:1515/tcp",
         "514:514/udp"
       ],
-      "note": "Full stack needs indexer+dashboard services; KirraWatch/KirraGate one-click install generates the complete bundle."
+      "note": "Full stack needs indexer+dashboard services; KirraWatch/KirraGate one-click install generates the complete bundle.",
+      "website": "https://wazuh.com",
+      "logo_url": "https://cdn.simpleicons.org/wazuh"
     },
     {
       "id": "homeassistant",
       "name": "Home Assistant",
       "category": "Smart Home",
-      "description": "Open-source home automation hub for lights, sensors and more.",
+      "description": "Home automation hub: lights, sensors, climate and thousands of integrations, local-first.",
       "image": "ghcr.io/home-assistant/home-assistant:stable",
       "port": 8123,
       "container_port": 8123,
       "volumes": [
         "./config:/config"
-      ]
+      ],
+      "website": "https://www.home-assistant.io",
+      "logo_url": "https://cdn.simpleicons.org/homeassistant"
     },
     {
       "id": "qbittorrent",
       "name": "qBittorrent",
       "category": "Downloads",
-      "description": "Torrent client with a clean web interface.",
+      "description": "Torrent client with a clean web UI for downloading legal content to the NAS.",
       "image": "lscr.io/linuxserver/qbittorrent:latest",
       "port": 8085,
       "container_port": 8080,
@@ -253,13 +287,15 @@
       ],
       "environment": [
         "WEBUI_PORT=8080"
-      ]
+      ],
+      "website": "https://www.qbittorrent.org",
+      "logo_url": "https://cdn.simpleicons.org/qbittorrent"
     },
     {
       "id": "sonarr",
       "name": "Sonarr",
       "category": "Downloads",
-      "description": "Automatic TV series collection manager.",
+      "description": "TV series manager: monitors, organises and renames episodes automatically.",
       "image": "lscr.io/linuxserver/sonarr:latest",
       "port": 8989,
       "container_port": 8989,
@@ -267,13 +303,15 @@
         "./config:/config",
         "./media:/media",
         "./downloads:/downloads"
-      ]
+      ],
+      "website": "https://sonarr.tv",
+      "logo_url": "https://cdn.simpleicons.org/sonarr"
     },
     {
       "id": "radarr",
       "name": "Radarr",
       "category": "Downloads",
-      "description": "Automatic movie collection manager.",
+      "description": "Movie collection manager: monitors, organises and renames films automatically.",
       "image": "lscr.io/linuxserver/radarr:latest",
       "port": 7878,
       "container_port": 7878,
@@ -281,25 +319,29 @@
         "./config:/config",
         "./media:/media",
         "./downloads:/downloads"
-      ]
+      ],
+      "website": "https://radarr.video",
+      "logo_url": "https://cdn.simpleicons.org/radarr"
     },
     {
       "id": "prowlarr",
       "name": "Prowlarr",
       "category": "Downloads",
-      "description": "Indexer manager for Sonarr, Radarr and friends.",
+      "description": "Indexer manager that feeds Sonarr/Radarr from one place.",
       "image": "lscr.io/linuxserver/prowlarr:latest",
       "port": 9696,
       "container_port": 9696,
       "volumes": [
         "./config:/config"
-      ]
+      ],
+      "website": "https://prowlarr.com",
+      "logo_url": "https://cdn.simpleicons.org/prowlarr"
     },
     {
       "id": "gitea",
       "name": "Gitea",
       "category": "Developer",
-      "description": "Lightweight self-hosted Git service.",
+      "description": "Lightweight self-hosted Git service \u2014 repositories, issues and pull requests like GitHub, tiny footprint.",
       "image": "gitea/gitea:latest",
       "port": 3002,
       "container_port": 3000,
@@ -308,50 +350,58 @@
       ],
       "extra_ports": [
         "2222:22/tcp"
-      ]
+      ],
+      "website": "https://about.gitea.com",
+      "logo_url": "https://cdn.simpleicons.org/gitea"
     },
     {
       "id": "wordpress",
       "name": "WordPress",
       "category": "Developer",
-      "description": "The classic website and blog platform.",
+      "description": "The world's most popular website/blog platform. Pair with MariaDB.",
       "image": "wordpress:latest",
       "port": 8086,
       "container_port": 80,
       "volumes": [
         "./data:/var/www/html"
       ],
-      "note": "Needs a database \u2014 install MariaDB and set WORDPRESS_DB_HOST."
+      "note": "Needs a database \u2014 install MariaDB and set WORDPRESS_DB_HOST.",
+      "website": "https://wordpress.org",
+      "logo_url": "https://cdn.simpleicons.org/wordpress"
     },
     {
       "id": "uptimekuma",
       "name": "Uptime Kuma",
       "category": "Monitoring",
-      "description": "Self-hosted uptime monitoring with status pages and alerts.",
+      "description": "Uptime monitor with beautiful status pages and alerts for your services.",
       "image": "louislam/uptime-kuma:1",
       "port": 3003,
       "container_port": 3001,
       "volumes": [
         "./data:/app/data"
-      ]
+      ],
+      "website": "https://uptime.kuma.pet",
+      "logo_url": "https://cdn.simpleicons.org/uptimekuma"
     },
     {
       "id": "grafana",
       "name": "Grafana",
       "category": "Monitoring",
-      "description": "Dashboards and graphs for metrics and logs.",
+      "description": "Dashboards and graphs for metrics and logs from all your systems.",
       "image": "grafana/grafana:latest",
       "port": 3004,
       "container_port": 3000,
       "volumes": [
         "./data:/var/lib/grafana"
-      ]
+      ],
+      "website": "https://grafana.com",
+      "logo_url": "https://cdn.simpleicons.org/grafana"
     },
     {
       "id": "portainer",
       "name": "Portainer",
       "category": "Monitoring",
-      "description": "Web UI to manage Docker containers, images and stacks.",
+      "description": "Web UI to manage Docker containers, images, volumes and stacks visually.",
       "image": "portainer/portainer-ce:latest",
       "port": 9000,
       "container_port": 9000,
@@ -359,13 +409,15 @@
         "./data:/data",
         "/var/run/docker.sock:/var/run/docker.sock"
       ],
-      "note": "Mounts the Docker socket \u2014 admin-only access."
+      "note": "Mounts the Docker socket \u2014 admin-only access.",
+      "website": "https://www.portainer.io",
+      "logo_url": "https://cdn.simpleicons.org/portainer"
     },
     {
       "id": "mariadb",
       "name": "MariaDB",
       "category": "Database",
-      "description": "MySQL-compatible relational database.",
+      "description": "Popular open-source SQL database, MySQL-compatible \u2014 backend for WordPress and many apps.",
       "image": "mariadb:latest",
       "port": 3306,
       "container_port": 3306,
@@ -374,13 +426,15 @@
       ],
       "environment": [
         "MARIADB_ROOT_PASSWORD=CHANGE-ME"
-      ]
+      ],
+      "website": "https://mariadb.org",
+      "logo_url": "https://cdn.simpleicons.org/mariadb"
     },
     {
       "id": "postgresql",
       "name": "PostgreSQL",
       "category": "Database",
-      "description": "Advanced open-source relational database.",
+      "description": "Advanced open-source SQL database used by Immich, Paperless and many self-hosted apps.",
       "image": "postgres:latest",
       "port": 5432,
       "container_port": 5432,
@@ -389,85 +443,99 @@
       ],
       "environment": [
         "POSTGRES_PASSWORD=CHANGE-ME"
-      ]
+      ],
+      "website": "https://www.postgresql.org",
+      "logo_url": "https://cdn.simpleicons.org/postgresql"
     },
     {
       "id": "redis",
       "name": "Redis",
       "category": "Database",
-      "description": "In-memory data store and cache.",
+      "description": "In-memory cache/queue that speeds up Nextcloud, Immich and other apps.",
       "image": "redis:latest",
       "port": 6379,
       "container_port": 6379,
       "volumes": [
         "./data:/data"
-      ]
+      ],
+      "website": "https://redis.io",
+      "logo_url": "https://cdn.simpleicons.org/redis"
     },
     {
       "id": "ollama",
       "name": "Ollama",
       "category": "AI",
-      "description": "Run large language models locally with a simple API.",
+      "description": "Run large language models locally (Llama, Mistral\u2026) with a simple API. GPU recommended.",
       "image": "ollama/ollama:latest",
       "port": 11434,
       "container_port": 11434,
       "volumes": [
         "./data:/root/.ollama"
-      ]
+      ],
+      "website": "https://ollama.com",
+      "logo_url": "https://cdn.simpleicons.org/ollama"
     },
     {
       "id": "openwebui",
       "name": "Open WebUI",
       "category": "AI",
-      "description": "ChatGPT-style web interface for Ollama and other models.",
+      "description": "ChatGPT-style web interface for Ollama and other AI models, with users and history.",
       "image": "ghcr.io/open-webui/open-webui:main",
       "port": 3006,
       "container_port": 8080,
       "volumes": [
         "./data:/app/backend/data"
-      ]
+      ],
+      "website": "https://openwebui.com",
+      "logo_url": "https://cdn.simpleicons.org/openai"
     },
     {
       "id": "anythingllm",
       "name": "AnythingLLM",
       "category": "AI",
-      "description": "Chat with your documents using local or cloud models.",
+      "description": "Chat with your documents: private AI workspace with RAG over your files.",
       "image": "mintplexlabs/anythingllm:latest",
       "port": 3005,
       "container_port": 3001,
       "volumes": [
         "./storage:/app/server/storage"
-      ]
+      ],
+      "website": "https://anythingllm.com",
+      "logo_url": "https://cdn.simpleicons.org/anythingllm"
     },
     {
       "id": "kirraencode",
       "name": "KirraEncode",
       "category": "Kirra Built-in",
-      "description": "Safe multi-box x265 video encoding \u2014 originals untouched.",
+      "description": "Kirra built-in: safe multi-box x265 encoding, originals untouched, workers split by folder.",
       "image": "python:3.12-alpine",
       "port": 8765,
       "container_port": 8765,
       "volumes": [],
       "builtin": true,
-      "command": "python3 app.py"
+      "command": "python3 app.py",
+      "website": "https://github.com/raslmahmud/kirraencode",
+      "logo_url": ""
     },
     {
       "id": "kirrabackup",
       "name": "KirraBackup",
       "category": "Kirra Built-in",
-      "description": "Scheduled rclone backup for folders and Immich, with restore.",
+      "description": "Kirra built-in: scheduled rclone backup (incremental/full/mirror) with Immich preset and restore.",
       "image": "python:3.12-alpine",
       "port": 8766,
       "container_port": 8766,
       "volumes": [],
       "builtin": true,
-      "command": "python3 app.py"
+      "command": "python3 app.py",
+      "website": "https://github.com/KirraSyncAU/kirrabackup",
+      "logo_url": ""
     },
     {
       "id": "kirrawatch",
       "name": "KirraWatch",
       "category": "Kirra Built-in",
-      "description": "Firewall log dashboard for UDM, Sophos and generic syslog, with optional Wazuh.",
+      "description": "Kirra built-in: firewall log dashboard for UDM/Sophos syslog with alerts and optional Wazuh.",
       "image": "python:3.12-alpine",
       "port": 8767,
       "container_port": 8767,
@@ -477,7 +545,9 @@
       "extra_ports": [
         "5514:5514/udp",
         "5514:5514/tcp"
-      ]
+      ],
+      "website": "https://github.com/KirraSyncAU/KirraWatch",
+      "logo_url": ""
     }
   ]
 }

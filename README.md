@@ -116,3 +116,26 @@ MIT © Rasel Mahmud. Part of the Kirra family by Kirra Sync AU.
 
 ## v2 full-featured
 Admin login with first-run setup (no default password), real Samba share management, zero-config bundles (Nextcloud+OnlyOffice prewired, Immich, AdGuard), settings and audit log. App installs run via Docker; on Proxmox use a privileged LXC with nesting+keyctl.
+
+## v4: logos, profile, graphs, more distros
+App Store cards show official app logos (Simple Icons CDN, initial-letter
+fallback offline), richer descriptions and official website links.
+Click your name in the top bar for **My Profile**: display name, email,
+theme accent and password change. Dashboard widgets include CPU/memory
+and network history graphs (server-side ring buffer, ~15 min) and a
+storage donut.
+
+### Distro support matrix
+| Distro | Installer | Notes |
+|---|---|---|
+| Debian 12+ | ✅ first-class | ISO is Debian-based |
+| Ubuntu 22.04+ | ✅ first-class | apt |
+| Linux Mint 21+ | ✅ first-class | apt (Ubuntu base) |
+| Fedora / RHEL / Rocky / Alma | ⚠️ best-effort | dnf; Docker via get.docker.com |
+| Arch / Manjaro | ⚠️ best-effort | pacman (`python` package) |
+| openSUSE | ⚠️ best-effort | zypper |
+| Other | manual | needs only Python 3.10+: `python3 app.py` |
+
+The curl installer auto-detects the distro from `/etc/os-release`.
+Full experience (ISO, disk setup RAID/ZFS/btrfs, Samba, Docker apps)
+is Debian; on Mint/Ubuntu the script install gives the same dashboard.

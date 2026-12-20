@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""KirraNAS v2 — NAS dashboard + app store on Debian. Python stdlib only.
+"""KirraNAS v4 — NAS dashboard + app store on Debian. Python stdlib only.
 
 Overview/storage/shares/users management (config-recorded, snippets for admin
 to apply) and a Docker Compose app store. We do not recreate Immich,
 Jellyfin, Nextcloud or OnlyOffice — KirraNAS installs and manages them.
 """
-import argparse, hashlib, hmac, html, json, os, secrets, shutil, socket, subprocess, sys, time
+import argparse, collections, hashlib, hmac, html, json, os, secrets, shutil, socket, subprocess, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +16,8 @@ CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 APPS_DIR = ROOT / "apps"
 DEMO = False
+HISTORY = collections.deque(maxlen=180)  # ~15 min at 5s samples
+_LAST_NET = {}
 
 CATALOG_PATH = ROOT / "catalog.json"
 _FALLBACK = [{"id": "jellyfin", "name": "Jellyfin", "category": "Media", "port": 8096,
@@ -117,8 +119,20 @@ def overview():
         net_rx, net_tx = rx, tx
     except Exception:
         pass
+    now = time.time(); rx_rate = tx_rate = None
+    if net_rx is not None and _LAST_NET.get("t"):
+        dt = max(now - _LAST_NET["t"], 0.1)
+        rx_rate = max(net_rx - _LAST_NET["rx"], 0) / dt
+        tx_rate = max(net_tx - _LAST_NET["tx"], 0) / dt
+    if net_rx is not None:
+        _LAST_NET.update(t=now, rx=net_rx, tx=net_tx)
+    mem_pct = round((mem_total - mem_avail) / mem_total * 100, 1) if mem_total and mem_avail else None
+    sample = {"t": int(now), "cpu": cpu, "mem": mem_pct, "rx": rx_rate, "tx": tx_rate}
+    if not HISTORY or now - HISTORY[-1]["t"] >= 4:
+        HISTORY.append(sample)
     return {"hostname": socket.gethostname(), "cpu_pct": cpu, "cores": os.cpu_count(),
-            "net_rx": net_rx, "net_tx": net_tx,
+            "net_rx": net_rx, "net_tx": net_tx, "net_rx_rate": rx_rate, "net_tx_rate": tx_rate,
+            "mem_pct": mem_pct, "history": list(HISTORY),
             "mem_total": mem_total, "mem_used": (mem_total - mem_avail) if mem_total and mem_avail else None,
             "uptime_s": uptime, "volumes": vols,
             "docker": bool(shutil.which("docker")), "demo": DEMO}
@@ -207,6 +221,30 @@ def check_pw(pw,rec):
     return hmac.compare_digest(hash_pw(pw,rec["salt"])["hash"],rec["hash"])
 def admin_rec():
     return None if DEMO else config().get("admin")
+def profile():
+    rec = admin_rec() or {}
+    return {"username": rec.get("username", "admin"), "display_name": rec.get("display_name", ""),
+            "email": rec.get("email", ""), "accent": rec.get("accent", "#e8b64c")}
+def update_profile(form):
+    if DEMO: return {"ok": True, "message": "Demo: profile not saved."}
+    cfg = config(); rec = cfg.get("admin")
+    if not rec: return {"ok": False, "error": "no admin account"}
+    rec["display_name"] = form.get("display_name", [""])[0].strip()[:80]
+    rec["email"] = form.get("email", [""])[0].strip()[:120]
+    accent = form.get("accent", ["#e8b64c"])[0].strip()
+    if accent in ("#e8b64c", "#7c5cff", "#2ec4b6", "#ef476f", "#4cc9f0", "#90be6d"):
+        rec["accent"] = accent
+    save_json(CONFIG_PATH, cfg); audit("profile.update", rec["username"])
+    return {"ok": True, "message": "Profile saved."}
+def change_password(form):
+    if DEMO: return {"ok": True, "message": "Demo: password not changed."}
+    cfg = config(); rec = cfg.get("admin")
+    if not rec: return {"ok": False, "error": "no admin account"}
+    cur = form.get("current", [""])[0]; new = form.get("new", [""])[0]
+    if not check_pw(cur, rec): return {"ok": False, "error": "Current password is wrong."}
+    if len(new) < 8: return {"ok": False, "error": "New password at least 8 characters."}
+    rec.update(hash_pw(new)); save_json(CONFIG_PATH, cfg); audit("profile.password", rec["username"])
+    return {"ok": True, "message": "Password changed."}
 def audit(action,detail=""):
     if DEMO: return
     cfg=config(); cfg.setdefault("audit",[]).append({"t":time.strftime("%Y-%m-%d %H:%M:%S"),"action":action,"detail":detail})
@@ -357,13 +395,18 @@ def page(username="admin"):
         initial = e(a["name"][:1].upper())
         color = palette[sum(a["id"].encode()) % len(palette)]
         search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
+        logo = a.get("logo_url", "")
+        logo_img = (f"<img class=applogo src=\"{e(logo)}\" alt=\"\" loading=lazy "
+                    f"onerror=\"this.remove()\">") if logo else ""
+        site = a.get("website", "")
+        site_link = f"<a class=sitelink href=\"{e(site)}\" target=_blank rel=noopener>Official site ↗</a>" if site else ""
         apps += (f"<div class=appcard data-cat=\"{e(a.get('category',''))}\" data-search=\"{search_text}\">"
-                 f"<div class=apphead><div class=appicon style='background:{color}'>{initial}</div>"
+                 f"<div class=apphead><div class=appicon style='background:{color}'>{initial}{logo_img}</div>"
                  f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · Port {a['port']}</p></div>"
                  f"<span class='dot {dot}' title='{status}'></span></div>"
                  f"<p class=desc>{e(a.get('description',''))}</p>"
                  f"<p class=muted>{status}{' · Built-in' if a.get('builtin') else ''}</p>"
-                 f"<div class=btnrow>{btn}{open_btn}</div></div>")
+                 f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
     bundles_html = ''.join(
         f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
@@ -399,7 +442,7 @@ background:rgba(18,8,38,.66);backdrop-filter:blur(16px);border:1px solid rgba(25
 .big{font-size:30px;font-weight:750}.muted{color:#b9aede}.bar{background:rgba(255,255,255,.14);border-radius:6px;height:10px;min-width:110px;margin:8px 0}
 .bar div{background:linear-gradient(90deg,#7c5cff,#e8b64c);height:10px;border-radius:6px;transition:width .5s}
 .quick{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
-button{background:#e8b64c;color:#241a45;border:0;border-radius:9px;padding:8px 14px;font-weight:650;cursor:pointer}
+button{background:__ACCENT__;color:#241a45;border:0;border-radius:9px;padding:8px 14px;font-weight:650;cursor:pointer}
 button:hover{filter:brightness(1.07)}button.ghost{background:rgba(255,255,255,.12);color:#f6f2ff;border:1px solid rgba(255,255,255,.2)}
 .win{position:fixed;z-index:300;background:rgba(24,14,52,.96);border:1px solid rgba(255,255,255,.18);border-radius:16px;overflow:hidden;
 box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column;min-width:340px;min-height:240px}
@@ -422,14 +465,14 @@ form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12
 .appcard.bundle{border-color:rgba(232,182,76,.55);background:rgba(232,182,76,.08)}
 .apphead{display:flex;gap:11px;align-items:center}.apphead h3{margin:0}.apphead p{margin:2px 0}
 .appicon{width:46px;height:46px;flex:0 0 46px;border-radius:13px;display:grid;place-items:center;font-size:22px;font-weight:800;color:#fff;box-shadow:0 8px 20px rgba(0,0,0,.35)}
-.desc{min-height:42px;color:#e4dcff}.btnrow{display:flex;gap:8px;flex-wrap:wrap}
+.desc{min-height:42px;color:#e4dcff}.appicon{position:relative;overflow:hidden}.applogo{position:absolute;inset:7px;width:32px;height:32px;object-fit:contain;background:rgba(255,255,255,.92);border-radius:8px;padding:3px}.sitelink{color:#e8b64c;font-size:13px;font-weight:650;text-decoration:none;align-self:center}canvas.graph{width:100%;height:90px;display:block}canvas.donut{width:110px;height:110px;display:block;margin:auto}.btnrow{display:flex;gap:8px;flex-wrap:wrap}
 .dot{margin-left:auto;width:11px;height:11px;border-radius:50%}.dot.on{background:#2ee66b}.dot.mid{background:#e8b64c}.dot.off{background:#6f6395}
 pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:10px;max-height:320px;overflow:auto}
 #toast{position:fixed;right:16px;bottom:64px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
 @media(max-width:760px){#desktop{left:0;padding:14px 14px 70px 82px}.win.max{left:78px}}
 </style></head><body>
 <div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO__
-<span class=sp></span><span id=clock></span><span class=pill>👤 __USER__</span><a href=/logout>Logout</a></div>
+<span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
 <button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks')"><span class=ic>💾</span>Storage</button>
@@ -449,6 +492,9 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <div class=widget><h3>Network</h3><div class=big id=wNet>↓ __NETRX__</div><span class=muted id=wNetTxt>↑ __NETTX__ · since boot</span></div>
 <div class=widget><h3>Apps</h3><div class=big id=wApps>__RUNNING__ running</div><span class=muted>__INSTALLED__ installed · 35 in catalog</span></div>
 <div class=widget><h3>System</h3><div class=big>__UPTIME__h</div><span class=muted>uptime · Docker __DOCKER__</span></div>
+<div class=widget style="grid-column:span 2"><h3>CPU & Memory history</h3><canvas class=graph id=gCpu width=520 height=110></canvas><span class=muted><span style="color:#e8b64c">— CPU %</span> · <span style="color:#4cc9f0">— Memory %</span> · last ~15 min</span></div>
+<div class=widget style="grid-column:span 2"><h3>Network history</h3><canvas class=graph id=gNet width=520 height=110></canvas><span class=muted id=gNetTxt><span style="color:#2ee66b">— Download</span> · <span style="color:#ef476f">— Upload</span></span></div>
+<div class=widget><h3>Storage use</h3><canvas class=donut id=gStore width=220 height=220></canvas><span class=muted id=gStoreTxt>__STORETXT__</span></div>
 </div>
 <div class=quick>
 <button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
@@ -512,6 +558,19 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button>Save settings</button></form>
 <h3>About</h3><p class=muted>KirraNAS web desktop · LAN-only, do not port-forward · Docker __DOCKER__</p></template>
 
+<template id=tpl-profile><h2>My Profile</h2>
+<p class=muted>Signed in as <b>__USER__</b> · session via secure cookie · __HOST__</p>
+<form id=profileForm>
+<p><label>Display name<br><input name=display_name size=36 value="__DISPLAY__" placeholder="Your name"></label></p>
+<p><label>Email<br><input name=email type=email size=36 value="__EMAIL__" placeholder="you@example.com"></label></p>
+<p><label>Theme accent<br><select name=accent>__ACCENT_OPTS__</select></label></p>
+<button>Save profile</button></form>
+<h3>Change password</h3>
+<form id=passwordForm>
+<p><label>Current password<br><input name=current type=password required></label></p>
+<p><label>New password (min 8)<br><input name=new type=password required></label></p>
+<button>Change password</button></form></template>
+
 <template id=tpl-audit><h2>Audit Log</h2><pre>__AUDIT__</pre></template>
 
 <script>
@@ -560,6 +619,8 @@ function wireForms(root){const q=s=>root.querySelector(s);
 if(q('#poolForm'))q('#poolForm').onsubmit=e=>{e.preventDefault();if(confirm('This FORMATS selected disks. Continue?'))post('/api/pool',Object.fromEntries(new FormData(e.target)));};
 if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
 if(q('#userForm'))q('#userForm').onsubmit=e=>{e.preventDefault();post('/api/users',Object.fromEntries(new FormData(e.target)));};
+if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
+if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
 function filterApps(){const q=document.getElementById('appSearch').value.toLowerCase();const cat=document.getElementById('appCat').value;
 document.querySelectorAll('#appGrid .appcard').forEach(c=>{c.style.display=(!cat||c.dataset.cat===cat)&&c.dataset.search.includes(q)?'':'none';});}
@@ -575,7 +636,24 @@ document.getElementById('wStoreBar').style.width=v.pct+'%';document.getElementBy
 if(ov.net_rx!=null){document.getElementById('wNet').textContent='↓ '+fmt(ov.net_rx);
 document.getElementById('wNetTxt').textContent='↑ '+fmt(ov.net_tx)+' · since boot';}
 document.getElementById('wApps').textContent=apps.filter(a=>a.running).length+' running';
+const hist=ov.history||[];drawGraph('gCpu',[hist.map(h=>h.cpu),hist.map(h=>h.mem)],['#e8b64c','#4cc9f0'],100);
+drawGraph('gNet',[hist.map(h=>h.rx),hist.map(h=>h.tx)],['#2ee66b','#ef476f']);
+if(ov.net_rx_rate!=null)document.getElementById('gNetTxt').innerHTML='<span style="color:#2ee66b">— Download '+fmt(ov.net_rx_rate)+'/s</span> · <span style="color:#ef476f">— Upload '+fmt(ov.net_tx_rate)+'/s</span>';
+const vv=(ov.volumes||[])[0];if(vv&&vv.total)drawDonut(vv.pct);
 }catch(e){}}
+function drawGraph(id,series,colors,maxV){const c=document.getElementById(id);if(!c)return;const x=c.getContext('2d');
+const W=c.width,H=c.height;x.clearRect(0,0,W,H);x.strokeStyle='rgba(255,255,255,.14)';x.lineWidth=1;
+for(let i=1;i<4;i++){x.beginPath();x.moveTo(0,H*i/4);x.lineTo(W,H*i/4);x.stroke();}
+series.forEach((data,si)=>{if(data.length<2)return;const max=maxV||Math.max(...data.filter(v=>v!=null),1);
+x.strokeStyle=colors[si];x.lineWidth=2.4;x.beginPath();let started=false;
+data.forEach((v,i)=>{if(v==null)return;const px=i/(Math.max(data.length-1,1))*(W-8)+4,py=H-6-(v/max)*(H-16);
+started?x.lineTo(px,py):x.moveTo(px,py);started=true;});x.stroke();
+x.lineTo(W-4,H-4);x.lineTo(4,H-4);x.closePath();x.fillStyle=colors[si]+'2e';x.fill();});}
+function drawDonut(pct){const c=document.getElementById('gStore');if(!c)return;const x=c.getContext('2d');
+x.clearRect(0,0,220,220);x.lineWidth=30;x.strokeStyle='rgba(255,255,255,.14)';
+x.beginPath();x.arc(110,110,82,0,7);x.stroke();x.strokeStyle='#e8b64c';x.lineCap='round';
+x.beginPath();x.arc(110,110,82,-Math.PI/2,-Math.PI/2+Math.PI*2*Math.min(pct,100)/100);x.stroke();
+x.fillStyle='#f6f2ff';x.font='bold 40px system-ui';x.textAlign='center';x.fillText(pct+'%',110,124);}
 refresh();setInterval(refresh,10000);
 </script></body></html>"""
     mem_pct = round(ov["mem_used"] / ov["mem_total"] * 100) if ov.get("mem_total") and ov.get("mem_used") else 0
@@ -592,6 +670,9 @@ refresh();setInterval(refresh,10000);
             "__NETRX__": fmt_bytes(ov.get("net_rx")), "__NETTX__": fmt_bytes(ov.get("net_tx")),
             "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
             "__BUNDLES__": bundles_html, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
+            "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
+            "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
+                [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),
             "__WEBMIN__": e(links["webmin"]), "__COCKPIT__": e(links["cockpit"]), "__CASAOS__": e(links["casaos"])}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
@@ -637,11 +718,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "no icon"}, 404)
         elif path == "/api/overview":
             self.send_json(overview())
+        elif path == "/api/profile":
+            self.send_json(profile())
         elif path == "/api/disks":
             self.send_json(detect_disks())
         elif path == "/api/apps":
             st = state().get("apps", {})
-            self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin")}, **st.get(a["id"], {"installed": False, "running": False})}
+            self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin", "logo_url", "website")}, **st.get(a["id"], {"installed": False, "running": False})}
                             for a in CATALOG])
         else:
             self.send_json({"error": "not found"}, 404)
@@ -677,6 +760,8 @@ class Handler(BaseHTTPRequestHandler):
             if r.get("ok"): r["message"]+="\n"+apply_smb_shares()
             return self.send_json(r)
         if path == "/api/users": return self.send_json(add_user(form))
+        if path == "/api/profile": return self.send_json(update_profile(form))
+        if path == "/api/profile/password": return self.send_json(change_password(form))
         if path == "/api/pool": return self.send_json(create_pool(form))
         if path == "/api/settings":
             cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cockpit", "casaos")}
@@ -693,6 +778,12 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     args = ap.parse_args()
     DEMO = args.demo
+    def _sampler():
+        while True:
+            try: overview()
+            except Exception: pass
+            time.sleep(5)
+    threading.Thread(target=_sampler, daemon=True).start()
     print(f"KirraNAS on http://{args.host}:{args.port}/ {'(demo)' if DEMO else ''}")
     ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
 

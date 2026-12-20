@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# KirraNAS installer for Debian/Ubuntu (CasaOS-style one-liner).
+# KirraNAS installer (CasaOS-style one-liner). Supported: Debian, Ubuntu, Linux Mint (apt);
+# best-effort: Fedora/RHEL/Rocky/Alma (dnf), Arch/Manjaro (pacman), openSUSE (zypper).
 #
 #   curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
 #   curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash -s -- --with-docker
@@ -23,7 +24,7 @@ EXTRA_PKGS=""
 
 usage() {
   cat <<EOF
-$APP_NAME installer (Debian/Ubuntu)
+$APP_NAME installer (Debian/Ubuntu/Mint; best-effort Fedora/RHEL, Arch, openSUSE)
 
 Usage:
   install.sh [--with-docker|--no-docker] [--branch NAME] [--dry-run]
@@ -89,17 +90,51 @@ uninstall() {
 }
 [ "$UNINSTALL" = 1 ] && uninstall
 
-if ! command -v apt-get >/dev/null 2>&1 && [ "$DRY_RUN" = 0 ]; then
-  echo "This installer targets Debian/Ubuntu (apt-get not found)." >&2
-  echo "Manual install: git clone https://github.com/$REPO.git && cd $APP && python3 app.py" >&2
+# --- Distro detection: apt family first-class, others best-effort
+DISTRO_ID="unknown"; DISTRO_LIKE=""
+if [ -r /etc/os-release ]; then
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  DISTRO_ID="${ID:-unknown}"; DISTRO_LIKE="${ID_LIKE:-}"
+fi
+PKG=""
+case " $DISTRO_ID $DISTRO_LIKE " in
+  *" debian "*|*" ubuntu "*|*" linuxmint "*) PKG="apt" ;;
+  *" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) PKG="dnf" ;;
+  *" arch "*|*" manjaro "*) PKG="pacman" ;;
+  *" suse "*|*" opensuse "*) PKG="zypper" ;;
+esac
+[ -n "$PKG" ] || { command -v apt-get >/dev/null 2>&1 && PKG="apt"; }
+[ -n "$PKG" ] || { command -v dnf >/dev/null 2>&1 && PKG="dnf"; }
+[ -n "$PKG" ] || { command -v pacman >/dev/null 2>&1 && PKG="pacman"; }
+[ -n "$PKG" ] || { command -v zypper >/dev/null 2>&1 && PKG="zypper"; }
+log "Detected distro: $DISTRO_ID (package manager: ${PKG:-none})"
+if [ -z "$PKG" ] && [ "$DRY_RUN" = 0 ]; then
+  echo "Unsupported distro '$DISTRO_ID': no apt/dnf/pacman/zypper found." >&2
+  echo "KirraNAS needs only Python 3.10+. Manual install:" >&2
+  echo "  git clone https://github.com/$REPO.git && cd $APP && python3 app.py" >&2
   exit 1
 fi
 
-log "Installing packages (python3 $EXTRA_PKGS)"
-export DEBIAN_FRONTEND=noninteractive
-run apt-get update -qq
-# shellcheck disable=SC2086
-run apt-get install -y -qq python3 ca-certificates curl tar $EXTRA_PKGS
+log "Installing packages (python3 $EXTRA_PKGS) via ${PKG:-dry-run}"
+case "$PKG" in
+  apt)
+    export DEBIAN_FRONTEND=noninteractive
+    run apt-get update -qq
+    # shellcheck disable=SC2086
+    run apt-get install -y -qq python3 ca-certificates curl tar $EXTRA_PKGS ;;
+  dnf)
+    # shellcheck disable=SC2086
+    run dnf install -y -q python3 ca-certificates curl tar $EXTRA_PKGS ;;
+  pacman)
+    # shellcheck disable=SC2086
+    run pacman -Sy --noconfirm --needed python ca-certificates curl tar $EXTRA_PKGS ;;
+  zypper)
+    # shellcheck disable=SC2086
+    run zypper --non-interactive install python3 ca-certificates curl tar $EXTRA_PKGS ;;
+  *)
+    echo "[dry-run] install python3 ca-certificates curl tar with distro package manager" ;;
+esac
 
 if [ "$WITH_DOCKER" = 1 ]; then
   if command -v docker >/dev/null 2>&1; then
@@ -164,7 +199,7 @@ rm -rf "$KEEP"
 # --- Service user + permissions
 if ! id "$SERVICE_USER" >/dev/null 2>&1; then
   log "Creating service user $SERVICE_USER"
-  run useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin "$SERVICE_USER" || true
+  run useradd --system --home-dir "$INSTALL_DIR" --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$SERVICE_USER" || true
 fi
 run chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR" || true
 if [ "$WITH_DOCKER" = 1 ] && getent group docker >/dev/null 2>&1; then
@@ -186,7 +221,7 @@ Wants=network-online.target
 Type=simple
 User=$SERVICE_USER
 WorkingDirectory=$INSTALL_DIR
-ExecStart=/usr/bin/python3 $INSTALL_DIR/app.py --port $PORT
+ExecStart=$(command -v python3 || echo /usr/bin/python3) $INSTALL_DIR/app.py --port $PORT
 Restart=on-failure
 RestartSec=3
 
@@ -220,6 +255,6 @@ $APP_NAME installed.
   Update    : re-run this installer (config/state are preserved)
   Uninstall : sudo bash install.sh --uninstall
 
-WARNING: LAN only. The dashboard has no login in v1 - never
-port-forward port $PORT. Add login/SSL before any wider exposure.
+First open: create your admin account (no default password).
+WARNING: LAN only - never port-forward port $PORT without SSL.
 EOF
