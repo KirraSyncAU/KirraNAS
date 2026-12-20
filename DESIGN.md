@@ -5,3 +5,6 @@ NAS OS on Debian (like FygoOS/TrueNAS/Unraid class), web UI, app ecosystem via D
 - Install: Debian base + installer script v1, ISO later. Reverse proxy + SSL (Caddy/Cloudflare Tunnel), SSO later.
 - Phases: 1 dashboard+shares+apps on existing Debian VM; 2 storage management; 3 installer/ISO; 4 app store polish.
 - MIT/AGPL decision pending, KirraSyncAU org, professional ICT icon no letter.
+- Zero-config principle (Rasel 20 Dec): apps work once installed, no manual wiring.
+- Bundles: Nextcloud+OnlyOffice pre-configured (connector, JWT, trusted domains), PDF reader/editor included; Photos bundle Immich; Media bundle Jellyfin; Adblocker (AdGuard Home/Pi-hole) easy setup with DNS guidance.
+- Easy setup wizard: storage, users, apps, SSL/domain, backup target — recommended defaults, advanced options optional.
