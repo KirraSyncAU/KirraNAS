@@ -6,6 +6,10 @@ A NAS operating layer on Debian — dashboard, storage, shares, users and a
 one-click app store, in the class of FygoOS / TrueNAS / Unraid but simple and
 open source.
 
+## Screenshot
+
+![KirraNAS dashboard (demo data)](docs/screenshot-dashboard.png)
+
 **We do not recreate great apps.** Immich, Jellyfin, Nextcloud and OnlyOffice
 are installed and managed via Docker Compose. KirraEncode, KirraBackup and
 KirraWatch are first-party apps in the store.
