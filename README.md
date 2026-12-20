@@ -6,9 +6,13 @@ A NAS operating layer on Debian — dashboard, storage, shares, users and a
 one-click app store, in the class of FygoOS / TrueNAS / Unraid but simple and
 open source.
 
+## Web desktop
+
+FygoOS/webOS-style desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, Cockpit, CasaOS links), taskbar, rich App Store cards.
+
 ## Screenshot
 
-![KirraNAS dashboard (demo data)](docs/screenshot-dashboard.png)
+![KirraNAS dashboard (demo data)](docs/screenshot-desktop.png)
 
 **We do not recreate great apps.** Immich, Jellyfin, Nextcloud and OnlyOffice
 are installed and managed via Docker Compose. KirraEncode, KirraBackup and

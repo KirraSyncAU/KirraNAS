@@ -108,7 +108,17 @@ def overview():
                          "pct": round(u.used / u.total * 100, 1) if u.total else 0})
         except Exception:
             vols.append({"name": v["name"], "path": v["path"], "error": "unavailable"})
+    net_rx = net_tx = None
+    try:
+        rx = tx = 0
+        for line in Path("/proc/net/dev").read_text().splitlines()[2:]:
+            iface, rest = line.split(":", 1); f = rest.split()
+            if iface.strip() != "lo": rx += int(f[0]); tx += int(f[8])
+        net_rx, net_tx = rx, tx
+    except Exception:
+        pass
     return {"hostname": socket.gethostname(), "cpu_pct": cpu, "cores": os.cpu_count(),
+            "net_rx": net_rx, "net_tx": net_tx,
             "mem_total": mem_total, "mem_used": (mem_total - mem_avail) if mem_total and mem_avail else None,
             "uptime_s": uptime, "volumes": vols,
             "docker": bool(shutil.which("docker")), "demo": DEMO}
@@ -317,91 +327,275 @@ def create_pool(form):
     r=subprocess.run(["bash","-c",cmd],capture_output=True,text=True,timeout=600)
     return {"ok":r.returncode==0,"message":(r.stdout+r.stderr).strip()[:2000] or cmd}
 
-def page():
+def system_links():
+    defaults = {"webmin": "https://{host}:10000", "cockpit": "https://{host}:9090",
+                "casaos": "http://{host}:8081"}
+    links = dict(defaults)
+    links.update(config().get("system_links", {}) or {})
+    return links
+
+def page(username="admin"):
     ov = overview(); cfg = config(); st = state().get("apps", {})
-    e = html.escape
+    e = html.escape; links = system_links()
     vols = "".join(f"<tr><td>{e(v['name'])}</td><td>{e(v['path'])}</td><td>{fmt_bytes(v.get('used'))} / {fmt_bytes(v.get('total'))}</td>"
                    f"<td><div class=bar><div style='width:{v.get('pct',0)}%'></div></div>{v.get('pct','—')}%</td></tr>" for v in ov["volumes"])
     shares = "".join(f"<tr><td>{e(s['name'])}</td><td>{e(s['path'])}</td><td>{e(s['protocol'].upper())}</td><td>{'read-only' if s.get('readonly') else 'read/write'}</td></tr>"
                      for s in cfg.get("shares", [])) or "<tr><td colspan=4>No shares yet</td></tr>"
     users = "".join(f"<tr><td>{e(u['name'])}</td><td>{e(u.get('role','user'))}</td></tr>" for u in cfg.get("users", [])) or "<tr><td colspan=2>No users yet</td></tr>"
+    palette = ["#7c5cff", "#e8b64c", "#2ec4b6", "#ef476f", "#4cc9f0", "#90be6d", "#f9844a"]
     apps = ""
     for a in CATALOG:
         rec = st.get(a["id"], {})
         status = "Running" if rec.get("running") else ("Installed" if rec.get("installed") else "Not installed")
+        dot = "on" if rec.get("running") else ("mid" if rec.get("installed") else "off")
         if rec.get("installed"):
-            btn = (f"<button onclick=\"act('{a['id']}','stop')\">Stop</button>" if rec.get("running")
+            btn = (f"<button class=ghost onclick=\"act('{a['id']}','stop')\">Stop</button>" if rec.get("running")
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
         else:
             btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
+        open_btn = f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
+        initial = e(a["name"][:1].upper())
+        color = palette[sum(a["id"].encode()) % len(palette)]
         search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
-        apps += (f"<div class=card data-cat=\"{e(a.get('category',''))}\" data-search=\"{search_text}\"><h3>{e(a['name'])}</h3>"
-                 f"<p>{e(a.get('description',''))}</p>"
-                 f"<p class=muted>{e(a.get('category',''))} · Port {a['port']} · {status}</p>{btn}</div>")
-    bundles_html=''.join(f"<div class=card><h3>{b['name']}</h3><p>{b['description']}</p><p class=muted>Port {b['port']}</p><button onclick=bundle('{b['id']}')>Install bundle</button></div>" for b in BUNDLES)
-    disks_html=''.join(f"<tr><td>{e(str(d['name']))}</td><td>{e(str(d['model']))}</td><td>{e(str(d['size']))}</td><td>{e(str(d['serial']))}</td><td>{e(str(d['health']))}</td></tr>" for d in detect_disks())
+        apps += (f"<div class=appcard data-cat=\"{e(a.get('category',''))}\" data-search=\"{search_text}\">"
+                 f"<div class=apphead><div class=appicon style='background:{color}'>{initial}</div>"
+                 f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · Port {a['port']}</p></div>"
+                 f"<span class='dot {dot}' title='{status}'></span></div>"
+                 f"<p class=desc>{e(a.get('description',''))}</p>"
+                 f"<p class=muted>{status}{' · Built-in' if a.get('builtin') else ''}</p>"
+                 f"<div class=btnrow>{btn}{open_btn}</div></div>")
+    bundles_html = ''.join(
+        f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
+        f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
+        f"<p class=desc>{b['description']}</p><div class=btnrow><button onclick=bundle('{b['id']}')>Install bundle</button>"
+        f"<button class=ghost onclick=\"openApp('{b['name']}',{b['port']})\">Open</button></div></div>" for b in BUNDLES)
+    disks_html = ''.join(f"<tr><td>{e(str(d['name']))}</td><td>{e(str(d['model']))}</td><td>{e(str(d['size']))}</td><td>{e(str(d['serial']))}</td><td>{e(str(d['health']))}</td></tr>" for d in detect_disks())
     cats = sorted({a.get("category", "") for a in CATALOG})
     cat_opts = "".join(f"<option>{e(c)}</option>" for c in cats)
-    return f"""<!doctype html><html><head><meta charset=utf-8><title>KirraNAS</title>
-<link rel=icon href=/icon.webp><style>
-body{{font-family:system-ui;background:#17102b;color:#f3efff;margin:0;padding:24px}}
-h1{{display:flex;gap:12px;align-items:center}} h1 img{{width:52px;height:52px;border-radius:12px}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}}
-.card{{background:#241a45;border:1px solid #3d2d73;border-radius:14px;padding:16px}}
-table{{width:100%;border-collapse:collapse}} td,th{{padding:8px;border-bottom:1px solid #3d2d73;text-align:left}}
-.bar{{background:#3d2d73;border-radius:6px;height:10px;min-width:120px}} .bar div{{background:#e8b64c;height:10px;border-radius:6px}}
-button{{background:#e8b64c;color:#241a45;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer}}
-input,select{{padding:8px;border-radius:8px;border:1px solid #3d2d73;background:#17102b;color:#f3efff}}
-.muted{{color:#b9aede}} section{{margin:28px 0}} pre{{white-space:pre-wrap;background:#100a20;padding:12px;border-radius:10px}}
+    audit_html = e("\n".join(str(x) for x in cfg.get("audit", [])[-30:]) or "No audit entries yet")
+    installed_count = sum(1 for v in st.values() if v.get("installed"))
+    running_count = sum(1 for v in st.values() if v.get("running"))
+    first_vol = ov["volumes"][0] if ov["volumes"] else {}
+    tpl = r"""<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>KirraNAS Desktop</title><link rel=icon href=/icon.webp><style>
+*{box-sizing:border-box}html,body{height:100%}body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:#f6f2ff;overflow:hidden;
+background:radial-gradient(900px 600px at 85% -10%,rgba(232,182,76,.35),transparent 60%),radial-gradient(1000px 700px at -10% 110%,rgba(124,92,255,.55),transparent 60%),linear-gradient(135deg,#120826,#2a1656 55%,#17102b)}
+#topbar{position:fixed;top:0;left:0;right:0;height:46px;display:flex;align-items:center;gap:14px;padding:0 16px;z-index:500;
+background:rgba(18,8,38,.72);backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.12)}
+#topbar img{width:30px;height:30px;border-radius:8px}#topbar b{font-size:17px;letter-spacing:.2px}
+#topbar .sp{flex:1}#clock{font-variant-numeric:tabular-nums;color:#e8dcff}
+.pill{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);padding:4px 10px;border-radius:999px;font-size:13px}
+#topbar a{color:#e8b64c;text-decoration:none;font-weight:600}
+#dock{position:fixed;left:12px;top:50%;transform:translateY(-50%);z-index:490;display:flex;flex-direction:column;gap:8px;padding:10px 8px;
+background:rgba(18,8,38,.66);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.14);border-radius:20px}
+.dockbtn{width:58px;border:0;background:transparent;color:#efe9ff;cursor:pointer;border-radius:14px;padding:7px 2px;font-size:10.5px}
+.dockbtn:hover,.dockbtn.active{background:rgba(232,182,76,.22)}.dockbtn .ic{display:block;font-size:23px;line-height:1.15}
+#desktop{position:fixed;inset:46px 0 52px 92px;padding:22px;overflow:auto}
+#desktop h1{margin:2px 0 4px;font-size:30px;text-shadow:0 2px 18px rgba(0,0,0,.45)}
+.sub{color:#d9ceff;margin:0 0 18px}
+.widgets{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:14px;max-width:1180px}
+.widget{background:rgba(30,18,66,.72);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.14);border-radius:18px;padding:16px;box-shadow:0 14px 34px rgba(0,0,0,.3)}
+.widget h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:#cbbcff}
+.big{font-size:30px;font-weight:750}.muted{color:#b9aede}.bar{background:rgba(255,255,255,.14);border-radius:6px;height:10px;min-width:110px;margin:8px 0}
+.bar div{background:linear-gradient(90deg,#7c5cff,#e8b64c);height:10px;border-radius:6px;transition:width .5s}
+.quick{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+button{background:#e8b64c;color:#241a45;border:0;border-radius:9px;padding:8px 14px;font-weight:650;cursor:pointer}
+button:hover{filter:brightness(1.07)}button.ghost{background:rgba(255,255,255,.12);color:#f6f2ff;border:1px solid rgba(255,255,255,.2)}
+.win{position:fixed;z-index:300;background:rgba(24,14,52,.96);border:1px solid rgba(255,255,255,.18);border-radius:16px;overflow:hidden;
+box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column;min-width:340px;min-height:240px}
+.win.max{inset:52px 8px 58px 88px!important;width:auto!important;height:auto!important}
+.titlebar{height:42px;flex:0 0 42px;display:flex;align-items:center;gap:8px;padding:0 10px;cursor:move;user-select:none;
+background:linear-gradient(90deg,rgba(124,92,255,.5),rgba(232,182,76,.28));border-bottom:1px solid rgba(255,255,255,.14)}
+.titlebar b{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.winbtn{width:30px;height:28px;padding:0;border-radius:8px;background:rgba(255,255,255,.14);color:#fff}
+.winbtn.close:hover{background:#ef476f}.winbody{flex:1;overflow:auto;padding:18px}.winbody iframe{width:100%;height:100%;border:0;background:#fff}
+.winbody.iframewrap{padding:0}.resize{position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize}
+#taskbar{position:fixed;left:0;right:0;bottom:0;height:52px;z-index:500;display:flex;align-items:center;gap:8px;padding:6px 12px;
+background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.12);overflow-x:auto}
+.task{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);white-space:nowrap}
+.task.active{background:#e8b64c;color:#241a45}
+table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid rgba(255,255,255,.12);text-align:left}
+input,select{padding:9px;border-radius:9px;border:1px solid rgba(255,255,255,.22);background:rgba(10,5,26,.75);color:#f6f2ff;margin:3px}
+form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12px}
+.appgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.appcard{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.13);border-radius:16px;padding:15px}
+.appcard.bundle{border-color:rgba(232,182,76,.55);background:rgba(232,182,76,.08)}
+.apphead{display:flex;gap:11px;align-items:center}.apphead h3{margin:0}.apphead p{margin:2px 0}
+.appicon{width:46px;height:46px;flex:0 0 46px;border-radius:13px;display:grid;place-items:center;font-size:22px;font-weight:800;color:#fff;box-shadow:0 8px 20px rgba(0,0,0,.35)}
+.desc{min-height:42px;color:#e4dcff}.btnrow{display:flex;gap:8px;flex-wrap:wrap}
+.dot{margin-left:auto;width:11px;height:11px;border-radius:50%}.dot.on{background:#2ee66b}.dot.mid{background:#e8b64c}.dot.off{background:#6f6395}
+pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:10px;max-height:320px;overflow:auto}
+#toast{position:fixed;right:16px;bottom:64px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
+@media(max-width:760px){#desktop{left:0;padding:14px 14px 70px 82px}.win.max{left:78px}}
 </style></head><body>
-<h1><img src=/icon.webp>KirraNAS</h1>
-<p class=muted>{e(ov['hostname'])} · LAN-only dashboard{' · DEMO' if DEMO else ''} · Docker {'available' if ov['docker'] else 'not found'}</p>
-<section><h2>Overview</h2><div class=grid>
-<div class=card><h3>CPU</h3><p>{ov['cpu_pct'] if ov['cpu_pct'] is not None else '—'}% load · {ov['cores']} cores</p></div>
-<div class=card><h3>Memory</h3><p>{fmt_bytes(ov['mem_used'])} / {fmt_bytes(ov['mem_total'])}</p></div>
-<div class=card><h3>Uptime</h3><p>{int(ov['uptime_s']//3600) if ov['uptime_s'] else '—'} hours</p></div>
-</div></section>
-<section><h2>Storage</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>{vols}</table></section>
-<section><h2>Disk Setup</h2><table><tr><th>Disk</th><th>Model</th><th>Size</th><th>Serial</th><th>Health</th></tr>{disks_html}</table>
-<form id=poolForm><input name=pool placeholder="Pool name" required> <input name=disks placeholder="Disks e.g. sdb,sdc" required>
+<div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO__
+<span class=sp></span><span id=clock></span><span class=pill>👤 __USER__</span><a href=/logout>Logout</a></div>
+<nav id=dock>
+<button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
+<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks')"><span class=ic>💾</span>Storage</button>
+<button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
+<button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
+<button class=dockbtn data-win=store onclick="openModule('store','App Store',980,680)"><span class=ic>🛍️</span>App Store</button>
+<button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System</button>
+<button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
+<button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
+</nav>
+<main id=desktop>
+<h1>Welcome, __USER__</h1><p class=sub>Your NAS desktop — apps and management in windows, no console needed.</p>
+<div class=widgets>
+<div class=widget><h3>CPU</h3><div class=big id=wCpu>__CPU__%</div><div class=bar><div id=wCpuBar style="width:__CPU__%"></div></div><span class=muted>__CORES__ cores · load</span></div>
+<div class=widget><h3>Memory</h3><div class=big id=wMem>__MEMUSED__</div><div class=bar><div id=wMemBar style="width:__MEMPCT__%"></div></div><span class=muted>of __MEMTOTAL__</span></div>
+<div class=widget><h3>Storage</h3><div class=big id=wStore>__STOREPCT__%</div><div class=bar><div id=wStoreBar style="width:__STOREPCT__%"></div></div><span class=muted id=wStoreTxt>__STORETXT__</span></div>
+<div class=widget><h3>Network</h3><div class=big id=wNet>↓ __NETRX__</div><span class=muted id=wNetTxt>↑ __NETTX__ · since boot</span></div>
+<div class=widget><h3>Apps</h3><div class=big id=wApps>__RUNNING__ running</div><span class=muted>__INSTALLED__ installed · 35 in catalog</span></div>
+<div class=widget><h3>System</h3><div class=big>__UPTIME__h</div><span class=muted>uptime · Docker __DOCKER__</span></div>
+</div>
+<div class=quick>
+<button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
+<button class=ghost onclick="openApp('Immich',2283)">📷 Immich</button>
+<button class=ghost onclick="openApp('Nextcloud',8080)">☁️ Nextcloud</button>
+<button class=ghost onclick="openApp('Jellyfin',8096)">🎬 Jellyfin</button>
+<button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
+<button class=ghost onclick="openModule('system','System Tools')">🛠️ Webmin / Cockpit</button>
+</div>
+</main>
+<div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
+<div id=toast></div>
+
+<template id=tpl-storage><h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
+<h2>Disk Setup</h2><table><tr><th>Disk</th><th>Model</th><th>Size</th><th>Serial</th><th>Health</th></tr>__DISKS__</table>
+<form class=inline id=poolForm><input name=pool placeholder="Pool name" required><input name=disks placeholder="Disks e.g. sdb,sdc" required>
 <select name=fs><option>btrfs</option><option>zfs</option><option>ext4</option></select>
 <select name=raid><option>single</option><option>mirror</option><option>raidz1</option><option>raid5</option><option>raid10</option></select>
-<input name=mountpoint placeholder="/srv/pool"> <input name=confirm placeholder="Type pool name to confirm format" required>
+<input name=mountpoint placeholder="/srv/pool"><input name=confirm placeholder="Type pool name to confirm format" required>
 <button>Create pool (formats disks)</button></form>
-<p class=muted>RAID guide: mirror 2+ disks, raidz1/raid5 3+, raid10 4+. Formatting destroys data on selected disks.</p></section>
-<section><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>{shares}</table>
-<form id=shareForm><input name=name placeholder="Share name" required> <input name=path placeholder="/srv/photos" required>
+<p class=muted>RAID guide: mirror 2+ disks, raidz1/raid5 3+, raid10 4+. Formatting destroys data on selected disks.</p></template>
+
+<template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
+<form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path placeholder="/srv/photos" required>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
-<label><input type=checkbox name=readonly> read-only</label> <button>Add share</button></form>
-<p class=muted>Adding a share records it here and generates the config snippet for the admin to apply — nothing is changed on the system automatically.</p></section>
-<section><h2>Users</h2><table><tr><th>Name</th><th>Role</th></tr>{users}</table>
-<form id=userForm><input name=name placeholder="Username" required>
-<select name=role><option>user</option><option>admin</option></select> <button>Add user</button></form></section>
-<section><h2>App Store</h2>
-<p><input id=appSearch placeholder="Search apps…" oninput=filterApps()> <select id=appCat onchange=filterApps()><option value="">All categories</option>{cat_opts}</select></p>
-<div class=grid id=appGrid>{apps}</div>
-<p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Install writes a docker-compose.yml under apps/&lt;name&gt;/ and starts it if Docker is available.</p></section>
-<section><h2>Zero-config Bundles</h2><div class=grid>{bundles_html}</div></section><section><h2>Settings & Audit</h2><p class=muted><a href=/logout style=color:#e8b64c>Logout</a></p><pre>{e(chr(10).join(str(x) for x in config().get('audit',[])[-20:]) or 'No audit entries yet')}</pre></section><pre id=out></pre>
+<label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
+<p class=muted>SMB shares are written to Samba config and reloaded automatically.</p></template>
+
+<template id=tpl-users><h2>Users</h2><table><tr><th>Name</th><th>Role</th></tr>__USERS__</table>
+<form class=inline id=userForm><input name=name placeholder="Username" required>
+<select name=role><option>user</option><option>admin</option></select><button>Add user</button></form></template>
+
+<template id=tpl-store><h2>Zero-config Bundles</h2><div class=appgrid>__BUNDLES__</div>
+<h2>All Apps</h2><p><input id=appSearch placeholder="Search apps…" oninput=filterApps()>
+<select id=appCat onchange=filterApps()><option value="">All categories</option>__CATS__</select></p>
+<div class=appgrid id=appGrid>__APPS__</div>
+<p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Open loads the app in a window; if an app blocks embedding, use ↗ in the window title bar.</p></template>
+
+<template id=tpl-system><h2>System Tools</h2>
+<div class=appgrid>
+<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>
+<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>
+<div class=btnrow><button onclick="openLink('Webmin','__WEBMIN__')">Open in window</button></div>
+<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>
+<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">C</div><div><h3>Cockpit</h3><p class=muted>Server console</p></div></div>
+<p class=desc>Storage, networking, containers and logs in a clean web console.</p>
+<div class=btnrow><button onclick="openLink('Cockpit','__COCKPIT__')">Open in window</button></div>
+<p class=muted>Install: apt install cockpit cockpit-storaged — then set URL in Settings.</p></div>
+<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>
+<p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>
+<div class=btnrow><button onclick="openLink('CasaOS','__CASAOS__')">Open in window</button></div>
+<p class=muted>Install guidance: curl -fsSL https://get.casaos.io | sudo bash — use a different port to KirraNAS.</p></div>
+</div></template>
+
+<template id=tpl-settings><h2>Settings</h2>
+<form id=settingsForm>
+<p><label>Webmin URL<br><input name=webmin size=44 value="__WEBMIN__"></label></p>
+<p><label>Cockpit URL<br><input name=cockpit size=44 value="__COCKPIT__"></label></p>
+<p><label>CasaOS URL<br><input name=casaos size=44 value="__CASAOS__"></label></p>
+<p class=muted>{host} is replaced with this NAS address automatically.</p>
+<button>Save settings</button></form>
+<h3>About</h3><p class=muted>KirraNAS web desktop · LAN-only, do not port-forward · Docker __DOCKER__</p></template>
+
+<template id=tpl-audit><h2>Audit Log</h2><pre>__AUDIT__</pre></template>
+
 <script>
-async function post(url, data) {{
-  const r = await fetch(url, {{method:'POST', headers:{{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'}},
-    body:new URLSearchParams(data)}});
-  const j = await r.json(); document.getElementById('out').textContent = j.message || j.error || JSON.stringify(j);
-  if (j.ok) setTimeout(()=>location.reload(), 1500);
-}}
-function filterApps() {{
-  const q = document.getElementById('appSearch').value.toLowerCase();
-  const cat = document.getElementById('appCat').value;
-  document.querySelectorAll('#appGrid .card').forEach(c => {{
-    c.style.display = ((!cat || c.dataset.cat === cat) && c.dataset.search.includes(q)) ? '' : 'none';
-  }});
-}}
-function bundle(id){{ if(confirm('Install bundle '+id+'?')) post('/api/bundles/'+id+'/install',{{}}); }}
-function act(id, action) {{ if (confirm(action + ' ' + id + '?')) post('/api/apps/' + id + '/' + action, {{}}); }}
-document.getElementById('poolForm').onsubmit = e => {{ e.preventDefault(); if(confirm('This FORMATS selected disks. Continue?')) post('/api/pool', Object.fromEntries(new FormData(e.target))); }};
-document.getElementById('shareForm').onsubmit = e => {{ e.preventDefault(); post('/api/shares', Object.fromEntries(new FormData(e.target))); }};
-document.getElementById('userForm').onsubmit = e => {{ e.preventDefault(); post('/api/users', Object.fromEntries(new FormData(e.target))); }};
+let zTop=300, winSeq=0; const wins={};
+function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
+tick();setInterval(tick,10000);
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',9000);}
+async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});
+const j=await r.json();toast(j.message||j.error||JSON.stringify(j));if(j.ok)setTimeout(()=>location.reload(),1800);return j;}
+function focusWin(id){const w=wins[id];if(!w)return;w.style.zIndex=++zTop;w.style.display='flex';
+document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
+document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win===id));}
+function renderTasks(){const box=document.getElementById('tasks');box.innerHTML='';
+Object.entries(wins).forEach(([id,w])=>{const b=document.createElement('button');b.className='task';b.dataset.win=id;
+b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none')focusWin(id);else w.style.display='none';};box.appendChild(b);});}
+function makeWin(id,title,w=860,h=600){if(wins[id]){focusWin(id);return wins[id];}
+const win=document.createElement('section');win.className='win';win.dataset.title=title;
+const off=(winSeq++%6)*34;win.style.cssText=`left:${120+off}px;top:${66+off}px;width:${Math.min(w,innerWidth-110)}px;height:${Math.min(h,innerHeight-120)}px;z-index:${++zTop}`;
+win.innerHTML=`<div class=titlebar><b></b><button class=winbtn title=Minimize>—</button><button class=winbtn title=Maximize>▢</button><button class="winbtn close" title=Close>✕</button></div><div class=winbody></div><div class=resize></div>`;
+win.querySelector('b').textContent=title;document.body.appendChild(win);wins[id]=win;
+const [minB,maxB,closeB]=win.querySelectorAll('.winbtn');
+minB.onclick=()=>win.style.display='none';maxB.onclick=()=>win.classList.toggle('max');
+closeB.onclick=()=>{win.remove();delete wins[id];renderTasks();};
+win.addEventListener('mousedown',()=>focusWin(id));
+const bar=win.querySelector('.titlebar');bar.addEventListener('mousedown',ev=>{if(ev.target.tagName==='BUTTON'||win.classList.contains('max'))return;
+const sx=ev.clientX-win.offsetLeft,sy=ev.clientY-win.offsetTop;
+const mv=e=>{win.style.left=Math.max(84,e.clientX-sx)+'px';win.style.top=Math.max(48,e.clientY-sy)+'px';};
+const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
+addEventListener('mousemove',mv);addEventListener('mouseup',up);});
+const rz=win.querySelector('.resize');rz.addEventListener('mousedown',ev=>{ev.preventDefault();const sw=win.offsetWidth,sh=win.offsetHeight,sx=ev.clientX,sy=ev.clientY;
+const mv=e=>{win.style.width=Math.max(340,sw+e.clientX-sx)+'px';win.style.height=Math.max(240,sh+e.clientY-sy)+'px';};
+const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
+addEventListener('mousemove',mv);addEventListener('mouseup',up);});
+renderTasks();focusWin(id);return win;}
+function openModule(id,title,w,h){const win=makeWin(id,title,w,h);const body=win.querySelector('.winbody');
+if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wireForms(body);}focusWin(id);}
+function openLink(title,url){url=url.replaceAll('{host}',location.hostname);const id='ext-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
+const win=makeWin(id,title,1020,700);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
+if(!body.dataset.loaded){body.innerHTML='';const f=document.createElement('iframe');f.src=url;f.title=title;body.appendChild(f);body.dataset.loaded=1;
+const bar=win.querySelector('.titlebar');const ext=document.createElement('button');ext.className='winbtn';ext.textContent='↗';ext.title='Open in new tab';
+ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);}focusWin(id);}
+function openApp(name,port){openLink(name,location.protocol+'//{host}:'+port+'/');}
+function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
+document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
+function wireForms(root){const q=s=>root.querySelector(s);
+if(q('#poolForm'))q('#poolForm').onsubmit=e=>{e.preventDefault();if(confirm('This FORMATS selected disks. Continue?'))post('/api/pool',Object.fromEntries(new FormData(e.target)));};
+if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
+if(q('#userForm'))q('#userForm').onsubmit=e=>{e.preventDefault();post('/api/users',Object.fromEntries(new FormData(e.target)));};
+if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
+function filterApps(){const q=document.getElementById('appSearch').value.toLowerCase();const cat=document.getElementById('appCat').value;
+document.querySelectorAll('#appGrid .appcard').forEach(c=>{c.style.display=(!cat||c.dataset.cat===cat)&&c.dataset.search.includes(q)?'':'none';});}
+function bundle(id){if(confirm('Install bundle '+id+'?'))post('/api/bundles/'+id+'/install',{});}
+function act(id,action){if(confirm(action+' '+id+'?'))post('/api/apps/'+id+'/'+action,{});}
+function fmt(n){if(n==null)return'—';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++;}return n.toFixed(1)+' '+u[i];}
+async function refresh(){try{const ov=await(await fetch('/api/overview')).json();const apps=await(await fetch('/api/apps')).json();
+document.getElementById('wCpu').textContent=(ov.cpu_pct??'—')+'%';document.getElementById('wCpuBar').style.width=(ov.cpu_pct||0)+'%';
+const mp=ov.mem_total?Math.round(ov.mem_used/ov.mem_total*100):0;
+document.getElementById('wMem').textContent=fmt(ov.mem_used);document.getElementById('wMemBar').style.width=mp+'%';
+const v=(ov.volumes||[])[0];if(v&&v.total){document.getElementById('wStore').textContent=v.pct+'%';
+document.getElementById('wStoreBar').style.width=v.pct+'%';document.getElementById('wStoreTxt').textContent=fmt(v.used)+' / '+fmt(v.total);}
+if(ov.net_rx!=null){document.getElementById('wNet').textContent='↓ '+fmt(ov.net_rx);
+document.getElementById('wNetTxt').textContent='↑ '+fmt(ov.net_tx)+' · since boot';}
+document.getElementById('wApps').textContent=apps.filter(a=>a.running).length+' running';
+}catch(e){}}
+refresh();setInterval(refresh,10000);
 </script></body></html>"""
+    mem_pct = round(ov["mem_used"] / ov["mem_total"] * 100) if ov.get("mem_total") and ov.get("mem_used") else 0
+    repl = {"__HOST__": e(ov["hostname"]), "__USER__": e(username),
+            "__DEMO__": "<span class=pill>DEMO</span>" if DEMO else "",
+            "__CPU__": str(ov["cpu_pct"] if ov["cpu_pct"] is not None else "—"),
+            "__CORES__": str(ov["cores"]), "__MEMUSED__": fmt_bytes(ov["mem_used"]),
+            "__MEMTOTAL__": fmt_bytes(ov["mem_total"]), "__MEMPCT__": str(mem_pct),
+            "__STOREPCT__": str(first_vol.get("pct", "—")),
+            "__STORETXT__": f"{fmt_bytes(first_vol.get('used'))} / {fmt_bytes(first_vol.get('total'))}",
+            "__RUNNING__": str(running_count), "__INSTALLED__": str(installed_count),
+            "__UPTIME__": str(int(ov["uptime_s"] // 3600) if ov["uptime_s"] else "—"),
+            "__DOCKER__": "available" if ov["docker"] else "not found",
+            "__NETRX__": fmt_bytes(ov.get("net_rx")), "__NETTX__": fmt_bytes(ov.get("net_tx")),
+            "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
+            "__BUNDLES__": bundles_html, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
+            "__WEBMIN__": e(links["webmin"]), "__COCKPIT__": e(links["cockpit"]), "__CASAOS__": e(links["casaos"])}
+    for k, v in repl.items():
+        tpl = tpl.replace(k, v)
+    return tpl
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -429,7 +623,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/login","/setup"):
             return self.login_page(setup=not admin_rec() and not DEMO)
         if path == "/":
-            body = page().encode()
+            c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""
+            body = page(SESSIONS.get(tok, "admin")).encode()
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         elif path == "/icon.webp":
@@ -483,6 +678,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(r)
         if path == "/api/users": return self.send_json(add_user(form))
         if path == "/api/pool": return self.send_json(create_pool(form))
+        if path == "/api/settings":
+            cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cockpit", "casaos")}
+            if not DEMO: save_json(CONFIG_PATH, cfg)
+            audit("settings.system_links", "")
+            return self.send_json({"ok": True, "message": "Settings saved."})
         return self.send_json({"ok": False, "error": "not found"}, 404)
 
 def main():
