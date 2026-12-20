@@ -1,0 +1,483 @@
+{
+  "version": 1,
+  "note": "KirraNAS app catalog. Docker is the default install method; LXC is an advanced option; Kirra apps are built in.",
+  "apps": [
+    {
+      "id": "immich",
+      "name": "Immich",
+      "category": "Photos",
+      "description": "Self-hosted photo and video backup with timeline, search and sharing.",
+      "image": "ghcr.io/immich-app/immich-server:release",
+      "port": 2283,
+      "container_port": 2283,
+      "volumes": [
+        "./library:/usr/src/app/upload"
+      ]
+    },
+    {
+      "id": "photoprism",
+      "name": "PhotoPrism",
+      "category": "Photos",
+      "description": "AI-powered photo library with browsing, search and maps.",
+      "image": "photoprism/photoprism:latest",
+      "port": 2342,
+      "container_port": 2342,
+      "volumes": [
+        "./originals:/photoprism/originals",
+        "./storage:/photoprism/storage"
+      ]
+    },
+    {
+      "id": "jellyfin",
+      "name": "Jellyfin",
+      "category": "Media",
+      "description": "Free media server for movies, TV and music on every device.",
+      "image": "jellyfin/jellyfin:latest",
+      "port": 8096,
+      "container_port": 8096,
+      "volumes": [
+        "./config:/config",
+        "./media:/media"
+      ]
+    },
+    {
+      "id": "plex",
+      "name": "Plex",
+      "category": "Media",
+      "description": "Polished media server and player apps for the whole family.",
+      "image": "lscr.io/linuxserver/plex:latest",
+      "port": 32400,
+      "container_port": 32400,
+      "volumes": [
+        "./config:/config",
+        "./media:/media"
+      ]
+    },
+    {
+      "id": "emby",
+      "name": "Emby",
+      "category": "Media",
+      "description": "Media server with live TV and DVR support.",
+      "image": "emby/embyserver:latest",
+      "port": 8097,
+      "container_port": 8096,
+      "volumes": [
+        "./config:/config",
+        "./media:/media"
+      ]
+    },
+    {
+      "id": "metube",
+      "name": "MeTube",
+      "category": "Media",
+      "description": "Simple web downloader for online video and audio.",
+      "image": "ghcr.io/alexta69/metube:latest",
+      "port": 8087,
+      "container_port": 8081,
+      "volumes": [
+        "./downloads:/downloads"
+      ]
+    },
+    {
+      "id": "nextcloud",
+      "name": "Nextcloud",
+      "category": "Files & Documents",
+      "description": "Files, sync, sharing and collaboration \u2014 your own cloud.",
+      "image": "nextcloud:latest",
+      "port": 8080,
+      "container_port": 80,
+      "volumes": [
+        "./data:/var/www/html"
+      ]
+    },
+    {
+      "id": "onlyoffice",
+      "name": "OnlyOffice",
+      "category": "Files & Documents",
+      "description": "Document editor for Word, Excel and PowerPoint in the browser; pre-wired with Nextcloud in the Documents bundle.",
+      "image": "onlyoffice/documentserver:latest",
+      "port": 8082,
+      "container_port": 80,
+      "volumes": [
+        "./data:/var/www/onlyoffice/Data"
+      ]
+    },
+    {
+      "id": "filebrowser",
+      "name": "File Browser",
+      "category": "Files & Documents",
+      "description": "Lightweight web file manager for your shares.",
+      "image": "filebrowser/filebrowser:latest",
+      "port": 8084,
+      "container_port": 80,
+      "volumes": [
+        "./data:/srv",
+        "./database:/database"
+      ]
+    },
+    {
+      "id": "paperless",
+      "name": "Paperless-ngx",
+      "category": "Files & Documents",
+      "description": "Scan, OCR and organise documents with full-text search.",
+      "image": "ghcr.io/paperless-ngx/paperless-ngx:latest",
+      "port": 8000,
+      "container_port": 8000,
+      "volumes": [
+        "./data:/usr/src/paperless/data",
+        "./media:/usr/src/paperless/media"
+      ]
+    },
+    {
+      "id": "syncthing",
+      "name": "Syncthing",
+      "category": "Files & Documents",
+      "description": "Continuous peer-to-peer file synchronisation between devices.",
+      "image": "syncthing/syncthing:latest",
+      "port": 8384,
+      "container_port": 8384,
+      "volumes": [
+        "./config:/var/syncthing"
+      ],
+      "extra_ports": [
+        "22000:22000/tcp",
+        "22000:22000/udp",
+        "21027:21027/udp"
+      ]
+    },
+    {
+      "id": "adguard",
+      "name": "AdGuard Home",
+      "category": "Network & Security",
+      "description": "Network-wide ad and tracker blocking DNS, auto-configured by KirraGate/KirraNAS.",
+      "image": "adguard/adguardhome:latest",
+      "port": 3000,
+      "container_port": 3000,
+      "volumes": [
+        "./work:/opt/adguardhome/work",
+        "./conf:/opt/adguardhome/conf"
+      ],
+      "extra_ports": [
+        "53:53/tcp",
+        "53:53/udp",
+        "8088:80/tcp"
+      ],
+      "note": "DNS uses port 53; first-run setup on port 3000."
+    },
+    {
+      "id": "pihole",
+      "name": "Pi-hole",
+      "category": "Network & Security",
+      "description": "Classic DNS ad-blocker for the whole network.",
+      "image": "pihole/pihole:latest",
+      "port": 8081,
+      "container_port": 80,
+      "volumes": [
+        "./etc-pihole:/etc/pihole"
+      ],
+      "extra_ports": [
+        "53:53/tcp",
+        "53:53/udp"
+      ],
+      "note": "DNS uses port 53 \u2014 choose AdGuard or Pi-hole, not both on one host."
+    },
+    {
+      "id": "vaultwarden",
+      "name": "Vaultwarden",
+      "category": "Network & Security",
+      "description": "Lightweight Bitwarden-compatible password manager.",
+      "image": "vaultwarden/server:latest",
+      "port": 8083,
+      "container_port": 80,
+      "volumes": [
+        "./data:/data"
+      ]
+    },
+    {
+      "id": "tailscale",
+      "name": "Tailscale",
+      "category": "Network & Security",
+      "description": "Secure mesh VPN to reach your NAS from anywhere.",
+      "image": "tailscale/tailscale:latest",
+      "port": 41641,
+      "container_port": 41641,
+      "volumes": [
+        "./state:/var/lib/tailscale"
+      ],
+      "extra_ports": [
+        "41641:41641/udp"
+      ],
+      "note": "No web UI; authenticate with the login link in the container log."
+    },
+    {
+      "id": "wazuh",
+      "name": "Wazuh",
+      "category": "Network & Security",
+      "description": "SIEM/XDR security monitoring \u2014 manager, indexer and dashboard (advanced, 4 GB+ RAM).",
+      "image": "wazuh/wazuh-manager:4.9.2",
+      "port": 5601,
+      "container_port": 5601,
+      "volumes": [
+        "./data:/var/ossec/data"
+      ],
+      "extra_ports": [
+        "1514:1514/tcp",
+        "1515:1515/tcp",
+        "514:514/udp"
+      ],
+      "note": "Full stack needs indexer+dashboard services; KirraWatch/KirraGate one-click install generates the complete bundle."
+    },
+    {
+      "id": "homeassistant",
+      "name": "Home Assistant",
+      "category": "Smart Home",
+      "description": "Open-source home automation hub for lights, sensors and more.",
+      "image": "ghcr.io/home-assistant/home-assistant:stable",
+      "port": 8123,
+      "container_port": 8123,
+      "volumes": [
+        "./config:/config"
+      ]
+    },
+    {
+      "id": "qbittorrent",
+      "name": "qBittorrent",
+      "category": "Downloads",
+      "description": "Torrent client with a clean web interface.",
+      "image": "lscr.io/linuxserver/qbittorrent:latest",
+      "port": 8085,
+      "container_port": 8080,
+      "volumes": [
+        "./config:/config",
+        "./downloads:/downloads"
+      ],
+      "environment": [
+        "WEBUI_PORT=8080"
+      ]
+    },
+    {
+      "id": "sonarr",
+      "name": "Sonarr",
+      "category": "Downloads",
+      "description": "Automatic TV series collection manager.",
+      "image": "lscr.io/linuxserver/sonarr:latest",
+      "port": 8989,
+      "container_port": 8989,
+      "volumes": [
+        "./config:/config",
+        "./media:/media",
+        "./downloads:/downloads"
+      ]
+    },
+    {
+      "id": "radarr",
+      "name": "Radarr",
+      "category": "Downloads",
+      "description": "Automatic movie collection manager.",
+      "image": "lscr.io/linuxserver/radarr:latest",
+      "port": 7878,
+      "container_port": 7878,
+      "volumes": [
+        "./config:/config",
+        "./media:/media",
+        "./downloads:/downloads"
+      ]
+    },
+    {
+      "id": "prowlarr",
+      "name": "Prowlarr",
+      "category": "Downloads",
+      "description": "Indexer manager for Sonarr, Radarr and friends.",
+      "image": "lscr.io/linuxserver/prowlarr:latest",
+      "port": 9696,
+      "container_port": 9696,
+      "volumes": [
+        "./config:/config"
+      ]
+    },
+    {
+      "id": "gitea",
+      "name": "Gitea",
+      "category": "Developer",
+      "description": "Lightweight self-hosted Git service.",
+      "image": "gitea/gitea:latest",
+      "port": 3002,
+      "container_port": 3000,
+      "volumes": [
+        "./data:/data"
+      ],
+      "extra_ports": [
+        "2222:22/tcp"
+      ]
+    },
+    {
+      "id": "wordpress",
+      "name": "WordPress",
+      "category": "Developer",
+      "description": "The classic website and blog platform.",
+      "image": "wordpress:latest",
+      "port": 8086,
+      "container_port": 80,
+      "volumes": [
+        "./data:/var/www/html"
+      ],
+      "note": "Needs a database \u2014 install MariaDB and set WORDPRESS_DB_HOST."
+    },
+    {
+      "id": "uptimekuma",
+      "name": "Uptime Kuma",
+      "category": "Monitoring",
+      "description": "Self-hosted uptime monitoring with status pages and alerts.",
+      "image": "louislam/uptime-kuma:1",
+      "port": 3003,
+      "container_port": 3001,
+      "volumes": [
+        "./data:/app/data"
+      ]
+    },
+    {
+      "id": "grafana",
+      "name": "Grafana",
+      "category": "Monitoring",
+      "description": "Dashboards and graphs for metrics and logs.",
+      "image": "grafana/grafana:latest",
+      "port": 3004,
+      "container_port": 3000,
+      "volumes": [
+        "./data:/var/lib/grafana"
+      ]
+    },
+    {
+      "id": "portainer",
+      "name": "Portainer",
+      "category": "Monitoring",
+      "description": "Web UI to manage Docker containers, images and stacks.",
+      "image": "portainer/portainer-ce:latest",
+      "port": 9000,
+      "container_port": 9000,
+      "volumes": [
+        "./data:/data",
+        "/var/run/docker.sock:/var/run/docker.sock"
+      ],
+      "note": "Mounts the Docker socket \u2014 admin-only access."
+    },
+    {
+      "id": "mariadb",
+      "name": "MariaDB",
+      "category": "Database",
+      "description": "MySQL-compatible relational database.",
+      "image": "mariadb:latest",
+      "port": 3306,
+      "container_port": 3306,
+      "volumes": [
+        "./data:/var/lib/mysql"
+      ],
+      "environment": [
+        "MARIADB_ROOT_PASSWORD=CHANGE-ME"
+      ]
+    },
+    {
+      "id": "postgresql",
+      "name": "PostgreSQL",
+      "category": "Database",
+      "description": "Advanced open-source relational database.",
+      "image": "postgres:latest",
+      "port": 5432,
+      "container_port": 5432,
+      "volumes": [
+        "./data:/var/lib/postgresql/data"
+      ],
+      "environment": [
+        "POSTGRES_PASSWORD=CHANGE-ME"
+      ]
+    },
+    {
+      "id": "redis",
+      "name": "Redis",
+      "category": "Database",
+      "description": "In-memory data store and cache.",
+      "image": "redis:latest",
+      "port": 6379,
+      "container_port": 6379,
+      "volumes": [
+        "./data:/data"
+      ]
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "category": "AI",
+      "description": "Run large language models locally with a simple API.",
+      "image": "ollama/ollama:latest",
+      "port": 11434,
+      "container_port": 11434,
+      "volumes": [
+        "./data:/root/.ollama"
+      ]
+    },
+    {
+      "id": "openwebui",
+      "name": "Open WebUI",
+      "category": "AI",
+      "description": "ChatGPT-style web interface for Ollama and other models.",
+      "image": "ghcr.io/open-webui/open-webui:main",
+      "port": 3006,
+      "container_port": 8080,
+      "volumes": [
+        "./data:/app/backend/data"
+      ]
+    },
+    {
+      "id": "anythingllm",
+      "name": "AnythingLLM",
+      "category": "AI",
+      "description": "Chat with your documents using local or cloud models.",
+      "image": "mintplexlabs/anythingllm:latest",
+      "port": 3005,
+      "container_port": 3001,
+      "volumes": [
+        "./storage:/app/server/storage"
+      ]
+    },
+    {
+      "id": "kirraencode",
+      "name": "KirraEncode",
+      "category": "Kirra Built-in",
+      "description": "Safe multi-box x265 video encoding \u2014 originals untouched.",
+      "image": "python:3.12-alpine",
+      "port": 8765,
+      "container_port": 8765,
+      "volumes": [],
+      "builtin": true,
+      "command": "python3 app.py"
+    },
+    {
+      "id": "kirrabackup",
+      "name": "KirraBackup",
+      "category": "Kirra Built-in",
+      "description": "Scheduled rclone backup for folders and Immich, with restore.",
+      "image": "python:3.12-alpine",
+      "port": 8766,
+      "container_port": 8766,
+      "volumes": [],
+      "builtin": true,
+      "command": "python3 app.py"
+    },
+    {
+      "id": "kirrawatch",
+      "name": "KirraWatch",
+      "category": "Kirra Built-in",
+      "description": "Firewall log dashboard for UDM, Sophos and generic syslog, with optional Wazuh.",
+      "image": "python:3.12-alpine",
+      "port": 8767,
+      "container_port": 8767,
+      "volumes": [],
+      "builtin": true,
+      "command": "python3 app.py",
+      "extra_ports": [
+        "5514:5514/udp",
+        "5514:5514/tcp"
+      ]
+    }
+  ]
+}

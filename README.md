@@ -21,9 +21,14 @@ KirraWatch are first-party apps in the store.
 - Shares: SMB/NFS share records; adding one generates the `smb.conf` /
   `/etc/exports` snippet for the admin to apply (nothing changes silently)
 - Users: user records with roles; system account creation stays with admin
-- App store: Immich, Jellyfin, Nextcloud, OnlyOffice, KirraEncode,
-  KirraBackup, KirraWatch — Install writes `apps/<name>/docker-compose.yml`
-  and runs `docker compose up -d` when Docker is available; Start/Stop too
+- App store: **35 apps in 11 categories** (`catalog.json`) — photos
+  (Immich, PhotoPrism), media (Jellyfin, Plex, Emby), files/documents
+  (Nextcloud, OnlyOffice, Paperless-ngx), network/security (AdGuard,
+  Pi-hole, Vaultwarden, Tailscale, Wazuh), downloads (*arr, qBittorrent),
+  monitoring, databases, AI (Ollama, Open WebUI, AnythingLLM) and the
+  Kirra built-ins — with search and category filter. Install writes
+  `apps/<name>/docker-compose.yml` from the catalog entry and runs
+  `docker compose up -d` when Docker is available; Start/Stop too
 - Demo mode with sample data; JSON APIs `/api/overview`, `/api/apps`
 
 ## Quick start
@@ -36,6 +41,16 @@ python3 app.py
 
 On Debian: `sudo ./install.sh` installs to `/opt/kirranas` with a systemd
 service. Docker: `docker compose up -d`.
+
+## How apps are installed
+
+**Docker is the default** for third-party apps (Immich, Jellyfin, Nextcloud,
+…): one compose file per app under `apps/<name>/`, easy to update, remove and
+back up, and the app vendor's supported route. **LXC is an advanced option**
+for users who prefer system containers (e.g. on Proxmox) — same catalog entry,
+manual setup. **KirraEncode, KirraBackup and KirraWatch are built in** as
+first-party apps. Zero-config bundles (e.g. Nextcloud + OnlyOffice pre-wired)
+build on the Docker route.
 
 ## Architecture
 

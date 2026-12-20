@@ -16,22 +16,43 @@ STATE_PATH = ROOT / "state.json"
 APPS_DIR = ROOT / "apps"
 DEMO = False
 
-CATALOG = [
-    {"id": "immich", "name": "Immich", "port": 2283, "desc": "Self-hosted photo and video backup with timeline, search and sharing.",
-     "compose": "services:\n  immich-server:\n    image: ghcr.io/immich-app/immich-server:release\n    ports: [\"2283:2283\"]\n    volumes: [\"./library:/usr/src/app/upload\"]\n    restart: unless-stopped\n"},
-    {"id": "jellyfin", "name": "Jellyfin", "port": 8096, "desc": "Free media server for movies, TV and music on every device.",
-     "compose": "services:\n  jellyfin:\n    image: jellyfin/jellyfin:latest\n    ports: [\"8096:8096\"]\n    volumes: [\"./config:/config\", \"./media:/media\"]\n    restart: unless-stopped\n"},
-    {"id": "nextcloud", "name": "Nextcloud", "port": 8080, "desc": "Files, sync, sharing and collaboration — your own cloud.",
-     "compose": "services:\n  nextcloud:\n    image: nextcloud:latest\n    ports: [\"8080:80\"]\n    volumes: [\"./data:/var/www/html\"]\n    restart: unless-stopped\n"},
-    {"id": "onlyoffice", "name": "OnlyOffice", "port": 8082, "desc": "Document editor for Word, Excel and PowerPoint files in the browser.",
-     "compose": "services:\n  onlyoffice:\n    image: onlyoffice/documentserver:latest\n    ports: [\"8082:80\"]\n    volumes: [\"./data:/var/www/onlyoffice/Data\"]\n    restart: unless-stopped\n"},
-    {"id": "kirraencode", "name": "KirraEncode", "port": 8765, "desc": "Safe multi-box x265 video encoding — originals untouched.",
-     "compose": "services:\n  kirraencode:\n    image: python:3.12-alpine\n    command: python3 app.py\n    ports: [\"8765:8765\"]\n    restart: unless-stopped\n"},
-    {"id": "kirrabackup", "name": "KirraBackup", "port": 8766, "desc": "Scheduled rclone backup for folders and Immich, with restore.",
-     "compose": "services:\n  kirrabackup:\n    image: python:3.12-alpine\n    command: python3 app.py\n    ports: [\"8766:8766\"]\n    restart: unless-stopped\n"},
-    {"id": "kirrawatch", "name": "KirraWatch", "port": 8767, "desc": "Firewall log dashboard for UDM, Sophos and generic syslog.",
-     "compose": "services:\n  kirrawatch:\n    image: python:3.12-alpine\n    command: python3 app.py\n    ports: [\"8767:8767\", \"5514:5514/udp\", \"5514:5514/tcp\"]\n    restart: unless-stopped\n"},
-]
+CATALOG_PATH = ROOT / "catalog.json"
+_FALLBACK = [{"id": "jellyfin", "name": "Jellyfin", "category": "Media", "port": 8096,
+              "container_port": 8096, "image": "jellyfin/jellyfin:latest",
+              "description": "Free media server.", "volumes": ["./config:/config", "./media:/media"]}]
+
+def catalog():
+    try:
+        data = json.loads(CATALOG_PATH.read_text())
+        apps = data["apps"] if isinstance(data, dict) else data
+        return [a for a in apps if a.get("id") and a.get("name")]
+    except Exception:
+        return _FALLBACK
+
+CATALOG = catalog()
+
+def compose_for(app):
+    """Generate docker-compose.yml text from a catalog entry."""
+    lines = ["services:", f"  {app['id']}:", f"    image: {app['image']}"]
+    if app.get("command"):
+        lines.append(f"    command: {app['command']}")
+    ports = [f"{app['port']}:{app.get('container_port', app['port'])}"] + list(app.get("extra_ports", []))
+    # de-duplicate while keeping order (e.g. tailscale udp entry)
+    seen = set(); ports = [x for x in ports if not (x in seen or seen.add(x))]
+    lines.append("    ports:")
+    lines += [f'      - "{x}"' for x in ports]
+    if app.get("environment"):
+        lines.append("    environment:")
+        lines += [f'      - "{x}"' for x in app["environment"]]
+    if app.get("volumes"):
+        lines.append("    volumes:")
+        lines += [f'      - "{x}"' for x in app["volumes"]]
+    lines.append("    restart: unless-stopped")
+    if app.get("builtin"):
+        lines.append("    # Kirra built-in app: runs from the KirraNAS bundle, no separate download.")
+    if app.get("note"):
+        lines.append(f"    # Note: {app['note']}")
+    return "\n".join(lines) + "\n"
 
 def load_json(path, default):
     try:
@@ -114,7 +135,7 @@ def install_app(app_id, apps_dir=None):
     folder = base / app_id
     folder.mkdir(parents=True, exist_ok=True)
     compose = folder / "docker-compose.yml"
-    compose.write_text(f"# {app['name']} — installed by KirraNAS\n" + app["compose"])
+    compose.write_text(f"# {app['name']} — installed by KirraNAS\n" + compose_for(app))
     s = state(); s.setdefault("apps", {})[app_id] = {"installed": True, "running": False, "compose": str(compose)}
     save_state(s)
     if shutil.which("docker") and not DEMO:
@@ -182,8 +203,12 @@ def page():
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
         else:
             btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
-        apps += (f"<div class=card><h3>{e(a['name'])}</h3><p>{e(a['desc'])}</p>"
-                 f"<p class=muted>Port {a['port']} · {status}</p>{btn}</div>")
+        search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
+        apps += (f"<div class=card data-cat=\"{e(a.get('category',''))}\" data-search=\"{search_text}\"><h3>{e(a['name'])}</h3>"
+                 f"<p>{e(a.get('description',''))}</p>"
+                 f"<p class=muted>{e(a.get('category',''))} · Port {a['port']} · {status}</p>{btn}</div>")
+    cats = sorted({a.get("category", "") for a in CATALOG})
+    cat_opts = "".join(f"<option>{e(c)}</option>" for c in cats)
     return f"""<!doctype html><html><head><meta charset=utf-8><title>KirraNAS</title>
 <link rel=icon href=/icon.webp><style>
 body{{font-family:system-ui;background:#17102b;color:#f3efff;margin:0;padding:24px}}
@@ -212,8 +237,10 @@ input,select{{padding:8px;border-radius:8px;border:1px solid #3d2d73;background:
 <section><h2>Users</h2><table><tr><th>Name</th><th>Role</th></tr>{users}</table>
 <form id=userForm><input name=name placeholder="Username" required>
 <select name=role><option>user</option><option>admin</option></select> <button>Add user</button></form></section>
-<section><h2>App Store</h2><div class=grid>{apps}</div>
-<p class=muted>Install writes a docker-compose.yml under apps/&lt;name&gt;/ and starts it if Docker is available.</p></section>
+<section><h2>App Store</h2>
+<p><input id=appSearch placeholder="Search apps…" oninput=filterApps()> <select id=appCat onchange=filterApps()><option value="">All categories</option>{cat_opts}</select></p>
+<div class=grid id=appGrid>{apps}</div>
+<p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Install writes a docker-compose.yml under apps/&lt;name&gt;/ and starts it if Docker is available.</p></section>
 <pre id=out></pre>
 <script>
 async function post(url, data) {{
@@ -221,6 +248,13 @@ async function post(url, data) {{
     body:new URLSearchParams(data)}});
   const j = await r.json(); document.getElementById('out').textContent = j.message || j.error || JSON.stringify(j);
   if (j.ok) setTimeout(()=>location.reload(), 1500);
+}}
+function filterApps() {{
+  const q = document.getElementById('appSearch').value.toLowerCase();
+  const cat = document.getElementById('appCat').value;
+  document.querySelectorAll('#appGrid .card').forEach(c => {{
+    c.style.display = ((!cat || c.dataset.cat === cat) && c.dataset.search.includes(q)) ? '' : 'none';
+  }});
 }}
 function act(id, action) {{ if (confirm(action + ' ' + id + '?')) post('/api/apps/' + id + '/' + action, {{}}); }}
 document.getElementById('shareForm').onsubmit = e => {{ e.preventDefault(); post('/api/shares', Object.fromEntries(new FormData(e.target))); }};
@@ -251,7 +285,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(overview())
         elif path == "/api/apps":
             st = state().get("apps", {})
-            self.send_json([{**{k: a[k] for k in ("id", "name", "port", "desc")}, **st.get(a["id"], {"installed": False, "running": False})}
+            self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin")}, **st.get(a["id"], {"installed": False, "running": False})}
                             for a in CATALOG])
         else:
             self.send_json({"error": "not found"}, 404)
