@@ -1,0 +1,8 @@
+services:
+  kirranas:
+    build: .
+    ports:
+      - "8768:8768"
+    volumes:
+      - ./config.json:/app/config.json:ro
+    restart: unless-stopped

@@ -1,0 +1,56 @@
+# KirraNAS
+
+![KirraNAS icon](assets/icon.webp)
+
+A NAS operating layer on Debian — dashboard, storage, shares, users and a
+one-click app store, in the class of FygoOS / TrueNAS / Unraid but simple and
+open source.
+
+**We do not recreate great apps.** Immich, Jellyfin, Nextcloud and OnlyOffice
+are installed and managed via Docker Compose. KirraEncode, KirraBackup and
+KirraWatch are first-party apps in the store.
+
+## Features (v1)
+
+- Overview: CPU load, memory, uptime, storage volumes, Docker status
+- Storage: configured volumes with used/free bars
+- Shares: SMB/NFS share records; adding one generates the `smb.conf` /
+  `/etc/exports` snippet for the admin to apply (nothing changes silently)
+- Users: user records with roles; system account creation stays with admin
+- App store: Immich, Jellyfin, Nextcloud, OnlyOffice, KirraEncode,
+  KirraBackup, KirraWatch — Install writes `apps/<name>/docker-compose.yml`
+  and runs `docker compose up -d` when Docker is available; Start/Stop too
+- Demo mode with sample data; JSON APIs `/api/overview`, `/api/apps`
+
+## Quick start
+
+```bash
+python3 app.py --demo        # try it with sample data, port 8768
+cp config.example.json config.json   # edit volumes/shares/users
+python3 app.py
+```
+
+On Debian: `sudo ./install.sh` installs to `/opt/kirranas` with a systemd
+service. Docker: `docker compose up -d`.
+
+## Architecture
+
+Python standard library only — no dependencies. State in `state.json`,
+configuration in `config.json`, app compose files under `apps/`. If the
+dashboard stops, your shares and Docker apps keep running.
+
+## Roadmap
+
+1. Dashboard + shares + app store on an existing Debian VM (this release)
+2. Storage management: pools (btrfs/ZFS), disks/SMART, snapshots
+3. Installer ISO, reverse proxy + SSL, single sign-on
+4. App store polish: updates, backups of app data, health checks
+
+## Security
+
+LAN-only in v1: there is no login yet. Do not port-forward port 8768.
+Add login and SSL before any exposure beyond your home network.
+
+## Licence
+
+MIT © Rasel Mahmud. Part of the Kirra family by Kirra Sync AU.

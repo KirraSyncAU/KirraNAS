@@ -1,0 +1,13 @@
+{
+  "volumes": [
+    {"name": "System", "path": "/"},
+    {"name": "Data", "path": "/srv"}
+  ],
+  "shares": [
+    {"name": "Photos", "path": "/srv/photos", "protocol": "smb", "readonly": false},
+    {"name": "Media", "path": "/srv/media", "protocol": "nfs", "readonly": true}
+  ],
+  "users": [
+    {"name": "admin", "role": "admin"}
+  ]
+}
