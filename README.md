@@ -31,6 +31,36 @@ KirraWatch are first-party apps in the store.
   `docker compose up -d` when Docker is available; Start/Stop too
 - Demo mode with sample data; JSON APIs `/api/overview`, `/api/apps`
 
+## Quick install (Debian/Ubuntu)
+
+One command, CasaOS-style — installs Python, downloads KirraNAS to
+`/opt/kirranas`, creates a systemd service and starts it:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
+```
+
+Then open `http://<host>:8768/` on your LAN.
+
+Docker is installed by default so the app store works immediately;
+add `--no-docker` to skip it.
+
+Options: `--with-docker` / `--no-docker`, `--branch NAME`, `--dry-run`
+(print actions, change nothing), `--uninstall` (add `--purge` to also
+delete `/opt/kirranas`). Re-running the installer updates in place and
+preserves `config.json` and state.
+
+Manual install:
+
+```bash
+git clone https://github.com/KirraSyncAU/KirraNAS.git
+cd kirranas
+cp config.example.json config.json   # edit as needed
+python3 app.py                       # http://localhost:8768/
+```
+
+> LAN only: no login in v1 — never port-forward port 8768.
+
 ## Quick start
 
 ```bash
@@ -57,6 +87,12 @@ build on the Docker route.
 Python standard library only — no dependencies. State in `state.json`,
 configuration in `config.json`, app compose files under `apps/`. If the
 dashboard stops, your shares and Docker apps keep running.
+
+## ISO (planned)
+
+Bootable USB ISO plan and build scaffold: [docs/ISO.md](docs/ISO.md)
+(`build-iso.sh`, Debian live-build). Until the first ISO release, use
+the curl installer above on Debian/Ubuntu.
 
 ## Roadmap
 
