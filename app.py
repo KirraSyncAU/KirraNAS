@@ -275,6 +275,48 @@ def apply_smb_shares():
     except Exception as ex:
         return f"Samba apply needs root/samba: {ex}. Snippet:\n{text}"
 
+# --- storage disk setup ---
+def detect_disks():
+    if DEMO:
+        return [{"name":"sda","model":"Demo SSD","size":"500G","serial":"DEMO001","type":"disk","health":"OK"},
+                {"name":"sdb","model":"Demo HDD","size":"4T","serial":"DEMO002","type":"disk","health":"OK"},
+                {"name":"sdc","model":"Demo HDD","size":"4T","serial":"DEMO003","type":"disk","health":"OK"}]
+    try:
+        r=subprocess.run(["lsblk","-J","-o","NAME,MODEL,SIZE,SERIAL,TYPE,MOUNTPOINT"],capture_output=True,text=True,timeout=20)
+        data=json.loads(r.stdout); out=[]
+        for d in data.get("blockdevices",[]):
+            if d.get("type")=="disk":
+                out.append({"name":d.get("name"),"model":(d.get("model") or "").strip(),"size":d.get("size"),"serial":d.get("serial") or "","health":"unknown (smartctl pending)","mountpoint":d.get("mountpoint") or ""})
+        return out
+    except Exception as ex:
+        return [{"name":"error","model":str(ex),"size":"","serial":"","health":""}]
+def pool_commands(form):
+    name=form.get("pool",[""])[0].strip(); fs=form.get("fs",["btrfs"])[0]; raid=form.get("raid",["single"])[0]
+    disks=[d.strip() for d in form.get("disks",[""])[0].split(",") if d.strip()]
+    mount=form.get("mountpoint",["/srv/"+name])[0].strip()
+    if not name or not disks: return None,"pool name and disks required"
+    devs=["/dev/"+d.lstrip("/dev/") for d in disks]
+    if fs=="zfs":
+        mode="" if raid=="single" else ("mirror" if raid=="mirror" else ("raidz1" if raid in("raidz1","raid5") else "mirror"))
+        cmd=f"zpool create -f {name} {mode} {' '.join(devs)}".replace("  "," ")+f" && zfs set mountpoint={mount} {name}"
+    elif fs=="btrfs":
+        prof={"single":"single","mirror":"raid1","raid5":"raid5","raidz1":"raid5","raid10":"raid10"}.get(raid,"single")
+        cmd=f"mkfs.btrfs -f -L {name} -d {prof} -m {prof} {' '.join(devs)} && mkdir -p {mount} && mount {' '.join(devs[:1])} {mount}"
+    else:
+        cmd=f"mkfs.ext4 -F -L {name} {devs[0]} && mkdir -p {mount} && mount {devs[0]} {mount}"
+    return cmd,None
+def create_pool(form):
+    cmd,err=pool_commands(form)
+    if err: return {"ok":False,"error":err}
+    name=form.get("pool",[""])[0].strip()
+    if form.get("confirm",[""])[0].strip()!=name:
+        return {"ok":False,"error":f"Type pool name '{name}' to confirm destructive format"}
+    audit("pool.create",cmd)
+    if DEMO: return {"ok":True,"message":"DEMO simulated, nothing formatted. Command would be:\n"+cmd}
+    if os.geteuid()!=0: return {"ok":False,"error":"root required. Command:\n"+cmd}
+    r=subprocess.run(["bash","-c",cmd],capture_output=True,text=True,timeout=600)
+    return {"ok":r.returncode==0,"message":(r.stdout+r.stderr).strip()[:2000] or cmd}
+
 def page():
     ov = overview(); cfg = config(); st = state().get("apps", {})
     e = html.escape
@@ -297,6 +339,7 @@ def page():
                  f"<p>{e(a.get('description',''))}</p>"
                  f"<p class=muted>{e(a.get('category',''))} · Port {a['port']} · {status}</p>{btn}</div>")
     bundles_html=''.join(f"<div class=card><h3>{b['name']}</h3><p>{b['description']}</p><p class=muted>Port {b['port']}</p><button onclick=bundle('{b['id']}')>Install bundle</button></div>" for b in BUNDLES)
+    disks_html=''.join(f"<tr><td>{e(str(d['name']))}</td><td>{e(str(d['model']))}</td><td>{e(str(d['size']))}</td><td>{e(str(d['serial']))}</td><td>{e(str(d['health']))}</td></tr>" for d in detect_disks())
     cats = sorted({a.get("category", "") for a in CATALOG})
     cat_opts = "".join(f"<option>{e(c)}</option>" for c in cats)
     return f"""<!doctype html><html><head><meta charset=utf-8><title>KirraNAS</title>
@@ -319,6 +362,13 @@ input,select{{padding:8px;border-radius:8px;border:1px solid #3d2d73;background:
 <div class=card><h3>Uptime</h3><p>{int(ov['uptime_s']//3600) if ov['uptime_s'] else '—'} hours</p></div>
 </div></section>
 <section><h2>Storage</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>{vols}</table></section>
+<section><h2>Disk Setup</h2><table><tr><th>Disk</th><th>Model</th><th>Size</th><th>Serial</th><th>Health</th></tr>{disks_html}</table>
+<form id=poolForm><input name=pool placeholder="Pool name" required> <input name=disks placeholder="Disks e.g. sdb,sdc" required>
+<select name=fs><option>btrfs</option><option>zfs</option><option>ext4</option></select>
+<select name=raid><option>single</option><option>mirror</option><option>raidz1</option><option>raid5</option><option>raid10</option></select>
+<input name=mountpoint placeholder="/srv/pool"> <input name=confirm placeholder="Type pool name to confirm format" required>
+<button>Create pool (formats disks)</button></form>
+<p class=muted>RAID guide: mirror 2+ disks, raidz1/raid5 3+, raid10 4+. Formatting destroys data on selected disks.</p></section>
 <section><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>{shares}</table>
 <form id=shareForm><input name=name placeholder="Share name" required> <input name=path placeholder="/srv/photos" required>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
@@ -348,6 +398,7 @@ function filterApps() {{
 }}
 function bundle(id){{ if(confirm('Install bundle '+id+'?')) post('/api/bundles/'+id+'/install',{{}}); }}
 function act(id, action) {{ if (confirm(action + ' ' + id + '?')) post('/api/apps/' + id + '/' + action, {{}}); }}
+document.getElementById('poolForm').onsubmit = e => {{ e.preventDefault(); if(confirm('This FORMATS selected disks. Continue?')) post('/api/pool', Object.fromEntries(new FormData(e.target))); }};
 document.getElementById('shareForm').onsubmit = e => {{ e.preventDefault(); post('/api/shares', Object.fromEntries(new FormData(e.target))); }};
 document.getElementById('userForm').onsubmit = e => {{ e.preventDefault(); post('/api/users', Object.fromEntries(new FormData(e.target))); }};
 </script></body></html>"""
@@ -391,6 +442,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "no icon"}, 404)
         elif path == "/api/overview":
             self.send_json(overview())
+        elif path == "/api/disks":
+            self.send_json(detect_disks())
         elif path == "/api/apps":
             st = state().get("apps", {})
             self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin")}, **st.get(a["id"], {"installed": False, "running": False})}
@@ -429,6 +482,7 @@ class Handler(BaseHTTPRequestHandler):
             if r.get("ok"): r["message"]+="\n"+apply_smb_shares()
             return self.send_json(r)
         if path == "/api/users": return self.send_json(add_user(form))
+        if path == "/api/pool": return self.send_json(create_pool(form))
         return self.send_json({"ok": False, "error": "not found"}, 404)
 
 def main():
