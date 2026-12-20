@@ -127,6 +127,12 @@ def overview():
     if net_rx is not None:
         _LAST_NET.update(t=now, rx=net_rx, tx=net_tx)
     mem_pct = round((mem_total - mem_avail) / mem_total * 100, 1) if mem_total and mem_avail else None
+    if DEMO and len(HISTORY) < 40:
+        import math
+        for i in range(60):
+            HISTORY.append({"t": int(now) - (60 - i) * 15, "cpu": round(22 + 14 * math.sin(i / 6) + (i % 5), 1),
+                            "mem": round(34 + 6 * math.sin(i / 11), 1),
+                            "rx": 900000 + 700000 * abs(math.sin(i / 5)), "tx": 300000 + 250000 * abs(math.cos(i / 7))})
     sample = {"t": int(now), "cpu": cpu, "mem": mem_pct, "rx": rx_rate, "tx": tx_rate}
     if not HISTORY or now - HISTORY[-1]["t"] >= 4:
         HISTORY.append(sample)
@@ -654,6 +660,7 @@ x.clearRect(0,0,220,220);x.lineWidth=30;x.strokeStyle='rgba(255,255,255,.14)';
 x.beginPath();x.arc(110,110,82,0,7);x.stroke();x.strokeStyle='#e8b64c';x.lineCap='round';
 x.beginPath();x.arc(110,110,82,-Math.PI/2,-Math.PI/2+Math.PI*2*Math.min(pct,100)/100);x.stroke();
 x.fillStyle='#f6f2ff';x.font='bold 40px system-ui';x.textAlign='center';x.fillText(pct+'%',110,124);}
+try{const _h=__HISTORY__;drawGraph('gCpu',[_h.map(h=>h.cpu),_h.map(h=>h.mem)],['#e8b64c','#4cc9f0'],100);drawGraph('gNet',[_h.map(h=>h.rx),_h.map(h=>h.tx)],['#2ee66b','#ef476f']);drawDonut(parseFloat('__STOREPCT__')||0);}catch(e){}
 refresh();setInterval(refresh,10000);
 </script></body></html>"""
     mem_pct = round(ov["mem_used"] / ov["mem_total"] * 100) if ov.get("mem_total") and ov.get("mem_used") else 0
@@ -670,7 +677,7 @@ refresh();setInterval(refresh,10000);
             "__NETRX__": fmt_bytes(ov.get("net_rx")), "__NETTX__": fmt_bytes(ov.get("net_tx")),
             "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
             "__BUNDLES__": bundles_html, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
-            "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
+            "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),
             "__WEBMIN__": e(links["webmin"]), "__COCKPIT__": e(links["cockpit"]), "__CASAOS__": e(links["casaos"])}
