@@ -244,6 +244,17 @@ else
   echo "systemd not running here; start manually: python3 $INSTALL_DIR/app.py --port $PORT"
 fi
 
+# --- Login banner: portal address on console/SSH login
+log "Installing login banner (portal address)"
+if [ "$DRY_RUN" = 1 ]; then
+  echo "[dry-run] install /etc/update-motd.d/99-kirranas + /etc/issue"
+else
+  mkdir -p /etc/update-motd.d
+  cp "$INSTALL_DIR/scripts/kirranas-banner.sh" /etc/update-motd.d/99-kirranas 2>/dev/null || true
+  chmod +x /etc/update-motd.d/99-kirranas 2>/dev/null || true
+  printf 'KirraNAS - web portal http://\\4:8768/ (see login banner)\n' > /etc/issue
+fi
+
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$IP" ] || IP="<host>"
 cat <<EOF

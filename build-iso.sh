@@ -4,7 +4,7 @@
 # live-build installed. --dry-run prints the config/steps only.
 set -euo pipefail
 
-VERSION="${KIRRANAS_VERSION:-0.1.0}"
+VERSION="${KIRRANAS_VERSION:-0.2.1}"
 OUT="kirranas-${VERSION}-amd64.iso"
 WORK="${KIRRANAS_ISO_WORK:-$PWD/iso-build}"
 DRY_RUN=0
@@ -67,7 +67,7 @@ EOF
 # Bake KirraNAS itself into the image (no config.json, no passwords).
 REPO_DIR="${KIRRANAS_REPO_DIR:-/root/kirranas}"
 [ -d "$REPO_DIR" ] || REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_DIR"/LICENSE config/includes.chroot/opt/kirranas/ && cp -a "$REPO_DIR"/assets config/includes.chroot/opt/kirranas/
+cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_DIR"/LICENSE "$REPO_DIR"/VERSION config/includes.chroot/opt/kirranas/ && cp -a "$REPO_DIR"/assets "$REPO_DIR"/scripts config/includes.chroot/opt/kirranas/
 
 cat > config/hooks/live/0100-kirranas.hook.chroot <<'EOF'
 #!/bin/sh
@@ -91,6 +91,10 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 systemctl enable kirranas docker || true
+mkdir -p /etc/update-motd.d
+cp /opt/kirranas/scripts/kirranas-banner.sh /etc/update-motd.d/99-kirranas || true
+chmod +x /etc/update-motd.d/99-kirranas || true
+printf 'KirraNAS - web portal http://\\4:8768/ (see login banner)\n' > /etc/issue
 # No default credentials: first-boot wizard creates the admin account.
 EOF
 chmod +x config/hooks/live/0100-kirranas.hook.chroot

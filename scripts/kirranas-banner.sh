@@ -1,0 +1,20 @@
+#!/bin/sh
+# KirraNAS login banner: portal address with detected IPs.
+VERSION="$(cat /opt/kirranas/VERSION 2>/dev/null || echo 0.2.1)"
+HOST="$(hostname 2>/dev/null || echo kirranas)"
+IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | grep -v '^127\.' || true)"
+echo ""
+echo "  ============================================================"
+echo "   KirraNAS $VERSION  -  Syncing Technology for You"
+echo "  ============================================================"
+echo "   Hostname : $HOST"
+if [ -n "$IPS" ]; then
+  for ip in $IPS; do echo "   Web portal: http://$ip:8768/"; done
+else
+  echo "   Web portal: http://$HOST.local:8768/  (waiting for network/DHCP)"
+fi
+echo "   First open: create your admin account (no default password)"
+echo "   Docs/GitHub: https://github.com/KirraSyncAU/KirraNAS"
+echo "   LAN only - do not port-forward 8768 without SSL."
+echo "  ============================================================"
+echo ""
