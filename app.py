@@ -1387,6 +1387,8 @@ def configure_kirraoffice():
         "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
     host=socket.gethostbyname(socket.gethostname())
     occ("config:system:set","trusted_domains","1","--value="+host)
+    occ("config:system:set","trusted_domains","2","--value=nextcloud")
+    occ("config:system:set","allow_local_remote_servers","--value=true","--type=boolean")
     occ("app:install","onlyoffice")
     occ("config:app:set","onlyoffice","DocumentServerUrl","--value=http://"+host+":8082/")
     occ("config:app:set","onlyoffice","DocumentServerInternalUrl","--value=http://onlyoffice:80/")
