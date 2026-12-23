@@ -1711,6 +1711,7 @@ def bundle_compose(bundle_id):
       - SSO_SCOPES=openid profile email
       - SSL_CERT_FILE=/kirranas-ca.pem
     volumes: ["./data:/data","/opt/kirranas/cert.pem:/kirranas-ca.pem:ro"]
+    entrypoint: ["/bin/sh","-c","cat /kirranas-ca.pem >> /etc/ssl/certs/ca-certificates.crt && exec /vaultwarden"]
     restart: unless-stopped
   kirrateam-https:
     image: nginx:alpine
