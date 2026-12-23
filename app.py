@@ -1294,6 +1294,12 @@ def bundle_compose(bundle_id):
     environment: ["JWT_ENABLED=true","JWT_SECRET={secret}"]
     volumes: ["./onlyoffice-data:/var/www/onlyoffice/Data","./onlyoffice-logs:/var/log/onlyoffice"]
     restart: unless-stopped
+  kirraoffice-https:
+    image: nginx:alpine
+    ports: ["8443:8443"]
+    volumes: ["./nginx-https.conf:/etc/nginx/conf.d/default.conf:ro","/opt/kirranas/cert.pem:/etc/nginx/cert.pem:ro","/opt/kirranas/key.pem:/etc/nginx/key.pem:ro"]
+    depends_on: [nextcloud]
+    restart: unless-stopped
 # Auto-configured by KirraNAS. Nextcloud admin: admin (password in KirraNAS
 # config). After first start, KirraNAS runs the occ setup in
 # scripts/nextcloud-setup.sh: ONLYOFFICE app + server http://onlyoffice:80
@@ -1402,14 +1408,47 @@ def configure_kirraoffice():
             "--discoveryuri=https://"+host+":8768/.well-known/openid-configuration",
             "--scope=openid profile email","--unique-uid=0",
             "--mapping-groups=groups","--group-provisioning=1")
-    audit("kirraoffice.configure","nextcloud+onlyoffice+oidc")
-    return "KirraOffice auto-configured: ONLYOFFICE documents, PDF viewer, KirraNAS SSO."
+    occ("config:system:set","overwriteprotocol","--value=https")
+    occ("config:system:set","trusted_proxies","0","--value=172.16.0.0/12")
+    # Trust KirraNAS self-signed cert inside Nextcloud for OIDC discovery.
+    subprocess.run(["docker","cp",str(ROOT/"cert.pem"),
+                    container+":/usr/local/share/ca-certificates/kirranas.crt"],
+                   capture_output=True,text=True,timeout=60)
+    subprocess.run(["docker","exec",container,"update-ca-certificates"],
+                   capture_output=True,text=True,timeout=120)
+    # Verify before reporting success: installed + OnlyOffice health.
+    checks=[]
+    st=occ("status")
+    checks.append("nextcloud-installed" if "installed: true" in st.stdout
+                  else "nextcloud-NOT-installed")
+    try:
+        import urllib.request as _u
+        ok=_u.urlopen(f"http://{host}:8082/healthcheck",timeout=15).read().strip()==b"true"
+    except Exception:
+        ok=False
+    checks.append("onlyoffice-healthy" if ok else "onlyoffice-NOT-healthy")
+    audit("kirraoffice.configure",",".join(checks))
+    return ("KirraOffice auto-configured: ONLYOFFICE documents, PDF viewer, "
+            "KirraNAS SSO (admin role maps to app admin). Checks: "
+            + ", ".join(checks) + ".")
 
 def install_bundle(bundle_id):
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
     folder=APPS_DIR/bundle_id; folder.mkdir(parents=True,exist_ok=True)
     compose=folder/"docker-compose.yml"; compose.write_text(text)
+    if bundle_id=="nextcloud-onlyoffice":
+        (folder/"nginx-https.conf").write_text(
+            "server {\n listen 8443 ssl;\n"
+            " ssl_certificate /etc/nginx/cert.pem;\n"
+            " ssl_certificate_key /etc/nginx/key.pem;\n"
+            " client_max_body_size 10G;\n"
+            " error_page 497 =301 https://$host:8443$request_uri;\n"
+            " location / {\n  proxy_pass http://nextcloud:80;\n"
+            "  proxy_set_header Host $host:8443;\n"
+            "  proxy_set_header X-Forwarded-Proto https;\n"
+            "  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+            "  proxy_connect_timeout 300s; proxy_read_timeout 300s;\n }\n}\n")
     audit("bundle.install",bundle_id)
     if shutil.which("docker") and not DEMO:
         r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=1800)
