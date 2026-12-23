@@ -72,7 +72,8 @@ class PoolPlanTests(unittest.TestCase):
             form(pool="data", fs="zfs", raid="raidz1",
                  disks="sdb,sdc,sdd", mountpoint="/srv/data"))
         self.assertIsNone(err)
-        self.assertEqual(steps[0][:4], ["zpool", "create", "-f", "data"])
+        self.assertEqual(steps[0][:3], ["zpool", "create", "-f"])
+        self.assertIn("compression=lz4", steps[0])
         self.assertIn("raidz1", steps[0])
 
     def test_valid_ext4_single_nvme(self):

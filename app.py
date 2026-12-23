@@ -953,7 +953,7 @@ def start_pool_job(form):
                 fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
                 if mount not in text:
                     with fstab.open("a") as fh:
-                        fh.write(f"LABEL={name} {mount} {fs} defaults,nofail 0 0\n")
+                        fh.write(f"LABEL={name} {mount} {fs} " + ("compress=zstd:3,noatime,nofail" if fs=="btrfs" else "defaults,nofail") + " 0 0\n")
             except Exception:
                 pass
         _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
@@ -1259,6 +1259,48 @@ def update_profile(form):
         rec["accent"] = accent
     save_json(CONFIG_PATH, cfg); audit("profile.update", rec["username"])
     return {"ok": True, "message": "Profile saved."}
+def totp_code(secret_b32, when=None):
+    import base64 as _b, hashlib as _h, hmac as _hm, struct as _st
+    key=_b.b32decode(secret_b32)
+    counter=int((when or time.time())//30)
+    digest=_hm.new(key,_st.pack(">Q",counter),_h.sha1).digest()
+    off=digest[-1]&0x0f
+    return "%06d"%((int.from_bytes(digest[off:off+4],"big")&0x7fffffff)%1000000)
+
+def totp_valid(secret_b32, code):
+    code=(code or "").strip()
+    return any(totp_code(secret_b32,time.time()+d*30)==code for d in (-1,0,1))
+
+def totp_action(form, username):
+    """Enrol/disable TOTP 2FA for the signed-in user (Essential Eight MFA)."""
+    if DEMO: return {"ok":True,"message":"Demo: 2FA not changed."}
+    cfg=config(); secrets_map=cfg.setdefault("totp",{})
+    action=form.get("action",[""])[0]
+    if action=="setup":
+        import base64 as _b
+        secret=_b.b32encode(secrets.token_bytes(20)).decode()
+        secrets_map[username]={"secret":secret,"enabled":False}
+        save_json(CONFIG_PATH,cfg); audit("2fa.setup",username)
+        return {"ok":True,"secret":secret,
+                "otpauth":f"otpauth://totp/KirraNAS:{username}?secret={secret}&issuer=KirraNAS",
+                "message":"Add this secret to your authenticator app, then enter a code to enable."}
+    if action=="enable":
+        rec=secrets_map.get(username)
+        if not rec: return {"ok":False,"error":"Run setup first."}
+        if not totp_valid(rec["secret"],form.get("code",[""])[0]):
+            return {"ok":False,"error":"Code does not match. Check your authenticator time."}
+        rec["enabled"]=True; save_json(CONFIG_PATH,cfg); audit("2fa.enable",username)
+        return {"ok":True,"message":"Two-factor authentication enabled for "+username}
+    if action=="disable":
+        rec=secrets_map.get(username)
+        if rec and not totp_valid(rec["secret"],form.get("code",[""])[0]):
+            return {"ok":False,"error":"Enter a current code to disable 2FA."}
+        secrets_map.pop(username,None); save_json(CONFIG_PATH,cfg)
+        audit("2fa.disable",username)
+        return {"ok":True,"message":"Two-factor authentication disabled."}
+    rec=secrets_map.get(username)
+    return {"ok":True,"enabled":bool(rec and rec.get("enabled"))}
+
 def change_password(form):
     if DEMO: return {"ok": True, "message": "Demo: password not changed."}
     cfg = config(); rec = cfg.get("admin")
@@ -1401,6 +1443,9 @@ def configure_kirraoffice():
     occ("config:app:set","onlyoffice","StorageUrl","--value=http://nextcloud/")
     occ("config:app:set","onlyoffice","jwt_secret","--value="+nc.get("onlyoffice_secret",""))
     occ("app:enable","files_pdfviewer")
+    occ("app:enable","files_external")
+    occ("app:install","twofactor_totp")
+    occ("app:enable","twofactor_totp")
     occ("app:install","user_oidc")
     if oidc:
         occ("user_oidc:provider","KirraNAS","--clientid=kirranas-nextcloud",
@@ -1609,14 +1654,14 @@ def pool_plan(form):
     if fs == "zfs":
         mode = {"single": [], "mirror": ["mirror"], "raidz1": ["raidz1"],
                 "raid5": ["raidz1"], "raid10": ["mirror"]}[raid]
-        steps = [["zpool", "create", "-f", name] + mode + devs,
-                 ["zfs", "set", f"mountpoint={mount}", name]]
+        steps = [["zpool", "create", "-f", "-O", "compression=lz4",
+                   "-O", "atime=off", "-O", f"mountpoint={mount}", name] + mode + devs]
     elif fs == "btrfs":
         prof = {"single": "single", "mirror": "raid1", "raid5": "raid5",
                 "raidz1": "raid5", "raid10": "raid10"}[raid]
         steps = [["mkfs.btrfs", "-f", "-L", name, "-d", prof, "-m", prof] + devs,
                  ["mkdir", "-p", mount],
-                 ["mount", devs[0], mount]]
+                 ["mount", "-o", "compress=zstd:3,noatime", devs[0], mount]]
     else:
         steps = [["mkfs.ext4", "-F", "-L", name, devs[0]],
                  ["mkdir", "-p", mount],
@@ -1671,7 +1716,7 @@ def create_pool(form):
             fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
             if mount not in text:
                 with fstab.open("a") as fh:
-                    fh.write(f"LABEL={name} {mount} {fs} defaults,nofail 0 0\n")
+                    fh.write(f"LABEL={name} {mount} {fs} " + ("compress=zstd:3,noatime,nofail" if fs=="btrfs" else "defaults,nofail") + " 0 0\n")
         except Exception:
             pass
     return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
@@ -2076,12 +2121,25 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <form id=passwordForm>
 <p><label>Current password<br><input name=current type=password required></label></p>
 <p><label>New password (min 8)<br><input name=new type=password required></label></p>
-<button>Change password</button></form></template>
+<button>Change password</button></form>
+<h3>Two-factor authentication (2FA)</h3>
+<p class=muted>Authenticator-app codes (TOTP) for KirraNAS login — Essential Eight MFA. SSO apps inherit this protection.</p>
+<div id=totpBox><button type=button onclick="totpSetup()">Set up 2FA</button>
+<p><input id=totpCode inputmode=numeric placeholder="6-digit code">
+<button type=button onclick="totpEnable()">Enable with code</button>
+<button type=button onclick="totpDisable()">Disable</button></p>
+<pre id=totpOut></pre></div></template>
 
 <template id=tpl-audit><h2>Audit Log</h2><pre>__AUDIT__</pre></template>
 
 <script>
 let zTop=300, winSeq=0; const wins={};
+async function totpSetup(){const r=await api('/api/2fa',{action:'setup'});
+ document.getElementById('totpOut').textContent=r.ok?('Secret: '+r.secret+'\n'+r.otpauth+'\n'+r.message):r.error;}
+async function totpEnable(){const r=await api('/api/2fa',{action:'enable',code:document.getElementById('totpCode').value});
+ document.getElementById('totpOut').textContent=r.message||r.error;}
+async function totpDisable(){const r=await api('/api/2fa',{action:'disable',code:document.getElementById('totpCode').value});
+ document.getElementById('totpOut').textContent=r.message||r.error;}
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
 function toast(msg,sticky){const t=document.getElementById('toast');
@@ -2723,7 +2781,7 @@ class Handler(BaseHTTPRequestHandler):
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
               "or your portal admin account.")
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
@@ -2878,6 +2936,11 @@ class Handler(BaseHTTPRequestHandler):
                 cfg["admin"]={"username":user,**hash_pw(pw)}; save_json(CONFIG_PATH,cfg); audit("admin.setup",user)
             role, source = authenticate(user, pw)
             if role:
+                totp_rec=config().get("totp",{}).get(user)
+                if totp_rec and totp_rec.get("enabled") and not totp_valid(
+                        totp_rec["secret"], form.get("code",[""])[0]):
+                    audit("login.2fa-failed", user)
+                    return self.login_page(False,"Enter your 6-digit authenticator code")
                 tok=secrets.token_urlsafe(32)
                 SESSIONS[tok]={"username":user,"role":role,"source":source}
                 audit("login",f"{user} ({source},{role})")
@@ -2937,6 +3000,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/system": return self.send_json(system_action(form))
         if path == "/api/profile": return self.send_json(update_profile(form))
         if path == "/api/profile/password": return self.send_json(change_password(form))
+        if path == "/api/2fa":
+            sess=self.session() or {}
+            return self.send_json(totp_action(form, sess.get("username","")))
         if path == "/api/pool": return self.send_json(start_pool_job(form))
         if path == "/api/files": return self.send_json(file_action(form))
         if path == "/api/rclone/remotes":
