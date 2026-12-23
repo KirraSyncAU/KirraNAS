@@ -1701,7 +1701,7 @@ def bundle_compose(bundle_id):
     image: vaultwarden/server:latest
     ports: ["8222:80"]
     environment:
-      - DOMAIN=http://{host}:8222
+      - DOMAIN=https://{host}:8445
       - SIGNUPS_ALLOWED=true
       - SSO_ENABLED=true
       - SSO_ONLY=false
@@ -1709,7 +1709,14 @@ def bundle_compose(bundle_id):
       - SSO_CLIENT_ID={client['client_id']}
       - SSO_CLIENT_SECRET={client['client_secret']}
       - SSO_SCOPES=openid profile email
-    volumes: ["./data:/data"]
+      - SSL_CERT_FILE=/kirranas-ca.pem
+    volumes: ["./data:/data","/opt/kirranas/cert.pem:/kirranas-ca.pem:ro"]
+    restart: unless-stopped
+  kirrateam-https:
+    image: nginx:alpine
+    ports: ["8445:8445"]
+    volumes: ["./nginx-https.conf:/etc/nginx/conf.d/default.conf:ro","/opt/kirranas/cert.pem:/etc/nginx/cert.pem:ro","/opt/kirranas/key.pem:/etc/nginx/key.pem:ro"]
+    depends_on: [vaultwarden]
     restart: unless-stopped
 # KirraTeam Vault (upstream Vaultwarden): team organizations, collections,
 # admin password reset and emergency access. KirraNAS SSO prewired.
@@ -1806,6 +1813,20 @@ def install_bundle(bundle_id):
     if not text: return {"ok":False,"error":"unknown bundle"}
     folder=APPS_DIR/bundle_id; folder.mkdir(parents=True,exist_ok=True)
     compose=folder/"docker-compose.yml"; compose.write_text(text)
+    if bundle_id=="kirrateam-vault":
+        (folder/"nginx-https.conf").write_text(
+            "server {\n listen 8445 ssl;\n"
+            " ssl_certificate /etc/nginx/cert.pem;\n"
+            " ssl_certificate_key /etc/nginx/key.pem;\n"
+            " client_max_body_size 525M;\n"
+            " error_page 497 =301 https://$host:8445$request_uri;\n"
+            " location / {\n  proxy_pass http://vaultwarden:80;\n"
+            "  proxy_set_header Host $host:8445;\n"
+            "  proxy_set_header X-Forwarded-Proto https;\n"
+            "  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
+            "  proxy_http_version 1.1;\n"
+            "  proxy_set_header Upgrade $http_upgrade;\n"
+            "  proxy_set_header Connection \"upgrade\";\n }\n}\n")
     if bundle_id=="nextcloud-onlyoffice":
         (folder/"nginx-https.conf").write_text(
             "server {\n listen 8443 ssl;\n"
