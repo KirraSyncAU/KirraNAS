@@ -5,6 +5,11 @@
 VERSION="$(cat /opt/kirranas/VERSION 2>/dev/null || echo 0.2.1)"
 HOST="$(hostname 2>/dev/null || echo kirranas)"
 IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | grep -v '^127\.' || true)"
+OS_NAME=""
+if [ -r /etc/os-release ]; then
+  OS_NAME="$(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release | head -1)"
+fi
+[ -n "$OS_NAME" ] || OS_NAME="$(uname -s) $(uname -r)"
 
 banner() {
   cat <<'ART'
@@ -19,16 +24,23 @@ ART
   echo "  Storage pools (RAID/ZFS/btrfs), SMB/NFS shares, Docker app store,"
   echo "  file browser and system management from one web portal."
   echo "  ----------------------------------------------------------------"
-  echo "   Hostname  : $HOST"
+  echo "    🌐   Provided by: KirraSyncAU | GitHub: https://github.com/KirraSyncAU/KirraNAS"
+  echo ""
+  echo "    🖥️   OS: $OS_NAME"
+  echo "    🏠   Hostname: $HOST"
   if [ -n "$IPS" ]; then
-    for ip in $IPS; do echo "   Web portal: http://$ip:8768/"; done
+    for ip in $IPS; do
+      echo "    💡   IP Address: $ip"
+      echo "    🌍   Web Portal: http://$ip:8768/"
+    done
   else
-    echo "   Web portal: http://$HOST.local:8768/  (waiting for network/DHCP)"
+    echo "    💡   IP Address: waiting for network/DHCP"
+    echo "    🌍   Web Portal: http://$HOST.local:8768/"
   fi
-  echo "   Sign in with your OS user (root or a sudo user), or the portal"
-  echo "   admin account created on first open. No default password."
-  echo "   Docs/GitHub: https://github.com/KirraSyncAU/KirraNAS"
-  echo "   LAN only — do not port-forward 8768 without SSL."
+  echo ""
+  echo "  Sign in with your OS user (root or a sudo user), or the portal"
+  echo "  admin account created on first open. No default password."
+  echo "  LAN only — do not port-forward 8768 without SSL."
   echo "  ----------------------------------------------------------------"
   echo ""
 }
