@@ -169,6 +169,20 @@ def install_app(app_id, apps_dir=None):
     folder = base / app_id
     folder.mkdir(parents=True, exist_ok=True)
     compose = folder / "docker-compose.yml"
+    sso_note=""
+    if app.get("sso"):
+        client=oidc_client_for(app_id)
+        host=socket.gethostbyname(socket.gethostname())
+        issuer=f"https://{host}:8768"
+        tmpl=SSO_ENV_TEMPLATES.get(app_id,{})
+        env=[f"{k}={v.format(issuer=issuer,client_id=client['client_id'],client_secret=client['client_secret'])}"
+             for k,v in tmpl.items()]
+        if env:
+            app=dict(app); app["environment"]=list(app.get("environment",[]))+env
+        sso_note=(f" KirraNAS SSO client created ({client['client_id']}); "
+                  f"issuer {issuer}. " + ("OIDC settings injected at install."
+                  if env else "Finish OIDC in the app's Settings > Authentication "
+                  "with the client ID/secret in KirraNAS config."))
     compose.write_text(f"# {app['name']} — installed by KirraNAS\n" + compose_for(app))
     s = state(); s.setdefault("apps", {})[app_id] = {"installed": True, "running": False, "compose": str(compose)}
     save_state(s)
@@ -177,7 +191,7 @@ def install_app(app_id, apps_dir=None):
                            capture_output=True, text=True, timeout=300)
         if r.returncode == 0:
             s["apps"][app_id]["running"] = True; save_state(s)
-            return {"ok": True, "message": f"{app['name']} installed and started on port {app['port']}."}
+            return {"ok": True, "message": f"{app['name']} installed and started on port {app['port']}." + sso_note}
         return {"ok": True, "message": f"Compose written to {compose}; docker compose failed: {r.stderr.strip()[:200]}"}
     return {"ok": True, "message": f"Compose written to {compose}. Docker not available here — run: docker compose -f {compose} up -d"}
 
@@ -238,6 +252,28 @@ def oidc_clients():
         if not DEMO:
             save_json(CONFIG_PATH, cfg)
     return clients
+
+def oidc_client_for(app_id):
+    """Create/return a KirraNAS SSO client for any installed app."""
+    cfg=config(); clients=cfg.setdefault("oidc_clients",{})
+    if app_id not in clients:
+        clients[app_id]={"client_id":f"kirranas-{app_id}",
+                         "client_secret":secrets.token_hex(24)}
+        if not DEMO: save_json(CONFIG_PATH,cfg)
+        audit("oidc.client.create",app_id)
+    return clients[app_id]
+
+# Apps that accept OIDC via environment at install time.
+SSO_ENV_TEMPLATES={
+ "photoprism":{"PHOTOPRISM_OIDC_URI":"{issuer}","PHOTOPRISM_OIDC_CLIENT":"{client_id}",
+               "PHOTOPRISM_OIDC_SECRET":"{client_secret}","PHOTOPRISM_OIDC_SCOPES":"openid profile email"},
+ "vaultwarden":{"SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"{issuer}",
+                "SSO_CLIENT_ID":"{client_id}","SSO_CLIENT_SECRET":"{client_secret}"},
+ "gitea":{"GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION":"true"},
+ "dockhand":{"OIDC_AUTOLOGIN":"true"},
+ "jellyfin":{},
+ "nextcloud":{},
+}
 
 def oidc_discovery(base):
     return {"issuer": base,
@@ -1934,7 +1970,7 @@ def create_pool(form):
     return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
 
 def system_links():
-    defaults = {"webmin": "https://{host}:10000", "cosmos": "http://{host}:8084",
+    defaults = {"webmin": "https://{host}:10000", "cosmos": "https://{host}:8444",
                 "casaos": "http://{host}:3868"}
     links = dict(defaults)
     links.update(config().get("system_links", {}) or {})

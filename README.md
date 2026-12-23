@@ -22,6 +22,18 @@ Web desktop: dock, live widgets, draggable/resizable windows with embedded apps 
 are installed and managed via Docker Compose. KirraEncode, KirraBackup and
 KirraWatch are first-party apps in the store.
 
+## Security — Essential Eight aligned
+
+KirraNAS is built security-first, aligned to the Australian Cyber Security
+Centre **Essential Eight**: MFA everywhere (TOTP 2FA + passkeys at the
+KirraNAS front door, inherited by every SSO app), least-privilege host
+users and ACLs, automatic security updates, application control via the
+curated App Store, audit logging, encrypted pools (ZFS AES-256-GCM),
+SMB signing/encryption, login lockout and session expiry. One KirraNAS
+login — protected by 2FA/passkey — signs you into integrated apps, with
+your admin role carried through. No system is "hack proof"; KirraNAS
+makes the secure path the easy path.
+
 ## Features (v1)
 
 - Overview: CPU load, memory, uptime, storage volumes, Docker status
