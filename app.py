@@ -1592,6 +1592,16 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 .diskcard.inuse{opacity:.55;cursor:not-allowed}
 .diskcard b{font-size:15px}.diskcard .muted{font-size:12px}
 .poolcard{border:1px solid #4a3a7a;border-radius:10px;padding:10px;margin:8px 0}
+.fmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px;margin-top:12px}
+.fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
+.fmitem:hover{border-color:#e8b64c}.fmitem .ic{font-size:38px;display:block}
+.fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
+.crumbs a{color:#e8b64c;text-decoration:none;cursor:pointer}
+.picker{position:fixed;inset:0;background:rgba(5,2,16,.7);z-index:950;display:grid;place-items:center}
+.pickercard{background:#241a45;border:1px solid #e8b64c;border-radius:16px;padding:18px;width:min(640px,92vw);max-height:84vh;overflow:auto}
+.pickrow{display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #3a2a6a;cursor:pointer}
+.pickrow:hover{background:rgba(255,255,255,.05)}
+
 </style></head><body>
 <div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____PRIV__
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
@@ -1636,7 +1646,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
 <button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
-<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+'/','_blank')">🏠 CasaOS ↗</button>
+<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':3868/','_blank')">🏠 CasaOS ↗</button>
 </div>
 </main>
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
@@ -1693,7 +1703,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <label class=ghost style="cursor:pointer">⬆ Upload<input type=file id=fmUpload style="display:none"></label>
 </div>
 <p><b id=fmPath>/srv</b></p>
-<table><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr><tbody id=fmList></tbody></table>
+<div id=fmList></div>
 </template>
 
 <template id=tpl-shell>
@@ -1727,8 +1737,9 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button>View logs</button></form>
 <pre id=logOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
 <template id=tpl-docker><h2>Docker Manager</h2><div id=dockerInfo>Loading…</div><pre id=dockerOut class=muted></pre></template>
+<template id=tpl-useredit><p class=muted>Loading…</p></template>
 <template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
-<form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path placeholder="/srv/photos" required>
+<form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
 <label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
 <p class=muted>SMB shares are written to Samba config and reloaded automatically.</p></template>
@@ -1747,7 +1758,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <h3>ACL setup</h3>
 <p class=muted>Fine-grained folder permissions (POSIX ACLs) beyond owner/group/other.</p>
 <form class=inline id=aclForm>
-<input name=path placeholder="/srv/photos" required>
+<input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
 <input name=who placeholder="u:rasel or g:family" required>
 <select name=perms><option>rwx</option><option>r-x</option><option>rw-</option><option>---</option></select>
 <label><input type=checkbox name=recursive value=1> recursive</label>
@@ -1944,14 +1955,31 @@ async function initUsers(root){
    `<button class=ghost data-edit="${esc(u.name)}">Edit</button> `+
    (u.name!=='root'?`<button class=ghost style="color:#ff8fa3" data-del="${esc(u.name)}">Delete</button>`:'')+
    `</td></tr>`).join('');
-  root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=async()=>{
-   const name=b.dataset.edit;
-   const groups=prompt('Groups for '+name+' (comma-separated, blank = unchanged):','');
-   const shell=prompt('Shell (/bin/bash, /bin/sh, /usr/sbin/nologin; blank = unchanged):','');
-   const password=prompt('New password (blank = unchanged; also sets SMB password):','')||'';
-   const lock=confirm('Lock account '+name+'? OK = lock, Cancel = leave/unlock');
-   const r=await post('/api/users',{action:'edit',name,groups:groups||'',shell:shell||'',password,lock:lock?'1':'',unlock:lock?'':'1'});
-   q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();});
+  root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{
+   const u=users.find(x=>x.name===b.dataset.edit)||{name:b.dataset.edit,groups:[],shell:'/bin/bash'};
+   openModule('useredit','Edit user — '+u.name,720,620);
+   const body=document.querySelector('#win-useredit .winbody');
+   body.innerHTML=`<h2>Edit user: ${esc(u.name)}</h2>
+   <form id=userEditForm>
+   <p><label>Username<br><input value="${esc(u.name)}" disabled></label></p>
+   <p><label>UID / source<br><input value="${esc(u.uid)} · ${esc(u.source)}" disabled></label></p>
+   <p><label>Home folder<br><input value="${esc(u.home||'')}" disabled></label></p>
+   <p><label>Groups (comma-separated)<br><input name=groups value="${esc((u.groups||[]).join(','))}" style="width:100%"></label></p>
+   <p><label>Shell<br><select name=shell>
+     ${['/bin/bash','/bin/sh','/usr/sbin/nologin','/bin/false'].map(sh=>
+       `<option ${u.shell===sh?'selected':''}>${sh}</option>`).join('')}</select></label></p>
+   <p><label>New password (blank = unchanged; also sets SMB password)<br>
+     <input name=password type=password style="width:100%"></label></p>
+   <p><label><input type=checkbox name=lock value=1 ${u.locked?'checked':''}> Account locked</label></p>
+   <div class=btnrow><button>Save changes</button>
+   <button type=button class=ghost onclick="openModule('users','Users')">Back to Users</button></div>
+   </form><div id=userEditMsg></div>`;
+   body.querySelector('#userEditForm').onsubmit=async e=>{
+    e.preventDefault();const d=Object.fromEntries(new FormData(e.target));
+    const r=await post('/api/users',{action:'edit',name:u.name,groups:d.groups,shell:d.shell,
+     password:d.password||'',lock:d.lock?'1':'',unlock:d.lock?'':'1'});
+    body.querySelector('#userEditMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();};
+  });
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
    const name=b.dataset.del;
    const c=prompt('Delete user '+name+'? Home folder is kept. Type the username to confirm:');
@@ -2124,22 +2152,60 @@ async function initStorage(root){
 }
 
 
+function pickFolder(start,cb){
+ const ov=document.createElement('div');ov.className='picker';
+ ov.innerHTML=`<div class=pickercard><h3>📁 Choose folder</h3>
+ <p class=crumbs id=pkCrumbs></p><div id=pkList></div>
+ <div class=btnrow style="margin-top:12px"><button id=pkSelect>Select this folder</button>
+ <button class=ghost id=pkCancel>Cancel</button></div></div>`;
+ document.body.appendChild(ov);
+ let cur=start||'/srv';
+ async function go(path){
+  const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
+  if(r.error){toast(r.error,true);return;}
+  cur=r.path;
+  const parts=cur.split('/').filter(Boolean);let acc='';
+  ov.querySelector('#pkCrumbs').innerHTML='<a data-p="/">/</a> '+parts.map(x=>{acc+='/'+x;
+   return `<a data-p="${acc}">${escHtml(x)}</a>`;}).join(' / ');
+  ov.querySelectorAll('#pkCrumbs a').forEach(a=>a.onclick=()=>go(a.dataset.p));
+  const dirs=r.entries.filter(e=>e.dir);
+  ov.querySelector('#pkList').innerHTML=
+   (r.parent?`<div class=pickrow data-go="${escHtml(r.parent)}"><span>⬆ ..</span></div>`:'')+
+   (dirs.map(d=>`<div class=pickrow data-go="${escHtml((cur==='/'?'':cur)+'/'+d.name)}"><span>📁 ${escHtml(d.name)}</span><span class=muted>open ›</span></div>`).join('')
+    ||'<p class=muted>No sub-folders here</p>');
+  ov.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>go(el.dataset.go));
+ }
+ ov.querySelector('#pkSelect').onclick=()=>{ov.remove();cb(cur);};
+ ov.querySelector('#pkCancel').onclick=()=>ov.remove();
+ go(cur);
+}
+window.pickFolder=pickFolder;
 async function initFiles(root){
  const q=s=>root.querySelector(s); let cur='/srv', parent=null;
  function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
  async function go(path){
   const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
   if(r.error){toast(r.error);return;}
-  cur=r.path; parent=r.parent; q('#fmPath').textContent=cur;
-  q('#fmList').innerHTML=r.entries.map(en=>{
+  cur=r.path; parent=r.parent;
+  const parts=cur.split('/').filter(Boolean);let acc='';
+  q('#fmPath').innerHTML='<span class=crumbs><a data-crumb="/">🏠 /</a> '+
+   parts.map(x=>{acc+='/'+x;return `<a data-crumb="${esc(acc)}">${esc(x)}</a>`;}).join(' / ')+'</span>';
+  root.querySelectorAll('[data-crumb]').forEach(a=>a.onclick=()=>go(a.dataset.crumb));
+  const icon=n=>{const e=n.split('.').pop().toLowerCase();
+   return {jpg:'🖼️',jpeg:'🖼️',png:'🖼️',gif:'🖼️',webp:'🖼️',mp4:'🎬',mkv:'🎬',mov:'🎬',
+    mp3:'🎵',flac:'🎵',wav:'🎵',pdf:'📕',doc:'📘',docx:'📘',xls:'📗',xlsx:'📗',
+    zip:'🗜️',tar:'🗜️',gz:'🗜️',iso:'💿',txt:'📝',md:'📝'}[e]||'📄';};
+  q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
    const full=(cur==='/'?'':cur)+'/'+en.name;
-   return `<tr><td>${en.dir?'📁':'📄'} ${en.dir?`<a href=# data-go="${esc(full)}">${esc(en.name)}</a>`:esc(en.name)}</td>`+
-   `<td>${en.dir?'—':fmt(en.size)}</td><td>${esc(en.mtime)}</td><td>`+
-   (en.dir?'':`<a class=ghost href="/api/files/download?path=${encodeURIComponent(full)}">Download</a> `)+
-   `<button class=ghost data-ren="${esc(full)}">Rename</button> `+
-   `<button class=ghost data-del="${esc(full)}">Delete</button></td></tr>`;}).join('')
-   ||'<tr><td colspan=4 class=muted>Empty folder</td></tr>';
-  root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{e.preventDefault();go(a.dataset.go);});
+   return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:''} title="${esc(en.name)}">`+
+   `<span class=ic>${en.dir?'📁':icon(en.name)}</span><div class=nm>${esc(en.name)}</div>`+
+   `<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div>`+
+   `<div style="margin-top:6px">`+
+   (en.dir?'':`<a class=ghost href="/api/files/download?path=${encodeURIComponent(full)}">⬇</a> `)+
+   `<button class=ghost data-ren="${esc(full)}">✏️</button> `+
+   `<button class=ghost data-del="${esc(full)}">🗑️</button></div></div>`;}).join('')
+   ||'<p class=muted>Empty folder</p>')+'</div>';
+  root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{if(e.target.closest('button,a'))return;go(a.dataset.go);});
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
    if(confirm('Delete '+b.dataset.del+' ? This cannot be undone.')){
     await post('/api/files',{action:'delete',path:b.dataset.del});go(cur);}});
