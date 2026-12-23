@@ -285,7 +285,8 @@ def oidc_id_token(client_id, username, base, nonce=""):
         "iss": base, "sub": username, "aud": client_id,
         "iat": now, "exp": now + 3600,
         "preferred_username": username, "name": username,
-        "email": username + "@kirranas.local", "nonce": nonce}).encode())
+        "email": username + "@kirranas.local", "nonce": nonce,
+        "groups": ["admin"]}).encode())
     try:
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding
@@ -1387,7 +1388,7 @@ def configure_kirraoffice():
     host=socket.gethostbyname(socket.gethostname())
     occ("config:system:set","trusted_domains","1","--value="+host)
     occ("app:install","onlyoffice")
-    occ("config:app:set","onlyoffice","DocumentServerUrl","--value=http://onlyoffice:80/")
+    occ("config:app:set","onlyoffice","DocumentServerUrl","--value=http://"+host+":8082/")
     occ("config:app:set","onlyoffice","DocumentServerInternalUrl","--value=http://onlyoffice:80/")
     occ("config:app:set","onlyoffice","StorageUrl","--value=http://nextcloud/")
     occ("config:app:set","onlyoffice","jwt_secret","--value="+nc.get("onlyoffice_secret",""))
