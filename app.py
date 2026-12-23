@@ -2124,9 +2124,10 @@ def page(username="admin"):
     bundle_apps=[b for b in BUNDLES if st.get(b["id"],{}).get("installed")
                  or (APPS_DIR/b["id"]/"docker-compose.yml").exists()]
     https_ports={8443,8444,8445,10000}
-    icons={"nextcloud":"☁️","kirraoffice":"☁️","immich":"📷","dockhand":"🐳",
-           "kirraphotos":"🖼️","jellyfin":"🎬","vault":"🔐","cosmos":"🌌",
-           "casaos":"🏠","webmin":"🌐","nginx":"🌍","adguard":"🛡️"}
+    icons={"nextcloud":"cloud","kirraoffice":"cloud","immich":"camera",
+           "dockhand":"container","kirraphotos":"image","jellyfin":"clapperboard",
+           "vault":"key-round","cosmos":"orbit","casaos":"house",
+           "webmin":"globe","nginx":"globe","adguard":"shield"}
     running_names=set()
     try:
         r=subprocess.run(["docker","ps","--format","{{.Names}}"],
@@ -2136,16 +2137,16 @@ def page(username="admin"):
         pass
     def _open_btn(name,port,app_id=""):
         scheme="https" if port in https_ports else "http"
-        icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"📦")
+        icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"package")
         alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
         dot="🟢" if alive else "🔴"
         if alive:
             return (f"<button class=ghost title='Running — click to open' "
                     f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
-                    f"{dot} {icon} {e(name)} ↗</button>")
+                    f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ↗</button>")
         return (f"<button class=ghost title='Stopped — click to start' "
                 f"onclick=\"act('{app_id}','start')\">"
-                f"{dot} {icon} {e(name)} ▶ Start</button>")
+                f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ▶ Start</button>")
     installed_html = ("".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
         + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
                             8443 if b["id"]=="nextcloud-onlyoffice" else b["port"], b["id"])
