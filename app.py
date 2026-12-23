@@ -44,9 +44,10 @@ def compose_for(app):
     seen = set(); ports = [x for x in ports if not (x in seen or seen.add(x))]
     lines.append("    ports:")
     lines += [f'      - "{x}"' for x in ports]
-    if app.get("environment"):
+    env_items = list(app.get("environment", [])) + list(app.get("env", []))
+    if env_items:
         lines.append("    environment:")
-        lines += [f'      - "{x}"' for x in app["environment"]]
+        lines += [f'      - "{x}"' for x in env_items]
     if app.get("volumes"):
         lines.append("    volumes:")
         lines += [f'      - "{x}"' for x in app["volumes"]]
@@ -160,7 +161,7 @@ def nfs_snippet(share):
     return f"{share['path']} 192.168.0.0/16({mode},sync,no_subtree_check)\n"
 
 def install_app(app_id, apps_dir=None):
-    app = next((a for a in CATALOG if a["id"] == app_id), None)
+    app = next((a for a in all_apps() if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
     base = Path(apps_dir) if apps_dir else APPS_DIR
@@ -180,7 +181,7 @@ def install_app(app_id, apps_dir=None):
     return {"ok": True, "message": f"Compose written to {compose}. Docker not available here — run: docker compose -f {compose} up -d"}
 
 def app_action(app_id, action):
-    app = next((a for a in CATALOG if a["id"] == app_id), None)
+    app = next((a for a in all_apps() if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
     s = state(); rec = s.setdefault("apps", {}).setdefault(app_id, {})
@@ -218,6 +219,878 @@ def add_user(form):
     if not DEMO: save_json(CONFIG_PATH, cfg)
     return {"ok": True, "message": f"User '{user['name']}' recorded ({user['role']}). Admin: create the system account with: sudo adduser {user['name']}"}
 
+
+
+
+# --- single sign-on: KirraNAS as OIDC provider for Nextcloud/Immich ---
+OIDC_CODES = {}
+OIDC_TOKENS = {}
+
+def oidc_clients():
+    cfg = config()
+    clients = cfg.get("oidc_clients")
+    if not clients:
+        clients = {name: {"client_id": f"kirranas-{name}",
+                          "client_secret": secrets.token_hex(24)}
+                   for name in ("nextcloud", "immich")}
+        cfg["oidc_clients"] = clients
+        if not DEMO:
+            save_json(CONFIG_PATH, cfg)
+    return clients
+
+def oidc_discovery(base):
+    return {"issuer": base,
+            "authorization_endpoint": base + "/oidc/authorize",
+            "token_endpoint": base + "/oidc/token",
+            "userinfo_endpoint": base + "/oidc/userinfo",
+            "jwks_uri": base + "/oidc/jwks",
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+            "scopes_supported": ["openid", "profile", "email"]}
+
+def _b64url(data):
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+def _oidc_key():
+    """RSA key for RS256 ID tokens (Nextcloud requires RS256 + JWKS)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives import serialization
+    key_path = ROOT / "oidc-key.pem"
+    if key_path.exists():
+        return serialization.load_pem_private_key(key_path.read_bytes(), None)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()))
+    try: key_path.chmod(0o600)
+    except Exception: pass
+    return key
+
+def oidc_jwks():
+    try:
+        nums = _oidc_key().public_key().public_numbers()
+        return {"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256",
+                          "kid": "kirranas-1",
+                          "n": _b64url(nums.n.to_bytes((nums.n.bit_length()+7)//8, "big")),
+                          "e": _b64url(nums.e.to_bytes((nums.e.bit_length()+7)//8, "big"))}]}
+    except Exception:
+        return {"keys": []}
+
+def oidc_id_token(client_id, username, base, nonce=""):
+    now = int(time.time())
+    payload = _b64url(json.dumps({
+        "iss": base, "sub": username, "aud": client_id,
+        "iat": now, "exp": now + 3600,
+        "preferred_username": username, "name": username,
+        "email": username + "@kirranas.local", "nonce": nonce}).encode())
+    try:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        header = _b64url(json.dumps(
+            {"alg": "RS256", "typ": "JWT", "kid": "kirranas-1"}).encode())
+        signing = f"{header}.{payload}".encode()
+        sig = _b64url(_oidc_key().sign(signing, padding.PKCS1v15(), hashes.SHA256()))
+        return f"{header}.{payload}.{sig}"
+    except Exception:
+        header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+        secret = next((c["client_secret"] for c in oidc_clients().values()
+                       if c["client_id"] == client_id), "")
+        sig = _b64url(hmac.new(secret.encode(), f"{header}.{payload}".encode(),
+                               hashlib.sha256).digest())
+        return f"{header}.{payload}.{sig}"
+def install_default_apps():
+    """Default KirraNAS apps: Nextcloud+OnlyOffice (documents/PDF/files)
+    and Immich (photos), auto-configured."""
+    results = []
+    for bundle in ("nextcloud-onlyoffice", "immich"):
+        r = install_bundle(bundle)
+        results.append(f"{bundle}: {r.get('message', '')}")
+    cfg = config(); cfg["default_apps_installed"] = True
+    if not DEMO:
+        save_json(CONFIG_PATH, cfg)
+    audit("apps.default.install", "nextcloud-onlyoffice,immich")
+    return {"ok": True, "message": "Default apps installed.\n" + "\n".join(results)}
+
+
+# --- web shell (admin only, PTY with polling) ---
+SHELL_SESSIONS = {}
+
+def shell_start(username):
+    import pty as _pty
+    sid = secrets.token_hex(8)
+    if DEMO:
+        SHELL_SESSIONS[sid] = {"demo": True, "buf": "KirraNAS demo shell — commands are simulated.\n$ "}
+        return {"ok": True, "session": sid}
+    master, slave = _pty.openpty()
+    proc = subprocess.Popen(["/bin/bash", "-l"], stdin=slave, stdout=slave,
+                            stderr=slave, close_fds=True,
+                            env={**os.environ, "TERM": "xterm-256color",
+                                 "PS1": r"\u@\h:\w\$ "})
+    os.close(slave)
+    os.set_blocking(master, False)
+    SHELL_SESSIONS[sid] = {"master": master, "proc": proc, "buf": "", "user": username}
+    audit("shell.start", username)
+    return {"ok": True, "session": sid}
+
+def shell_io(sid, data=""):
+    sess = SHELL_SESSIONS.get(sid)
+    if not sess:
+        return {"ok": False, "error": "shell session expired — reopen Shell"}
+    if sess.get("demo"):
+        out = sess["buf"]; sess["buf"] = ""
+        if data:
+            out += data + f"(demo) {data.strip()}: simulated\n$ "
+        return {"ok": True, "output": out, "alive": True}
+    if data:
+        try:
+            os.write(sess["master"], data.encode())
+        except OSError:
+            return {"ok": False, "error": "shell closed"}
+    out = b""
+    try:
+        while True:
+            chunk = os.read(sess["master"], 65536)
+            if not chunk:
+                break
+            out += chunk
+    except (BlockingIOError, OSError):
+        pass
+    return {"ok": True, "output": out.decode(errors="replace"),
+            "alive": sess["proc"].poll() is None}
+
+def shell_close(sid):
+    sess = SHELL_SESSIONS.pop(sid, None)
+    if sess and not sess.get("demo"):
+        try:
+            sess["proc"].terminate()
+            os.close(sess["master"])
+        except Exception:
+            pass
+    return {"ok": True}
+
+
+# --- user management: host users, edit, ACLs ---
+def list_users():
+    users = []
+    if DEMO:
+        return [{"name": "admin", "uid": 0, "shell": "/bin/bash", "home": "/root",
+                 "groups": ["sudo"], "role": "admin", "source": "host", "locked": False},
+                {"name": "rasel", "uid": 1000, "shell": "/bin/bash", "home": "/home/rasel",
+                 "groups": ["sudo", "users"], "role": "admin", "source": "host", "locked": False}]
+    try:
+        import pwd
+        for pw in pwd.getpwall():
+            if pw.pw_uid != 0 and pw.pw_uid < 1000:
+                continue
+            if pw.pw_name in ("nobody",):
+                continue
+            groups = user_groups(pw.pw_name)
+            users.append({"name": pw.pw_name, "uid": pw.pw_uid, "shell": pw.pw_shell,
+                          "home": pw.pw_dir, "groups": sorted(groups),
+                          "role": host_user_role(pw.pw_name), "source": "host",
+                          "locked": pw.pw_shell.endswith(("nologin", "false"))})
+    except Exception:
+        pass
+    for u in config().get("users", []):
+        if not any(x["name"] == u.get("name") for x in users):
+            users.append({"name": u.get("name"), "uid": "", "shell": "", "home": "",
+                          "groups": [], "role": u.get("role", "user"),
+                          "source": "portal", "locked": False})
+    return users
+
+def user_action(form):
+    action = form.get("action", [""])[0]
+    name = form.get("name", [""])[0].strip()
+    if not re.match(r"^[a-z_][a-z0-9_-]*$", name or ""):
+        return {"ok": False, "error": "invalid username"}
+    if action == "create":
+        role = form.get("role", ["user"])[0]
+        password = form.get("password", [""])[0]
+        steps = [["useradd", "-m", "-s", "/bin/bash", name]]
+        if role == "admin":
+            steps.append(["usermod", "-aG", "sudo", name])
+        result = _run_steps(steps, "user.create", name)
+        if result.get("ok") and password and not DEMO:
+            subprocess.run(["chpasswd"], input=f"{name}:{password}",
+                           capture_output=True, text=True, timeout=30)
+            subprocess.run(["smbpasswd", "-a", "-s", name],
+                           input=f"{password}\n{password}\n",
+                           capture_output=True, text=True, timeout=30)
+        if result.get("ok"):
+            result["message"] = f"User {name} created on host" + \
+                (" with sudo + SMB password set." if password else ". Set a password via Edit.")
+        return result
+    if action == "edit":
+        steps = []
+        shell = form.get("shell", [""])[0].strip()
+        if shell:
+            if shell not in ("/bin/bash", "/bin/sh", "/usr/sbin/nologin", "/bin/false"):
+                return {"ok": False, "error": "shell not allowed"}
+            steps.append(["usermod", "-s", shell, name])
+        groups = form.get("groups", [""])[0].strip()
+        if groups:
+            if not re.match(r"^[a-z0-9_,-]+$", groups):
+                return {"ok": False, "error": "groups: comma-separated names"}
+            steps.append(["usermod", "-G", groups, name])
+        if form.get("lock", [""])[0] == "1":
+            steps.append(["usermod", "-L", name])
+        if form.get("unlock", [""])[0] == "1":
+            steps.append(["usermod", "-U", name])
+        result = _run_steps(steps, "user.edit", name) if steps else {"ok": True, "message": ""}
+        password = form.get("password", [""])[0]
+        if result.get("ok") and password and not DEMO:
+            subprocess.run(["chpasswd"], input=f"{name}:{password}",
+                           capture_output=True, text=True, timeout=30)
+            subprocess.run(["smbpasswd", "-a", "-s", name],
+                           input=f"{password}\n{password}\n",
+                           capture_output=True, text=True, timeout=30)
+            result["message"] = f"User {name} updated; password + SMB password set."
+        elif result.get("ok"):
+            result["message"] = f"User {name} updated."
+        return result
+    if action == "delete":
+        if name in ("root",):
+            return {"ok": False, "error": "cannot delete root"}
+        if form.get("confirm", [""])[0].strip() != name:
+            return {"ok": False, "error": f"Type {name} to confirm deletion"}
+        keep = form.get("keep_home", ["1"])[0] == "1"
+        return _run_steps([["userdel"] + ([] if keep else ["-r"]) + [name]],
+                          "user.delete", name)
+    return {"ok": False, "error": "unknown user action"}
+
+def acl_action(form):
+    """POSIX ACLs via setfacl/getfacl on a path."""
+    action = form.get("action", [""])[0]
+    path = form.get("path", [""])[0].strip()
+    if not _MOUNT_RE.match(path) or ".." in path.split("/"):
+        return {"ok": False, "error": "path must be absolute"}
+    if action == "get":
+        if DEMO:
+            return {"ok": True, "message": f"# file: {path}\nuser::rwx\ngroup::r-x\nother::---"}
+        r = subprocess.run(["getfacl", "-p", path], capture_output=True, text=True, timeout=30)
+        return {"ok": r.returncode == 0, "message": (r.stdout + r.stderr)[:3000]}
+    if action == "set":
+        who = form.get("who", [""])[0].strip()          # u:name or g:group
+        perms = form.get("perms", [""])[0].strip()      # rwx / r-x / ---
+        recursive = form.get("recursive", [""])[0] == "1"
+        default = form.get("default", [""])[0] == "1"
+        if not re.match(r"^[ug]:[a-z_][a-z0-9_-]*$", who):
+            return {"ok": False, "error": "who must be u:username or g:group"}
+        if not re.match(r"^[r-][w-][x-]$", perms):
+            return {"ok": False, "error": "perms must look like rwx, r-x or ---"}
+        spec = ("d:" if default else "") + who + ":" + perms
+        cmd = ["setfacl"] + (["-R"] if recursive else []) + ["-m", spec, path]
+        result = _run_steps([cmd], "acl.set", f"{path} {spec}")
+        if result.get("ok"):
+            result["message"] = f"ACL set: {spec} on {path}" + (" (recursive)" if recursive else "")
+        return result
+    if action == "remove":
+        who = form.get("who", [""])[0].strip()
+        if not re.match(r"^[ug]:[a-z_][a-z0-9_-]*$", who):
+            return {"ok": False, "error": "who must be u:username or g:group"}
+        return _run_steps([["setfacl", "-x", who, path]], "acl.remove", f"{path} {who}")
+    return {"ok": False, "error": "unknown ACL action"}
+
+
+# --- full parity: network, services, tasks, logs, docker, system ---
+def network_info():
+    if DEMO:
+        return {"hostname": "kirranas", "interfaces": [
+            {"name": "eth0", "state": "UP", "ipv4": "192.168.1.50/24", "mac": "aa:bb:cc:dd:ee:ff"}],
+            "dns": ["1.1.1.1"], "gateway": "192.168.1.1"}
+    ifaces = []
+    r = subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True, timeout=20)
+    try:
+        for i in json.loads(r.stdout):
+            if i.get("ifname") == "lo":
+                continue
+            ipv4 = next((a["local"] + "/" + str(a["prefixlen"]) for a in i.get("addr_info", [])
+                         if a.get("family") == "inet"), "")
+            ifaces.append({"name": i.get("ifname"), "state": i.get("operstate"),
+                           "ipv4": ipv4, "mac": i.get("address", "")})
+    except Exception:
+        pass
+    dns = []
+    try:
+        for line in Path("/etc/resolv.conf").read_text().splitlines():
+            if line.startswith("nameserver"):
+                dns.append(line.split()[1])
+    except Exception:
+        pass
+    gw = ""
+    r = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=20)
+    m = re.search(r"default via (\S+)", r.stdout)
+    if m:
+        gw = m.group(1)
+    return {"hostname": socket.gethostname(), "interfaces": ifaces, "dns": dns, "gateway": gw}
+
+def network_action(form):
+    action = form.get("action", [""])[0]
+    if action == "hostname":
+        name = form.get("hostname", [""])[0].strip()
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9-]*$", name):
+            return {"ok": False, "error": "invalid hostname"}
+        return _run_steps([["hostnamectl", "set-hostname", name]], "network.hostname", name)
+    if action == "static":
+        iface = form.get("interface", [""])[0].strip()
+        addr = form.get("address", [""])[0].strip()   # 192.168.1.50/24
+        gw = form.get("gateway", [""])[0].strip()
+        dns = form.get("dns", [""])[0].strip()
+        if not re.match(r"^[a-z0-9]+$", iface):
+            return {"ok": False, "error": "invalid interface"}
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", addr):
+            return {"ok": False, "error": "address must be like 192.168.1.50/24"}
+        steps = [["nmcli", "con", "mod", iface, "ipv4.method", "manual",
+                  "ipv4.addresses", addr]]
+        if gw:
+            steps[0] += ["ipv4.gateway", gw]
+        if dns:
+            steps[0] += ["ipv4.dns", dns]
+        steps.append(["nmcli", "con", "up", iface])
+        return _run_steps(steps, "network.static", f"{iface} {addr}")
+    if action == "dhcp":
+        iface = form.get("interface", [""])[0].strip()
+        if not re.match(r"^[a-z0-9]+$", iface):
+            return {"ok": False, "error": "invalid interface"}
+        return _run_steps([["nmcli", "con", "mod", iface, "ipv4.method", "auto"],
+                           ["nmcli", "con", "up", iface]], "network.dhcp", iface)
+    return {"ok": False, "error": "unknown network action"}
+
+def services_list():
+    if DEMO:
+        return [{"name": "smbd", "state": "active", "enabled": "enabled"},
+                {"name": "docker", "state": "active", "enabled": "enabled"}]
+    r = subprocess.run(["systemctl", "list-units", "--type=service", "--all",
+                        "--no-pager", "--plain", "--no-legend"],
+                       capture_output=True, text=True, timeout=30)
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 4 and parts[0].endswith(".service"):
+            out.append({"name": parts[0][:-8], "state": parts[2],
+                        "sub": parts[3], "desc": parts[4] if len(parts) > 4 else ""})
+    return sorted(out, key=lambda x: x["name"])
+
+def service_action(form):
+    name = form.get("name", [""])[0].strip()
+    action = form.get("action", [""])[0]
+    if not re.match(r"^[a-zA-Z0-9@._-]+$", name):
+        return {"ok": False, "error": "invalid service name"}
+    if action not in ("start", "stop", "restart", "enable", "disable"):
+        return {"ok": False, "error": "unknown service action"}
+    result = _run_steps([["systemctl", action, name]], f"service.{action}", name)
+    if result.get("ok"):
+        result["message"] = f"Service {name}: {action} done."
+    return result
+
+def cron_list():
+    if DEMO:
+        return [{"schedule": "0 3 * * *", "command": "/opt/kirranas/backup.sh"}]
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=20)
+    jobs = []
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            parts = line.split(None, 5)
+            if len(parts) == 6:
+                jobs.append({"schedule": " ".join(parts[:5]), "command": parts[5]})
+    return jobs
+
+def cron_action(form):
+    action = form.get("action", [""])[0]
+    schedule = form.get("schedule", [""])[0].strip()
+    command = form.get("command", [""])[0].strip()
+    jobs = [] if DEMO else cron_list()
+    if action == "add":
+        if not re.match(r"^[\d\*/,-]+( [\d\*/,-]+){4}$", schedule) or not command:
+            return {"ok": False, "error": "schedule like '0 3 * * *' and a command"}
+        jobs.append({"schedule": schedule, "command": command})
+    elif action == "delete":
+        jobs = [j for j in jobs if not (j["schedule"] == schedule and j["command"] == command)]
+    elif action == "run":
+        if not command:
+            return {"ok": False, "error": "no command"}
+        audit("task.run", command)
+        if DEMO:
+            return {"ok": True, "message": f"DEMO simulated: {command}"}
+        r = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=600)
+        return {"ok": r.returncode == 0,
+                "message": ((r.stdout + r.stderr).strip() or f"exit {r.returncode}")[:3000]}
+    else:
+        return {"ok": False, "error": "unknown cron action"}
+    if DEMO:
+        return {"ok": True, "message": "DEMO simulated cron update"}
+    text = "".join(f"{j['schedule']} {j['command']}\n" for j in jobs)
+    r = subprocess.run(["crontab", "-"], input=text, capture_output=True, text=True, timeout=20)
+    audit(f"cron.{action}", command)
+    return {"ok": r.returncode == 0, "message": "Cron jobs updated." if r.returncode == 0 else r.stderr}
+
+def logs_view(form):
+    unit = form.get("unit", [""])[0].strip()
+    search = form.get("search", [""])[0].strip()
+    lines = form.get("lines", ["200"])[0].strip()
+    if not lines.isdigit() or int(lines) > 2000:
+        lines = "200"
+    if DEMO:
+        return {"ok": True, "message": "DEMO log lines…"}
+    cmd = ["journalctl", "--no-pager", "-n", lines]
+    if unit:
+        if not re.match(r"^[a-zA-Z0-9@._-]+$", unit):
+            return {"ok": False, "error": "invalid unit"}
+        cmd += ["-u", unit]
+    if search:
+        cmd += ["-g", search]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    return {"ok": True, "message": r.stdout[-12000:] or "(no log lines)"}
+
+def docker_info():
+    if DEMO or not shutil.which("docker"):
+        return {"available": bool(shutil.which("docker")) and not DEMO,
+                "containers": [], "images": []}
+    def rows(args):
+        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        return [json.loads(l) for l in r.stdout.splitlines() if l.strip().startswith("{")]
+    containers = [{"name": c.get("Names"), "image": c.get("Image"),
+                   "status": c.get("Status"), "ports": c.get("Ports")}
+                  for c in rows(["docker", "ps", "-a", "--format", "{{json .}}"])]
+    images = [{"repo": i.get("Repository"), "tag": i.get("Tag"), "size": i.get("Size")}
+              for i in rows(["docker", "images", "--format", "{{json .}}"])]
+    return {"available": True, "containers": containers, "images": images}
+
+def docker_action(form):
+    name = form.get("name", [""])[0].strip()
+    action = form.get("action", [""])[0]
+    if not re.match(r"^[a-zA-Z0-9_.-]+$", name):
+        return {"ok": False, "error": "invalid container name"}
+    if action == "logs":
+        if DEMO:
+            return {"ok": True, "message": "DEMO container logs…"}
+        r = subprocess.run(["docker", "logs", "--tail", "200", name],
+                           capture_output=True, text=True, timeout=60)
+        return {"ok": True, "message": (r.stdout + r.stderr)[-8000:]}
+    if action not in ("start", "stop", "restart", "rm"):
+        return {"ok": False, "error": "unknown docker action"}
+    result = _run_steps([["docker", action] + (["-f"] if action == "rm" else []) + [name]],
+                        f"docker.{action}", name)
+    if result.get("ok"):
+        result["message"] = f"Container {name}: {action} done."
+    return result
+
+def system_action(form):
+    action = form.get("action", [""])[0]
+    if action == "updates-check":
+        if DEMO:
+            return {"ok": True, "message": "DEMO: 0 updates"}
+        r = subprocess.run(["bash", "-lc",
+                            "apt-get update -qq >/dev/null 2>&1; apt list --upgradable 2>/dev/null | tail -n +2 | head -50"],
+                           capture_output=True, text=True, timeout=600)
+        return {"ok": True, "message": r.stdout.strip() or "System is up to date."}
+    if action == "updates-apply":
+        return _run_steps([["bash", "-lc",
+                            "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"]],
+                          "system.upgrade", "")
+    if action in ("reboot", "poweroff"):
+        if form.get("confirm", [""])[0].strip() != action:
+            return {"ok": False, "error": f"Type {action} to confirm"}
+        return _run_steps([["systemctl", action]], f"system.{action}", "")
+    if action == "sessions":
+        if DEMO:
+            return {"ok": True, "message": "admin tty1"}
+        r = subprocess.run(["who"], capture_output=True, text=True, timeout=20)
+        r2 = subprocess.run(["last", "-n", "15"], capture_output=True, text=True, timeout=20)
+        return {"ok": True, "message": "Logged in now:\n" + (r.stdout or "(none)") +
+                "\nRecent logins:\n" + r2.stdout}
+    if action == "firewall":
+        if DEMO:
+            return {"ok": True, "message": "DEMO firewall inactive"}
+        r = subprocess.run(["ufw", "status", "verbose"], capture_output=True, text=True, timeout=30)
+        return {"ok": True, "message": r.stdout or r.stderr or "ufw not installed"}
+    return {"ok": False, "error": "unknown system action"}
+
+# --- disk management (GParted-class + ZFS/btrfs/RAID) ---
+_PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)$")
+
+def disk_detail(name):
+    if DEMO:
+        return {"name": name, "partitions": [
+            {"name": name + "1", "size": "512M", "fstype": "vfat", "mountpoint": "/boot/efi", "label": "EFI"},
+            {"name": name + "2", "size": "100G", "fstype": "ext4", "mountpoint": "", "label": "data"}],
+            "smart": {"health": "PASSED", "temp_c": 34, "power_on_hours": 1234}}
+    if not _DISK_RE.match(name or ""):
+        return {"ok": False, "error": "invalid disk name"}
+    r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,LABEL",
+                        "/dev/" + name], capture_output=True, text=True, timeout=20)
+    try:
+        dev = json.loads(r.stdout)["blockdevices"][0]
+    except Exception:
+        return {"ok": False, "error": f"disk /dev/{name} not found"}
+    parts = []
+    for child in dev.get("children") or []:
+        parts.append({"name": child.get("name"), "size": fmt_bytes(child.get("size") or 0),
+                      "size_bytes": child.get("size") or 0, "fstype": child.get("fstype") or "",
+                      "label": child.get("label") or "",
+                      "mountpoint": next((m for m in (child.get("mountpoints") or []) if m), "")})
+    smart = {}
+    if shutil.which("smartctl"):
+        try:
+            sr = subprocess.run(["smartctl", "-H", "-A", "-j", "/dev/" + name],
+                                capture_output=True, text=True, timeout=30)
+            sj = json.loads(sr.stdout)
+            smart = {"health": "PASSED" if sj.get("smart_status", {}).get("passed") else "check",
+                     "temp_c": sj.get("temperature", {}).get("current"),
+                     "power_on_hours": sj.get("power_on_time", {}).get("hours")}
+        except Exception:
+            smart = {}
+    return {"name": name, "size": fmt_bytes(dev.get("size") or 0),
+            "fstype": dev.get("fstype") or "", "partitions": parts, "smart": smart}
+
+def _system_disk(name):
+    return any(d["name"] == name and "system disk" in (d.get("in_use") or "")
+               for d in detect_disks())
+
+def _run_steps(steps, audit_action, audit_detail):
+    if DEMO:
+        return {"ok": True, "message": "DEMO simulated: " + " && ".join(
+            " ".join(shlex.quote(a) for a in s) for s in steps)}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root."}
+    audit(audit_action, audit_detail)
+    out = []
+    for step in steps:
+        try:
+            r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+        except FileNotFoundError:
+            pkg = {"zpool": "zfsutils-linux", "zfs": "zfsutils-linux",
+                   "mkfs.btrfs": "btrfs-progs", "sgdisk": "gdisk"}.get(step[0], step[0])
+            return {"ok": False, "error": f"'{step[0]}' is not installed. Install '{pkg}' first."}
+        out.append((r.stdout + r.stderr).strip())
+        if r.returncode != 0:
+            return {"ok": False, "message": ("\n".join(x for x in out if x))[:2000]}
+    subprocess.run(["partprobe"], capture_output=True, timeout=30)
+    return {"ok": True, "message": ("\n".join(x for x in out if x) or "Done")[:2000]}
+
+def disk_action(form):
+    """Partition/format/wipe/mount operations on disks and partitions."""
+    action = form.get("action", [""])[0]
+    disk = form.get("disk", [""])[0].strip()
+    part = form.get("partition", [""])[0].strip()
+    if disk and not _DISK_RE.match(disk):
+        return {"ok": False, "error": "invalid disk name"}
+    if part and not _PART_RE.match(part):
+        return {"ok": False, "error": "invalid partition name"}
+    if disk and _system_disk(disk) and action in ("wipe", "partition-create", "partition-delete"):
+        return {"ok": False, "error": f"/dev/{disk} is the system disk — refusing."}
+    if action == "partition-create":
+        # size_gb 0 = use all remaining space; label optional
+        try:
+            size_gb = float(form.get("size_gb", ["0"])[0] or 0)
+        except ValueError:
+            return {"ok": False, "error": "size must be a number of GB"}
+        end = f"+{size_gb}G" if size_gb > 0 else "0"
+        return _run_steps([["sgdisk", "-n", f"0:0:{end}", "/dev/" + disk]],
+                          "disk.partition.create", disk)
+    if action == "partition-delete":
+        num = re.search(r"(\d+)$", part)
+        if not num:
+            return {"ok": False, "error": "partition number not found"}
+        return _run_steps([["sgdisk", "-d", num.group(1), "/dev/" + disk]],
+                          "disk.partition.delete", part)
+    if action == "format":
+        target = part or disk
+        fs = form.get("fs", ["ext4"])[0].strip().lower()
+        label = form.get("label", [""])[0].strip()
+        if label and not _POOL_NAME_RE.match(label):
+            return {"ok": False, "error": "label: letter first, then letters/digits/-/_"}
+        cmds = {"ext4": ["mkfs.ext4", "-F"] + (["-L", label] if label else []),
+                "btrfs": ["mkfs.btrfs", "-f"] + (["-L", label] if label else []),
+                "xfs": ["mkfs.xfs", "-f"] + (["-L", label] if label else []),
+                "ntfs": ["mkfs.ntfs", "-f"] + (["-L", label] if label else []),
+                "vfat": ["mkfs.vfat"] + (["-n", label.upper()] if label else [])}
+        if fs not in cmds:
+            return {"ok": False, "error": "filesystem must be ext4, btrfs, xfs, ntfs or vfat"}
+        return _run_steps([cmds[fs] + ["/dev/" + target]], "disk.format", f"{target} {fs}")
+    if action == "wipe":
+        if form.get("confirm", [""])[0].strip() != disk:
+            return {"ok": False, "error": f"Type {disk} to confirm wiping the whole disk"}
+        return _run_steps([["wipefs", "-a", "/dev/" + disk],
+                           ["sgdisk", "--zap-all", "/dev/" + disk]],
+                          "disk.wipe", disk)
+    if action in ("mount", "unmount"):
+        target = part or disk
+        mount = form.get("mountpoint", [""])[0].strip() or ("/mnt/" + target)
+        if action == "mount" and (not _MOUNT_RE.match(mount) or ".." in mount.split("/")):
+            return {"ok": False, "error": "mountpoint must be an absolute path"}
+        steps = ([["mkdir", "-p", mount], ["mount", "/dev/" + target, mount]]
+                 if action == "mount" else [["umount", "/dev/" + target]])
+        return _run_steps(steps, f"disk.{action}", target)
+    if action == "check":
+        target = part or disk
+        return _run_steps([["fsck", "-n", "/dev/" + target]], "disk.check", target)
+    return {"ok": False, "error": "unknown disk action"}
+
+def destroy_pool(form):
+    name = form.get("pool", [""])[0].strip()
+    if form.get("confirm", [""])[0].strip() != name:
+        return {"ok": False, "error": f"Type pool name '{name}' to confirm destroying it"}
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    steps = []
+    if pool.get("mounted"):
+        steps.append(["umount", pool["mountpoint"]])
+    if pool.get("fs") == "zfs":
+        steps.append(["zpool", "destroy", "-f", name])
+    for d in pool.get("disks") or []:
+        if _DISK_RE.match(d):
+            steps.append(["wipefs", "-a", "/dev/" + d])
+    result = _run_steps(steps, "pool.destroy", name)
+    if result.get("ok") and not DEMO:
+        cfg = config()
+        cfg["pools"] = [x for x in cfg.get("pools", []) if x.get("name") != name]
+        save_json(CONFIG_PATH, cfg)
+        result["message"] = f"Pool {name} destroyed; disks wiped and free for reuse."
+    return result
+
+def pool_maintenance(form):
+    """btrfs scrub/balance, zfs scrub/status."""
+    name = form.get("pool", [""])[0].strip()
+    action = form.get("action", [""])[0]
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    if pool.get("fs") == "btrfs" and not pool.get("mounted"):
+        return {"ok": False, "error": f"Pool {name} is not mounted — mount it first, then run {action}."}
+    if pool.get("fs") == "btrfs":
+        cmds = {"scrub": ["btrfs", "scrub", "start", pool["mountpoint"]],
+                "balance": ["btrfs", "balance", "start", pool["mountpoint"]],
+                "status": ["btrfs", "filesystem", "show", pool["mountpoint"]]}
+    elif pool.get("fs") == "zfs":
+        cmds = {"scrub": ["zpool", "scrub", name],
+                "status": ["zpool", "status", name]}
+    else:
+        return {"ok": False, "error": "maintenance applies to btrfs/ZFS pools"}
+    if action not in cmds:
+        return {"ok": False, "error": f"{action} not available for {pool.get('fs')}"}
+    return _run_steps([cmds[action]], f"pool.{action}", name)
+
+# --- background jobs with progress (pool creation, installs) ---
+JOBS = {}
+
+def _job_update(job_id, **kw):
+    if job_id in JOBS:
+        JOBS[job_id].update(kw)
+
+def start_pool_job(form):
+    """Validate synchronously, then format in a thread reporting progress."""
+    steps, cmd, err = pool_plan(form)
+    if err:
+        return {"ok": False, "error": err}
+    name = form.get("pool", [""])[0].strip()
+    if form.get("confirm", [""])[0].strip() != name:
+        return {"ok": False, "error": f"Type pool name '{name}' to confirm destructive format"}
+    if not DEMO:
+        by_name = {d["name"]: d for d in detect_disks()}
+        chosen = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+        busy = [f"/dev/{d} — {by_name[d]['in_use']}" for d in chosen
+                if d in by_name and by_name[d].get("in_use")]
+        if busy:
+            return {"ok": False, "error": "These disks are already in use and cannot be "
+                    "formatted into a new pool:\n" + "\n".join(busy) +
+                    "\nUnmount the pool / choose free disks, or wipe the disk first "
+                    "if you really want to reuse it."}
+        if os.geteuid() != 0:
+            return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot create filesystems. Reinstall/update with install.sh."}
+    job_id = secrets.token_hex(6)
+    labels = {"mkfs.btrfs": "Formatting disks (btrfs)", "mkfs.ext4": "Formatting disk (ext4)",
+              "zpool": "Creating ZFS pool", "zfs": "Setting ZFS mountpoint",
+              "mkdir": "Creating mount point", "mount": "Mounting pool"}
+    JOBS[job_id] = {"id": job_id, "kind": "pool.create", "name": name, "pct": 0,
+                    "stage": "Starting…", "done": False, "ok": None, "message": "", "log": []}
+    def run():
+        audit("pool.create", cmd)
+        if DEMO:
+            for i, step in enumerate(steps):
+                _job_update(job_id, pct=int((i + 1) / len(steps) * 100),
+                            stage=labels.get(step[0], step[0]) + " (demo)")
+                time.sleep(0.7)
+            _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
+                        message="DEMO simulated, nothing formatted. Command would be:\n" + cmd)
+            return
+        out = []
+        for i, step in enumerate(steps):
+            _job_update(job_id, pct=int(i / len(steps) * 100),
+                        stage=labels.get(step[0], step[0]) + "…")
+            try:
+                r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+            except FileNotFoundError:
+                pkg = {"zpool": "zfsutils-linux", "zfs": "zfsutils-linux",
+                       "mkfs.btrfs": "btrfs-progs", "sgdisk": "gdisk"}.get(step[0], step[0])
+                _job_update(job_id, done=True, ok=False, stage="Failed",
+                            message=f"'{step[0]}' is not installed on this system. "
+                                    f"Install the '{pkg}' package (KirraNAS installer "
+                                    f"includes it on fresh installs), then try again.")
+                return
+            out.append((r.stdout + r.stderr).strip())
+            JOBS[job_id]["log"] = [x for x in out if x]
+            if r.returncode != 0:
+                _job_update(job_id, done=True, ok=False, stage="Failed",
+                            message=("\n".join(x for x in out if x) or cmd)[:2000])
+                return
+        _job_update(job_id, pct=95, stage="Recording pool…")
+        fs = form.get("fs", ["btrfs"])[0].strip().lower()
+        raid = form.get("raid", ["single"])[0].strip().lower()
+        disks = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+        mount = form.get("mountpoint", [""])[0].strip() or ("/srv/" + name)
+        cfg = config(); pools = [x for x in cfg.get("pools", []) if x.get("name") != name]
+        pools.append({"name": name, "fs": fs, "raid": raid, "disks": disks, "mountpoint": mount})
+        cfg["pools"] = pools; save_json(CONFIG_PATH, cfg)
+        if fs in ("btrfs", "ext4"):
+            try:
+                fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
+                if mount not in text:
+                    with fstab.open("a") as fh:
+                        fh.write(f"LABEL={name} {mount} {fs} defaults,nofail 0 0\n")
+            except Exception:
+                pass
+        _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
+                    message=f"Pool {name} created and mounted at {mount}.")
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "job": job_id, "message": f"Creating pool {name}…"}
+
+# --- file manager ---
+FILE_ROOTS = ["/srv", "/mnt", "/home"]
+
+def _safe_path(raw):
+    path = Path(raw or "/srv").resolve()
+    if DEMO:
+        return path
+    if not any(str(path) == root or str(path).startswith(root + "/") for root in FILE_ROOTS):
+        return None
+    return path
+
+def list_files(raw):
+    if DEMO:
+        return {"path": raw or "/srv", "entries": [
+            {"name": "tank", "dir": True, "size": None, "mtime": ""},
+            {"name": "photos", "dir": True, "size": None, "mtime": ""},
+            {"name": "readme.txt", "dir": False, "size": 1234, "mtime": "2026-12-23 21:00"}]}
+    path = _safe_path(raw)
+    if path is None:
+        return {"ok": False, "error": "Path is outside the file manager roots (/srv, /mnt, /home)"}
+    if not path.is_dir():
+        return {"ok": False, "error": f"Not a folder: {path}"}
+    entries = []
+    for child in sorted(path.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
+        try:
+            st = child.stat()
+            entries.append({"name": child.name, "dir": child.is_dir(),
+                            "size": None if child.is_dir() else st.st_size,
+                            "mtime": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
+        except OSError:
+            entries.append({"name": child.name, "dir": False, "size": None, "mtime": ""})
+    parent = str(path.parent) if _safe_path(str(path.parent)) else None
+    return {"path": str(path), "parent": parent, "entries": entries}
+
+def file_action(form):
+    action = form.get("action", [""])[0]
+    path = _safe_path(form.get("path", [""])[0])
+    if path is None:
+        return {"ok": False, "error": "Path is outside the file manager roots"}
+    if DEMO:
+        return {"ok": True, "message": f"DEMO simulated: {action} {path}"}
+    try:
+        if action == "mkdir":
+            (path / form.get("name", [""])[0].strip()).mkdir()
+            return {"ok": True, "message": "Folder created"}
+        if action == "rename":
+            target = _safe_path(str(path.parent / form.get("name", [""])[0].strip()))
+            if target is None:
+                return {"ok": False, "error": "Invalid new name"}
+            path.rename(target)
+            return {"ok": True, "message": f"Renamed to {target.name}"}
+        if action == "delete":
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            audit("file.delete", str(path))
+            return {"ok": True, "message": f"Deleted {path}"}
+    except OSError as ex:
+        return {"ok": False, "error": str(ex)}
+    return {"ok": False, "error": "unknown action"}
+
+# --- custom Docker apps ---
+def custom_apps():
+    return config().get("custom_apps", [])
+
+def all_apps():
+    return CATALOG + custom_apps()
+
+def create_custom_app(form):
+    name = form.get("name", [""])[0].strip()
+    image = form.get("image", [""])[0].strip()
+    if not name or not image:
+        return {"ok": False, "error": "App name and Docker image are required"}
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,40}$", name):
+        return {"ok": False, "error": "App name: letters, digits, spaces, - or _"}
+    if not re.match(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?$", image):
+        return {"ok": False, "error": "Image looks invalid (e.g. jellyfin/jellyfin:latest)"}
+    try:
+        port = int(form.get("port", ["0"])[0] or 0)
+        container_port = int(form.get("container_port", ["0"])[0] or port)
+    except ValueError:
+        return {"ok": False, "error": "Ports must be numbers"}
+    if not (1 <= port <= 65535 and 1 <= container_port <= 65535):
+        return {"ok": False, "error": "Ports must be between 1 and 65535"}
+    app_id = "custom-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    volumes = [v.strip() for v in form.get("volumes", [""])[0].splitlines() if v.strip()]
+    env = [v.strip() for v in form.get("env", [""])[0].splitlines() if v.strip()]
+    for v in volumes:
+        if ":" not in v:
+            return {"ok": False, "error": f"Volume must be host:container, got {v!r}"}
+    for v in env:
+        if "=" not in v:
+            return {"ok": False, "error": f"Environment must be KEY=value, got {v!r}"}
+    app = {"id": app_id, "name": name, "category": "Custom", "port": port,
+           "container_port": container_port, "image": image,
+           "description": form.get("description", [""])[0].strip() or "Custom Docker app",
+           "volumes": volumes, "env": env, "custom": True}
+    cfg = config()
+    cfg["custom_apps"] = [a for a in cfg.get("custom_apps", []) if a["id"] != app_id] + [app]
+    if not DEMO:
+        save_json(CONFIG_PATH, cfg)
+    audit("app.custom.create", app_id)
+    result = install_app(app_id)
+    return {"ok": result.get("ok", True),
+            "message": f"Custom app {name} created. " + result.get("message", "")}
+
+def create_custom_yaml(form):
+    name = form.get("name", [""])[0].strip()
+    yml = form.get("yaml", [""])[0]
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,40}$", name):
+        return {"ok": False, "error": "App name: letters, digits, spaces, - or _"}
+    if "services:" not in yml:
+        return {"ok": False, "error": "YAML must contain a services: section"}
+    app_id = "custom-" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    folder = ROOT / "apps" / app_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "docker-compose.yml").write_text(yml)
+    cfg = config()
+    port = 0
+    m = re.search(r'"(\d+):\d+"', yml)
+    if m: port = int(m.group(1))
+    app = {"id": app_id, "name": name, "category": "Custom", "port": port,
+           "image": "compose", "description": "Custom Docker Compose app", "custom": True}
+    cfg["custom_apps"] = [a for a in cfg.get("custom_apps", []) if a["id"] != app_id] + [app]
+    if not DEMO: save_json(CONFIG_PATH, cfg)
+    audit("app.custom.yaml", app_id)
+    result = install_app(app_id)
+    return {"ok": result.get("ok", True),
+            "message": f"Custom app {name} created from YAML. " + result.get("message", "")}
+
 # --- v2: auth, audit, bundles, real shares ---
 SESSIONS={}
 
@@ -226,6 +1099,26 @@ SESSIONS={}
 # installer sets that up. Portal-only config admin remains as a fallback
 # when PAM is unavailable (e.g. demo/dev machines).
 ADMIN_GROUPS = ("sudo", "admin", "wheel")
+
+def system_info():
+    gpu = ""
+    try:
+        out = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5).stdout
+        for line in out.splitlines():
+            if "VGA" in line or "3D controller" in line:
+                gpu = line.split(": ", 1)[-1].strip(); break
+    except Exception:
+        pass
+    os_name = ""
+    try:
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                os_name = line.split("=", 1)[1].strip('"')
+    except Exception:
+        pass
+    return {"hostname": socket.gethostname(), "os": os_name,
+            "kernel": os.uname().release if hasattr(os, "uname") else "",
+            "uptime": round((overview().get("uptime_s") or 0)/3600,1), "gpu": gpu}
 
 def privilege_status():
     euid = os.geteuid() if hasattr(os, "geteuid") else None
@@ -372,12 +1265,17 @@ def audit(action,detail=""):
     cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
 def bundle_compose(bundle_id):
     if bundle_id=="nextcloud-onlyoffice":
-        secret=secrets.token_hex(16)
+        cfg=config(); nc=cfg.setdefault("nextcloud",{})
+        secret=nc.setdefault("onlyoffice_secret",secrets.token_hex(16))
+        admin_pw=nc.setdefault("admin_password",secrets.token_hex(12))
+        if not DEMO: save_json(CONFIG_PATH,cfg)
         return f"""services:
   nextcloud:
     image: nextcloud:latest
     ports: ["8080:80"]
-    environment: ["NEXTCLOUD_TRUSTED_DOMAINS=*","ONLYOFFICE_URL=http://onlyoffice:80"]
+    environment:
+      - NEXTCLOUD_TRUSTED_DOMAINS=*
+      - ONLYOFFICE_URL=http://onlyoffice:80
     volumes: ["./nextcloud:/var/www/html"]
     depends_on: [onlyoffice]
     restart: unless-stopped
@@ -387,7 +1285,10 @@ def bundle_compose(bundle_id):
     environment: ["JWT_ENABLED=true","JWT_SECRET={secret}"]
     volumes: ["./onlyoffice-data:/var/www/onlyoffice/Data","./onlyoffice-logs:/var/log/onlyoffice"]
     restart: unless-stopped
-# Prewired: in Nextcloud install ONLYOFFICE app, server http://onlyoffice:80, secret above.
+# Auto-configured by KirraNAS. Nextcloud admin: admin (password in KirraNAS
+# config). After first start, KirraNAS runs the occ setup in
+# scripts/nextcloud-setup.sh: ONLYOFFICE app + server http://onlyoffice:80
+# with the JWT secret above, PDF viewer enabled, OIDC login via KirraNAS.
 """
     if bundle_id=="immich":
         pw=secrets.token_hex(12)
@@ -408,6 +1309,41 @@ def bundle_compose(bundle_id):
     image: redis:7-alpine
     restart: unless-stopped
 """
+    if bundle_id=="dockhand":
+        return """services:
+  dockhand:
+    image: fnsys/dockhand:latest
+    ports: ["3000:3000"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock","./dockhand-data:/app/data"]
+    restart: unless-stopped
+"""
+    if bundle_id=="kirraphotos":
+        return """services:
+  photoprism:
+    image: photoprism/photoprism:latest
+    ports: ["2342:2342"]
+    environment: ["PHOTOPRISM_ADMIN_USER=admin","PHOTOPRISM_ADMIN_PASSWORD=kirraphotos","PHOTOPRISM_AUTH_MODE=password","PHOTOPRISM_SITE_TITLE=KirraPhotos"]
+    volumes: ["./storage:/photoprism/storage","/srv:/photoprism/originals"]
+    restart: unless-stopped
+"""
+    if bundle_id=="jellyfin":
+        return """services:
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    ports: ["8096:8096"]
+    volumes: ["./config:/config","./cache:/cache","/srv:/media"]
+    restart: unless-stopped
+"""
+    if bundle_id=="cosmos":
+        return """services:
+  cosmos:
+    image: azukaar/cosmos-server:latest
+    container_name: cosmos-server
+    hostname: cosmos-server
+    ports: ["8084:80","8444:443"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock","./config:/config"]
+    restart: unless-stopped
+"""
     if bundle_id=="adguard":
         return """services:
   adguard:
@@ -417,9 +1353,46 @@ def bundle_compose(bundle_id):
     restart: unless-stopped
 """
     return None
-BUNDLES=[{"id":"nextcloud-onlyoffice","name":"Nextcloud + OnlyOffice","port":8080,"description":"Documents bundle, prewired."},
+BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffice)","port":8080,"description":"Documents bundle, prewired."},
 {"id":"immich","name":"Immich Photos","port":2283,"description":"Photos bundle with database + redis."},
-{"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."}]
+{"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."},
+{"id":"dockhand","name":"Dockhand","port":3000,"description":"Docker management alternative panel."},
+{"id":"kirraphotos","name":"KirraPhotos (PhotoPrism)","port":2342,"description":"Photo browser bundle, upstream PhotoPrism auto-configured."},
+{"id":"jellyfin","name":"Jellyfin Media","port":8096,"description":"Movies, TV and music streaming."},
+{"id":"cosmos","name":"Cosmos Cloud","port":8084,"description":"Alternative panel with app store, reverse proxy and OIDC SSO."}]
+def configure_kirraoffice():
+    """Auto-configure KirraOffice: install Nextcloud, wire ONLYOFFICE,
+    PDF viewer and KirraNAS OIDC SSO. Idempotent."""
+    cfg=config(); nc=cfg.get("nextcloud",{})
+    oidc=cfg.get("oidc_clients",{}).get("nextcloud",{}).get("client_secret","")
+    container="nextcloud-onlyoffice-nextcloud-1"
+    def occ(*args):
+        return subprocess.run(["docker","exec","-u","www-data",container,"php","occ",*args],
+                              capture_output=True,text=True,timeout=900)
+    import time as _t
+    for _ in range(30):
+        if occ("status").returncode==0:
+            break
+        _t.sleep(5)
+    occ("maintenance:install","--database=sqlite","--admin-user=admin",
+        "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
+    host=socket.gethostbyname(socket.gethostname())
+    occ("config:system:set","trusted_domains","1","--value="+host)
+    occ("app:install","onlyoffice")
+    occ("config:app:set","onlyoffice","DocumentServerUrl","--value=http://onlyoffice:80/")
+    occ("config:app:set","onlyoffice","DocumentServerInternalUrl","--value=http://onlyoffice:80/")
+    occ("config:app:set","onlyoffice","StorageUrl","--value=http://nextcloud/")
+    occ("config:app:set","onlyoffice","jwt_secret","--value="+nc.get("onlyoffice_secret",""))
+    occ("app:enable","files_pdfviewer")
+    occ("app:install","user_oidc")
+    if oidc:
+        occ("user_oidc:provider","KirraNAS","--clientid=kirranas-nextcloud",
+            "--clientsecret="+oidc,
+            "--discoveryuri=https://"+host+":8768/.well-known/openid-configuration",
+            "--scope=openid profile email","--unique-uid=0")
+    audit("kirraoffice.configure","nextcloud+onlyoffice+oidc")
+    return "KirraOffice auto-configured: ONLYOFFICE documents, PDF viewer, KirraNAS SSO."
+
 def install_bundle(bundle_id):
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
@@ -427,8 +1400,11 @@ def install_bundle(bundle_id):
     compose=folder/"docker-compose.yml"; compose.write_text(text)
     audit("bundle.install",bundle_id)
     if shutil.which("docker") and not DEMO:
-        r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=600)
-        return {"ok":r.returncode==0,"message":f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"}
+        r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=1800)
+        msg=f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"
+        if r.returncode==0 and bundle_id=="nextcloud-onlyoffice":
+            msg+=" "+configure_kirraoffice()
+        return {"ok":r.returncode==0,"message":msg}
     return {"ok":True,"message":f"Bundle compose written to {compose}"}
 def apply_smb_shares():
     cfg=config(); shares=[x for x in cfg.get("shares",[]) if x.get("protocol")=="smb"]
@@ -447,20 +1423,100 @@ def apply_smb_shares():
                 f"that up. Snippet:\n{text}")
 
 # --- storage disk setup ---
+def _disk_in_use(d):
+    """Why a disk cannot be used for a new pool (mounted/system/pool)."""
+    reasons = []
+    mounts = [m for m in (d.get("mountpoints") or []) if m]
+    for child in d.get("children") or []:
+        mounts += [m for m in (child.get("mountpoints") or []) if m]
+        if child.get("fstype") in ("btrfs", "zfs_member"):
+            reasons.append(f"part of an existing {child['fstype']} pool")
+    if "/" in mounts:
+        reasons.append("system disk (mounted at /)")
+    elif mounts:
+        reasons.append("mounted at " + ", ".join(sorted(set(mounts))))
+    if d.get("fstype") in ("btrfs", "zfs_member"):
+        reasons.append(f"part of an existing {d['fstype']} pool")
+    return "; ".join(dict.fromkeys(reasons))
+
 def detect_disks():
     if DEMO:
-        return [{"name":"sda","model":"Demo SSD","size":"500G","serial":"DEMO001","type":"disk","health":"OK"},
-                {"name":"sdb","model":"Demo HDD","size":"4T","serial":"DEMO002","type":"disk","health":"OK"},
-                {"name":"sdc","model":"Demo HDD","size":"4T","serial":"DEMO003","type":"disk","health":"OK"}]
+        return [{"name":"sda","model":"Demo SSD","size":"500G","size_bytes":500_000_000_000,"serial":"DEMO001","type":"disk","health":"OK","fstype":"ext4","mountpoint":"/","in_use":"system disk (mounted at /)"},
+                {"name":"sdb","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO002","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""},
+                {"name":"sdc","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO003","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""},
+                {"name":"sdd","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO004","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""}]
     try:
-        r=subprocess.run(["lsblk","-J","-o","NAME,MODEL,SIZE,SERIAL,TYPE,MOUNTPOINT"],capture_output=True,text=True,timeout=20)
+        r=subprocess.run(["lsblk","-J","-b","-o","NAME,MODEL,SIZE,SERIAL,TYPE,FSTYPE,MOUNTPOINTS"],
+                         capture_output=True,text=True,timeout=20)
         data=json.loads(r.stdout); out=[]
         for d in data.get("blockdevices",[]):
             if d.get("type")=="disk":
-                out.append({"name":d.get("name"),"model":(d.get("model") or "").strip(),"size":d.get("size"),"serial":d.get("serial") or "","health":"unknown (smartctl pending)","mountpoint":d.get("mountpoint") or ""})
+                size_b=d.get("size") or 0
+                out.append({"name":d.get("name"),"model":(d.get("model") or "").strip(),
+                            "size":fmt_bytes(size_b),"size_bytes":size_b,
+                            "serial":d.get("serial") or "","health":"unknown (smartctl pending)",
+                            "fstype":d.get("fstype") or "",
+                            "mountpoint":next((m for m in (d.get("mountpoints") or []) if m),""),
+                            "in_use":_disk_in_use(d)})
         return out
     except Exception as ex:
-        return [{"name":"error","model":str(ex),"size":"","serial":"","health":""}]
+        return [{"name":"error","model":str(ex),"size":"","serial":"","health":"","in_use":""}]
+
+def list_pools():
+    """Pools KirraNAS created (config) plus discovered mounted btrfs/ZFS
+    filesystems, each with live mount state."""
+    out = []
+    seen = set()
+    for pool in config().get("pools", []):
+        mount = pool.get("mountpoint", "")
+        out.append({**pool, "mounted": bool(mount) and os.path.ismount(mount)})
+        seen.add(pool.get("name"))
+    if not DEMO:
+        try:
+            r = subprocess.run(["findmnt", "-J", "-t", "btrfs,zfs", "-o", "SOURCE,TARGET,FSTYPE"],
+                               capture_output=True, text=True, timeout=15)
+            for fs in json.loads(r.stdout).get("filesystems", []):
+                target = fs.get("target", "")
+                name = target.rstrip("/").rsplit("/", 1)[-1] or fs.get("source", "")
+                if name in seen or target in ("/", "/boot", "/boot/efi"):
+                    continue
+                seen.add(name)
+                disks = []
+                src = fs.get("source", "")
+                if src.startswith("/dev/"):
+                    disks = [src[5:].split("[")[0]]
+                entry = {"name": name, "fs": fs.get("fstype", ""), "raid": "",
+                         "disks": disks, "mountpoint": target}
+                # Remember it so mount/unmount still works after unmounting.
+                cfg = config(); cfg.setdefault("pools", []).append(entry)
+                save_json(CONFIG_PATH, cfg)
+                out.append({**entry, "mounted": True, "discovered": True})
+        except Exception:
+            pass
+    return out
+
+def pool_mount_action(name, action):
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    mount = pool.get("mountpoint", "")
+    if DEMO:
+        return {"ok": True, "message": f"DEMO simulated: {action} {name} ({mount})"}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot mount/unmount pools."}
+    if pool.get("fs") == "zfs":
+        steps = [["zfs", "mount", name]] if action == "mount" else [["zfs", "umount", name]]
+    elif action == "mount":
+        steps = [["mkdir", "-p", mount], ["mount", "/dev/" + pool["disks"][0], mount]]
+    else:
+        steps = [["umount", mount]]
+    audit(f"pool.{action}", name)
+    for step in steps:
+        r = subprocess.run(step, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            return {"ok": False, "message": (r.stdout + r.stderr).strip()[:1000]}
+    return {"ok": True, "message": f"Pool {name} {action}ed at {mount}"}
+
 # Pool inputs end up in root disk-formatting commands, so every field is
 # strictly validated against an allowlist before any command is built, and
 # commands run as argv lists — never through a shell.
@@ -529,6 +1585,16 @@ def create_pool(form):
     name = form.get("pool", [""])[0].strip()
     if form.get("confirm", [""])[0].strip() != name:
         return {"ok": False, "error": f"Type pool name '{name}' to confirm destructive format"}
+    if not DEMO:
+        by_name = {d["name"]: d for d in detect_disks()}
+        chosen = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+        busy = [f"/dev/{d} — {by_name[d]['in_use']}" for d in chosen
+                if d in by_name and by_name[d].get("in_use")]
+        if busy:
+            return {"ok": False, "error": "These disks are already in use and cannot be "
+                    "formatted into a new pool:\n" + "\n".join(busy) +
+                    "\nUnmount the pool / choose free disks, or wipe the disk first "
+                    "if you really want to reuse it."}
     audit("pool.create", cmd)
     if DEMO:
         return {"ok": True, "message": "DEMO simulated, nothing formatted. Command would be:\n" + cmd}
@@ -540,6 +1606,23 @@ def create_pool(form):
         out.append((r.stdout + r.stderr).strip())
         if r.returncode != 0:
             return {"ok": False, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
+    # Record the pool so the portal can list/mount/unmount it, and persist
+    # the mount across reboots via fstab (nofail so boot never blocks).
+    fs = form.get("fs", ["btrfs"])[0].strip().lower()
+    raid = form.get("raid", ["single"])[0].strip().lower()
+    disks = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+    mount = form.get("mountpoint", [""])[0].strip() or ("/srv/" + name)
+    cfg = config(); pools = [x for x in cfg.get("pools", []) if x.get("name") != name]
+    pools.append({"name": name, "fs": fs, "raid": raid, "disks": disks, "mountpoint": mount})
+    cfg["pools"] = pools; save_json(CONFIG_PATH, cfg)
+    if fs in ("btrfs", "ext4"):
+        try:
+            fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
+            if mount not in text:
+                with fstab.open("a") as fh:
+                    fh.write(f"LABEL={name} {mount} {fs} defaults,nofail 0 0\n")
+        except Exception:
+            pass
     return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
 
 def system_links():
@@ -559,7 +1642,7 @@ def page(username="admin"):
     users = "".join(f"<tr><td>{e(u['name'])}</td><td>{e(u.get('role','user'))}</td></tr>" for u in cfg.get("users", [])) or "<tr><td colspan=2>No users yet</td></tr>"
     palette = ["#7c5cff", "#e8b64c", "#2ec4b6", "#ef476f", "#4cc9f0", "#90be6d", "#f9844a"]
     apps = ""
-    for a in CATALOG:
+    for a in all_apps():
         rec = st.get(a["id"], {})
         status = "Running" if rec.get("running") else ("Installed" if rec.get("installed") else "Not installed")
         dot = "on" if rec.get("running") else ("mid" if rec.get("installed") else "off")
@@ -568,7 +1651,8 @@ def page(username="admin"):
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
         else:
             btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
-        open_btn = f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
+        open_btn = (f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
+                    f"<button class=ghost title='Open in new browser tab' onclick=\"window.open('http://'+location.hostname+':{a['port']}/','_blank')\">↗ Tab</button>")
         initial = e(a["name"][:1].upper())
         color = palette[sum(a["id"].encode()) % len(palette)]
         search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
@@ -582,8 +1666,13 @@ def page(username="admin"):
                  f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · Port {a['port']}</p></div>"
                  f"<span class='dot {dot}' title='{status}'></span></div>"
                  f"<p class=desc>{e(a.get('description',''))}</p>"
-                 f"<p class=muted>{status}{' · Built-in' if a.get('builtin') else ''}</p>"
+                 f"<p class=muted>{'✅ ' if rec.get('installed') else ''}{status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
+    installed_apps = [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
+    installed_html = "".join(
+        f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">"
+        f"{'🟢' if st[a['id']].get('running') else '⚪'} {e(a['name'])}</button>"
+        for a in installed_apps) or "<span class=muted>No apps installed yet — open the App Store.</span>"
     bundles_html = ''.join(
         f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
@@ -613,6 +1702,11 @@ background:rgba(18,8,38,.66);backdrop-filter:blur(16px);border:1px solid rgba(25
 #desktop{position:fixed;inset:46px 0 52px 92px;padding:22px;overflow:auto}
 #desktop h1{margin:2px 0 4px;font-size:30px;text-shadow:0 2px 18px rgba(0,0,0,.45)}
 .sub{color:#d9ceff;margin:0 0 18px}
+html[data-theme=midnight] body{background:linear-gradient(160deg,#05070f,#0b1020 60%,#111a33)}
+html[data-theme=ocean] body{background:linear-gradient(160deg,#04263b,#065a60 60%,#0b8a7a)}
+html[data-theme=sunset] body{background:linear-gradient(160deg,#2b0a2e,#7a1e3f 55%,#e86a33)}
+html[data-theme=light] body{background:linear-gradient(160deg,#eef1f8,#dbe4f5 60%,#c9d8f2);color:#1c2440}
+html[data-theme=light] .widget,html[data-theme=light] .win{background:rgba(255,255,255,.92);color:#1c2440}
 .widgets{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:14px;max-width:1180px}
 .widget{background:rgba(30,18,66,.72);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.14);border-radius:18px;padding:16px;box-shadow:0 14px 34px rgba(0,0,0,.3)}
 .widget h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:#cbbcff}
@@ -647,67 +1741,240 @@ form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12
 pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:10px;max-height:320px;overflow:auto}
 #toast{position:fixed;right:16px;bottom:64px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
 @media(max-width:760px){#desktop{left:0;padding:14px 14px 70px 82px}.win.max{left:78px}}
+.wizgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.diskzone{min-height:90px;border:1px dashed #6b5ca5;border-radius:12px;padding:8px}
+.dropzone.dragover{border-color:#e8b64c;background:rgba(232,182,76,.12)}
+.diskcard{border:1px solid #4a3a7a;border-radius:10px;padding:8px 10px;margin:6px 0;cursor:grab;background:rgba(255,255,255,.04)}
+.diskcard.selected{border-color:#e8b64c}
+.diskcard.inuse{opacity:.55;cursor:not-allowed}
+.diskcard b{font-size:15px}.diskcard .muted{font-size:12px}
+.poolcard{border:1px solid #4a3a7a;border-radius:10px;padding:10px;margin:8px 0}
+.fmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px;margin-top:12px}
+.fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
+.fmitem:hover{border-color:#e8b64c}.fmitem .ic{font-size:38px;display:block}
+.fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
+.crumbs a{color:#e8b64c;text-decoration:none;cursor:pointer}
+.picker{position:fixed;inset:0;background:rgba(5,2,16,.7);z-index:950;display:grid;place-items:center}
+.pickercard{background:#241a45;border:1px solid #e8b64c;border-radius:16px;padding:18px;width:min(640px,92vw);max-height:84vh;overflow:auto}
+.pickrow{display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #3a2a6a;cursor:pointer}
+.pickrow:hover{background:rgba(255,255,255,.05)}
+
 </style></head><body>
 <div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____PRIV__
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
-<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks')"><span class=ic>💾</span>Storage</button>
+<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks',1200,800,true)"><span class=ic>💾</span>Storage</button>
+<button class=dockbtn data-win=files onclick="openModule('files','File Manager',1200,800,true)"><span class=ic>🗂️</span>Files</button>
 <button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
 <button class=dockbtn data-win=store onclick="openModule('store','App Store',980,680)"><span class=ic>🛍️</span>App Store</button>
 <button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System</button>
+<button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
 <button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
 <button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
+<button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
+<button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>⚙️</span>Services</button>
+<button class=dockbtn data-win=tasks onclick="openModule('tasks','Scheduler — Tasks & Cron')"><span class=ic>⏰</span>Scheduler</button>
+<button class=dockbtn data-win=backup onclick="openModule('backup','Backup & Sync',980,680,true)"><span class=ic>💾</span>Backups</button>
+<button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
+<button class=dockbtn data-win=docker onclick="openModule('docker','Docker Manager',980,680)"><span class=ic>🐳</span>Docker</button>
 </nav>
 <main id=desktop>
 <h1>Welcome, __USER__</h1><p class=sub>Your NAS desktop — apps and management in windows, no console needed.</p>
-<div class=widgets>
-<div class=widget><h3>CPU</h3><div class=big id=wCpu>__CPU__%</div><div class=bar><div id=wCpuBar style="width:__CPU__%"></div></div><span class=muted>__CORES__ cores · load</span></div>
-<div class=widget><h3>Memory</h3><div class=big id=wMem>__MEMUSED__</div><div class=bar><div id=wMemBar style="width:__MEMPCT__%"></div></div><span class=muted>of __MEMTOTAL__</span></div>
-<div class=widget><h3>Storage</h3><div class=big id=wStore>__STOREPCT__%</div><div class=bar><div id=wStoreBar style="width:__STOREPCT__%"></div></div><span class=muted id=wStoreTxt>__STORETXT__</span></div>
-<div class=widget><h3>Network</h3><div class=big id=wNet>↓ __NETRX__</div><span class=muted id=wNetTxt>↑ __NETTX__ · since boot</span></div>
-<div class=widget><h3>Apps</h3><div class=big id=wApps>__RUNNING__ running</div><span class=muted>__INSTALLED__ installed · 35 in catalog</span></div>
-<div class=widget><h3>System</h3><div class=big>__UPTIME__h</div><span class=muted>uptime · Docker __DOCKER__</span></div>
-<div class=widget style="grid-column:span 2"><h3>CPU & Memory history</h3><canvas class=graph id=gCpu width=520 height=110></canvas><span class=muted><span style="color:#e8b64c">— CPU %</span> · <span style="color:#4cc9f0">— Memory %</span> · last ~15 min</span></div>
-<div class=widget style="grid-column:span 2"><h3>Network history</h3><canvas class=graph id=gNet width=520 height=110></canvas><span class=muted id=gNetTxt><span style="color:#2ee66b">— Download</span> · <span style="color:#ef476f">— Upload</span></span></div>
-<div class=widget><h3>Storage use</h3><canvas class=donut id=gStore width=220 height=220></canvas><span class=muted id=gStoreTxt>__STORETXT__</span></div>
+<p><button onclick="openWidgetWizard()">➕ Add widget</button>
+<button class=ghost onclick="openThemePicker()">🎨 Theme</button></p>
+<div class=widgets id=widgetGrid>
+<div class=widget data-widget="gpu" style=display:none><h3>GPU</h3><div class=big id=wGpu>—</div><span class=muted id=wGpuTxt>detecting…</span></div>
+<div class=widget data-widget="services" style=display:none><h3>Services</h3><div class=big id=wSvc>—</div><span class=muted id=wSvcTxt></span></div>
+<div class=widget data-widget="docker" style=display:none><h3>Docker</h3><div class=big id=wDocker>—</div><span class=muted id=wDockerTxt></span></div>
+<div class=widget data-widget="sysinfo" style=display:none><h3>System info</h3><div id=wSys style="font-size:13px;line-height:1.7">—</div></div>
+<div class=widget data-widget="cpu"><h3>CPU</h3><div class=big id=wCpu>__CPU__%</div><div class=bar><div id=wCpuBar style="width:__CPU__%"></div></div><span class=muted>__CORES__ cores · load</span></div>
+<div class=widget data-widget="memory"><h3>Memory</h3><div class=big id=wMem>__MEMUSED__</div><div class=bar><div id=wMemBar style="width:__MEMPCT__%"></div></div><span class=muted>of __MEMTOTAL__</span></div>
+<div class=widget data-widget="storage"><h3>Storage</h3><div class=big id=wStore>__STOREPCT__%</div><div class=bar><div id=wStoreBar style="width:__STOREPCT__%"></div></div><span class=muted id=wStoreTxt>__STORETXT__</span></div>
+<div class=widget data-widget="network"><h3>Network</h3><div class=big id=wNet>↓ __NETRX__</div><span class=muted id=wNetTxt>↑ __NETTX__ · since boot</span></div>
+<div class=widget data-widget="apps"><h3>Apps</h3><div class=big id=wApps>__RUNNING__ running</div><span class=muted>__INSTALLED__ installed · 35 in catalog</span></div>
+<div class=widget data-widget="system"><h3>System</h3><div class=big>__UPTIME__h</div><span class=muted>uptime · Docker __DOCKER__</span></div>
+<div class=widget data-widget="history" style="grid-column:span 2"><h3>CPU & Memory history</h3><canvas class=graph id=gCpu width=520 height=110></canvas><span class=muted><span style="color:#e8b64c">— CPU %</span> · <span style="color:#4cc9f0">— Memory %</span> · last ~15 min</span></div>
+<div class=widget data-widget="nethistory" style="grid-column:span 2"><h3>Network history</h3><canvas class=graph id=gNet width=520 height=110></canvas><span class=muted id=gNetTxt><span style="color:#2ee66b">— Download</span> · <span style="color:#ef476f">— Upload</span></span></div>
+<div class=widget data-widget="donut"><h3>Storage use</h3><canvas class=donut id=gStore width=220 height=220></canvas><span class=muted id=gStoreTxt>__STORETXT__</span></div>
 </div>
+<h2 style="margin-top:22px">Installed Apps</h2>
+<div class=quick id=installedApps>__INSTALLED_APPS__</div>
 <div class=quick>
 <button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
-<button class=ghost onclick="openApp('Immich',2283)">📷 Immich</button>
-<button class=ghost onclick="openApp('Nextcloud',8080)">☁️ Nextcloud</button>
-<button class=ghost onclick="openApp('Jellyfin',8096)">🎬 Jellyfin</button>
-<button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
-<button class=ghost onclick="openModule('system','System Tools')">🛠️ Webmin / Cockpit</button>
+<button class=ghost onclick="openModule('files','File Manager',1200,800,true)">🗂️ File Manager</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':2342/','_blank')">📷 KirraPhotos ↗</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':8443/','_blank')">☁️ KirraOffice</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':8443/','_blank')">☁️ KirraOffice ↗</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':8096/','_blank')">🎬 Jellyfin ↗</button>
+<button class=ghost onclick="openModule('storage','Storage & Disks',1200,800,true)">💾 Disk Setup</button>
+<button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
+<button class=ghost onclick="window.open('https://'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':3868/','_blank')">🏠 CasaOS ↗</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':8084/','_blank')">🌌 Cosmos ↗</button>
+<button class=ghost onclick="window.open('http://'+location.hostname+':3000/','_blank')">🐳 Dockhand ↗</button>
 </div>
 </main>
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
 <div id=toast></div>
 
-<template id=tpl-storage><h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
-<h2>Disk Setup</h2><table><tr><th>Disk</th><th>Model</th><th>Size</th><th>Serial</th><th>Health</th></tr>__DISKS__</table>
-<form class=inline id=poolForm><input name=pool placeholder="Pool name" required><input name=disks placeholder="Disks e.g. sdb,sdc" required>
-<select name=fs><option>btrfs</option><option>zfs</option><option>ext4</option></select>
-<select name=raid><option>single</option><option>mirror</option><option>raidz1</option><option>raid5</option><option>raid10</option></select>
-<input name=mountpoint placeholder="/srv/pool"><input name=confirm placeholder="Type pool name to confirm format" required>
-<button>Create pool (formats disks)</button></form>
-<p class=muted>RAID guide: mirror 2+ disks, raidz1/raid5 3+, raid10 4+. Formatting destroys data on selected disks.</p></template>
+<template id=tpl-storage>
+<h2>Storage Pools</h2><div id=poolList><p class=muted>Loading pools…</p></div>
+<h2>Create a Pool — guided</h2>
+<p class=muted>Step 1: drag disks into the pool (or tap to select). Disks already in use are marked and cannot be selected. Step 2: choose filesystem + protection. Step 3: name it and confirm. <b>Creating a pool formats the selected disks.</b></p>
+<div class=wizgrid>
+<div><h3>Available disks</h3><div id=diskCards class=diskzone></div></div>
+<div><h3>New pool</h3><div id=poolDrop class=diskzone dropzone><p class=muted id=dropHint>Drag disks here</p></div>
+<div id=poolSummary class=muted></div></div>
+</div>
+<form class=inline id=poolForm>
+<input name=pool placeholder="Pool name e.g. tank" required>
+<select name=fs id=fsSel><option value=btrfs>btrfs — snapshots, flexible RAID</option><option value=zfs>ZFS — checksums, raidz</option><option value=ext4>ext4 — simple single disk</option></select>
+<select name=raid id=raidSel>
+<option value=single>Single — no protection</option>
+<option value=mirror>Mirror (RAID1) — 2+ disks, survives 1 failure</option>
+<option value=raidz1>RAIDZ1/RAID5 — 3+ disks, survives 1 failure</option>
+<option value=raid10>RAID10 — 4+ disks, survives 1 per pair</option></select>
+<input name=mountpoint placeholder="Mount point (default /srv/poolname)">
+<input name=confirm placeholder="Type pool name to confirm format" required>
+<button>Create pool (formats selected disks)</button></form>
+<div id=poolProgress style="display:none;margin:12px 0">
+<div class=bar style="height:18px"><div id=poolBar style="width:0%;height:100%"></div></div>
+<p class=muted id=poolStage>Starting…</p></div>
+<div id=poolMsg></div>
+<p class=muted>Guide: Mirror = safest for 2 disks (usable = smallest disk). RAIDZ1/RAID5 = usable ≈ (disks−1) × smallest. RAID10 = usable ≈ half. Single = full size, no protection if the disk dies.</p>
+<h2>Disk Manager</h2>
+<p class=muted>Partitions, formatting, wiping, mount/unmount and health — everything in one place. System disk is protected.</p>
+<p><select id=dmDisk></select> <button class=ghost id=dmRefresh>Refresh</button>
+<span class=muted id=dmSmart></span></p>
+<table><tr><th>Partition</th><th>Size</th><th>Filesystem</th><th>Label</th><th>Mount</th><th>Actions</th></tr>
+<tbody id=dmParts></tbody></table>
+<div class=btnrow>
+<button class=ghost id=dmPartCreate>➕ Create partition</button>
+<button class=ghost id=dmWipe>🧹 Wipe whole disk</button>
+</div>
+<div id=dmMsg></div>
+<h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
+</template>
 
+<template id=tpl-files>
+<h2>File Manager</h2>
+<p class=muted>Browse pools, mounts and home folders (/srv, /mnt, /home). Drag & drop files anywhere in the grid to upload.</p>
+<div class=btnrow>
+<button class=ghost onclick="fmGo('/srv')">💾 /srv (pools)</button>
+<button class=ghost onclick="fmGo('/mnt')">🔌 /mnt (mounts)</button>
+<button class=ghost onclick="fmGo('/home')">🏠 /home</button>
+<button class=ghost id=fmUp>⬆ Up</button>
+<button class=ghost id=fmMkdir>➕ New folder</button>
+<label class=ghost style="cursor:pointer">⬆ Upload<input type=file id=fmUpload style="display:none"></label>
+</div>
+<p><b id=fmPath>/srv</b></p>
+<div id=fmList></div>
+</template>
+
+<template id=tpl-shell>
+<h2>Shell</h2><p class=muted>Host shell (admin only). Runs as the KirraNAS service user on this machine.</p>
+<pre id=shellOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:380px;overflow:auto;white-space:pre-wrap;font:13px/1.45 monospace;color:#d7f9e3"></pre>
+<form id=shellForm style="display:flex;gap:8px;margin-top:8px">
+<input id=shellIn placeholder="Type a command and press Enter…" autocomplete=off style="flex:1">
+<button>Run</button><button type=button class=ghost id=shellCtrlC>Ctrl+C</button>
+<button type=button class=ghost id=shellRestart>Restart shell</button></form>
+</template>
+<template id=tpl-network><h2>Network</h2><div id=netInfo>Loading…</div>
+<h3>Hostname</h3><form class=inline id=hostForm><input name=hostname placeholder="kirranas" required><button>Set hostname</button></form>
+<h3>Static IP / DHCP</h3><form class=inline id=staticForm>
+<input name=interface placeholder="eth0" required><input name=address placeholder="192.168.1.50/24" required>
+<input name=gateway placeholder="Gateway"><input name=dns placeholder="DNS e.g. 1.1.1.1">
+<button>Apply static IP</button><button type=button class=ghost id=dhcpBtn>Use DHCP</button></form>
+<p class=muted>Changing IP may disconnect this session — reconnect at the new address:8768.</p><div id=netMsg></div></template>
+<template id=tpl-services><h2>Services</h2><p><input id=svcSearch placeholder="Filter services…"></p>
+<table><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
+<template id=tpl-backup><h2>💾 Backup & Sync</h2>
+<p class=muted>Folder-to-folder and share-to-share sync with rsync. Pick source and destination, run now or schedule it. Works with local pools and mounted NAS shares (/mnt/nas3, /mnt/hub4, /mnt/hub6).</p>
+<div class=btnrow><input id=bkSrc placeholder="Source folder" style=flex:1>
+<button class=ghost onclick="pickFolder('/srv',v=>document.getElementById('bkSrc').value=v)">Browse</button></div>
+<div class=btnrow><input id=bkDst placeholder="Destination folder" style=flex:1>
+<button class=ghost onclick="pickFolder('/mnt',v=>document.getElementById('bkDst').value=v)">Browse</button></div>
+<p><label><input type=checkbox id=bkDelete> Mirror (delete files at destination that are gone from source)</label></p>
+<div class=btnrow><button id=bkRun>▶ Run sync now</button>
+<input id=bkSched placeholder="Schedule e.g. 0 2 * * * (daily 2am)" style=flex:1>
+<button class=ghost id=bkAddSched>⏰ Schedule</button></div>
+<pre id=bkOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre>
+</template>
+<template id=tpl-tasks><h2>Tasks & Cron Jobs</h2>
+<table><tr><th>Schedule</th><th>Command</th><th></th></tr><tbody id=cronList></tbody></table>
+<h3>Add scheduled task</h3><form class=inline id=cronForm>
+<input name=schedule placeholder="0 3 * * *" required><input name=command placeholder="/opt/kirranas/backup.sh" required style="min-width:280px">
+<button>Add cron job</button></form>
+<h3>Run script/command now</h3><form class=inline id=runForm>
+<input name=command placeholder="command to run" required style="min-width:320px"><button>Run</button></form>
+<pre id=taskOut class=muted></pre></template>
+<template id=tpl-logs><h2>Log Management</h2>
+<form class=inline id=logForm><input name=unit placeholder="Service (optional, e.g. smbd)">
+<input name=search placeholder="Search text"><input name=lines value=200 style="width:80px">
+<button>View logs</button></form>
+<pre id=logOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
+<template id=tpl-docker><h2>Docker Manager</h2><div id=dockerInfo>Loading…</div><pre id=dockerOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
+<template id=tpl-useredit><p class=muted>Loading…</p></template>
 <template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
-<form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path placeholder="/srv/photos" required>
+<form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
 <label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
 <p class=muted>SMB shares are written to Samba config and reloaded automatically.</p></template>
 
-<template id=tpl-users><h2>Users</h2><table><tr><th>Name</th><th>Role</th></tr>__USERS__</table>
-<form class=inline id=userForm><input name=name placeholder="Username" required>
-<select name=role><option>user</option><option>admin</option></select><button>Add user</button></form></template>
+<template id=tpl-users>
+<h2>Users</h2>
+<p class=muted>Host system users are picked up automatically — the same accounts log in to KirraNAS, SMB and SSH. Portal-only users are marked.</p>
+<table><tr><th>Name</th><th>UID</th><th>Role</th><th>Groups</th><th>Shell</th><th>Source</th><th>Actions</th></tr>
+<tbody id=userList></tbody></table>
+<h3>Create user</h3>
+<form class=inline id=userForm>
+<input name=name placeholder="Username" required>
+<input name=password type=password placeholder="Password (also SMB)">
+<select name=role><option>user</option><option>admin</option></select>
+<button>Create host user</button></form>
+<h3>ACL setup</h3>
+<p class=muted>Fine-grained folder permissions (POSIX ACLs) beyond owner/group/other.</p>
+<form class=inline id=aclForm>
+<input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
+<input name=who placeholder="u:rasel or g:family" required>
+<select name=perms><option>rwx</option><option>r-x</option><option>rw-</option><option>---</option></select>
+<label><input type=checkbox name=recursive value=1> recursive</label>
+<label><input type=checkbox name=default value=1> default (new files)</label>
+<button>Set ACL</button>
+<button type=button class=ghost id=aclView>View ACL</button>
+<button type=button class=ghost id=aclRemove>Remove entry</button></form>
+<pre id=aclOut class=muted></pre>
+<div id=userMsg></div>
+</template>
 
-<template id=tpl-store><h2>Zero-config Bundles</h2><div class=appgrid>__BUNDLES__</div>
+<template id=tpl-store><h2>Default Apps</h2>
+<p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
+<p><button onclick="if(confirm('Install default apps (Nextcloud+OnlyOffice, Immich)?'))post('/api/apps/default',{})">Install default apps</button></p>
+<p class=muted>🔐 <b>Single sign-on:</b> your KirraNAS/OS login works across the built-in apps (KirraOffice and other OIDC-capable bundles) — one account, no per-app passwords.</p>
+<p class=muted>Default logins — <b>KirraPhotos:</b> admin / kirraphotos (change in PhotoPrism Settings → Account).
+<b>Jellyfin:</b> first-run wizard creates your admin. <b>KirraOffice:</b> KirraNAS SSO, fallback admin below.</p>
+<p class=muted>KirraOffice login: use <b>KirraNAS SSO</b> with your KirraNAS/OS account (HTTPS, accept the self-signed certificate once).
+Fallback Nextcloud admin: username <b>admin</b>; its generated password is stored on the server in
+<code>/opt/kirranas/config.json</code> under <code>nextcloud.admin_password</code> (root only), or reset it with
+<code>docker exec -u www-data nextcloud-onlyoffice-nextcloud-1 php occ user:resetpassword admin</code>.</p>
+<h2>Zero-config Bundles</h2><div class=appgrid>__BUNDLES__</div>
 <h2>All Apps</h2><p><input id=appSearch placeholder="Search apps…" oninput=filterApps()>
 <select id=appCat onchange=filterApps()><option value="">All categories</option>__CATS__</select></p>
 <div class=appgrid id=appGrid>__APPS__</div>
+<h2>Custom Docker App</h2>
+<p class=muted>Install any Docker image the KirraNAS way, in its own window: form or YAML.</p>
+<p><button onclick="openCustomDocker()">➕ Custom Docker App</button></p>
+<form class=inline id=customAppForm>
+<input name=name placeholder="App name e.g. My App" required>
+<input name=image placeholder="Image e.g. nginx:latest" required>
+<input name=port placeholder="Web port e.g. 8085" required>
+<input name=container_port placeholder="Container port (default = web port)">
+<input name=description placeholder="Description (optional)">
+<textarea name=volumes placeholder="Volumes, one per line: /srv/tank/myapp:/data" rows=2></textarea>
+<textarea name=env placeholder="Environment, one per line: KEY=value" rows=2></textarea>
+<button>Create &amp; install custom app</button></form>
 <p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Open loads the app in a window; if an app blocks embedding, use ↗ in the window title bar.</p></template>
 
 <template id=tpl-system><h2>System Tools</h2>
@@ -754,9 +2021,14 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 let zTop=300, winSeq=0; const wins={};
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
-function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',9000);}
+function toast(msg,sticky){const t=document.getElementById('toast');
+ t.innerHTML='';const span=document.createElement('span');span.textContent=msg;t.appendChild(span);
+ const x=document.createElement('button');x.textContent='✕';x.style.cssText='float:right;background:none;border:none;color:#fff;cursor:pointer;font-size:16px';
+ x.onclick=()=>t.style.display='none';t.appendChild(x);
+ t.style.display='block';clearTimeout(t._h);
+ if(!sticky)t._h=setTimeout(()=>t.style.display='none',9000);}
 async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});
-const j=await r.json();toast(j.message||j.error||JSON.stringify(j));if(j.ok)setTimeout(()=>location.reload(),1800);return j;}
+const j=await r.json();toast(j.message||j.error||JSON.stringify(j),!j.ok);return j;}
 function focusWin(id){const w=wins[id];if(!w)return;w.style.zIndex=++zTop;w.style.display='flex';
 document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win===id));}
@@ -782,25 +2054,529 @@ const mv=e=>{win.style.width=Math.max(340,sw+e.clientX-sx)+'px';win.style.height
 const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
 addEventListener('mousemove',mv);addEventListener('mouseup',up);});
 renderTasks();focusWin(id);return win;}
-function openModule(id,title,w,h){const win=makeWin(id,title,w,h);const body=win.querySelector('.winbody');
+function openModule(id,title,w,h,max){const win=makeWin(id,title,w,h);if(max)win.classList.add('max');const body=win.querySelector('.winbody');
 if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wireForms(body);}focusWin(id);}
 function openLink(title,url){url=url.replaceAll('{host}',location.hostname);const id='ext-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
 const win=makeWin(id,title,1020,700);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
 if(!body.dataset.loaded){body.innerHTML='';const f=document.createElement('iframe');f.src=url;f.title=title;body.appendChild(f);body.dataset.loaded=1;
 const bar=win.querySelector('.titlebar');const ext=document.createElement('button');ext.className='winbtn';ext.textContent='↗';ext.title='Open in new tab';
 ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);}focusWin(id);}
-function openApp(name,port){openLink(name,location.protocol+'//{host}:'+port+'/');}
+function openApp(name,port){openLink(name,'http://{host}:'+port+'/');}
 function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
 function wireForms(root){const q=s=>root.querySelector(s);
-if(q('#poolForm'))q('#poolForm').onsubmit=e=>{e.preventDefault();if(confirm('This FORMATS selected disks. Continue?'))post('/api/pool',Object.fromEntries(new FormData(e.target)));};
+if(q('#poolForm'))initStorage(root);
+if(q('#bkRun')){q('#bkRun').onclick=async()=>{
+  const r=await post('/api/backup',{source:q('#bkSrc').value,dest:q('#bkDst').value,
+   delete:q('#bkDelete').checked?'1':'0'});
+  q('#bkOut').textContent=r.message||r.error||'';};
+ q('#bkAddSched').onclick=async()=>{
+  const sched=q('#bkSched').value.trim()||'0 2 * * *';
+  const cmd='rsync -a '+(q('#bkDelete').checked?'--delete ':'')+
+   q('#bkSrc').value+'/ '+q('#bkDst').value+'/';
+  const r=await post('/api/cron',{action:'add',schedule:sched,command:cmd});
+  q('#bkOut').textContent=r.message||r.error||'Scheduled';};}
+if(q('#customAppForm'))q('#customAppForm').onsubmit=e=>{e.preventDefault();post('/api/apps/custom',Object.fromEntries(new FormData(e.target)));};
+if(q('#fmList'))initFiles(root);
+if(q('#shellOut'))initShell(root);
 if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
-if(q('#userForm'))q('#userForm').onsubmit=e=>{e.preventDefault();post('/api/users',Object.fromEntries(new FormData(e.target)));};
+if(q('#userList'))initUsers(root);
+if(q('#netInfo'))initNetwork(root);
+if(q('#svcList'))initServices(root);
+if(q('#cronList'))initTasks(root);
+if(q('#logForm'))initLogs(root);
+if(q('#dockerInfo'))initDocker(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
+
+const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
+async function initNetwork(root){const q=s=>root.querySelector(s);
+ const n=await(await fetch('/api/network')).json();
+ q('#netInfo').innerHTML='<p>Hostname: <b>'+escHtml(n.hostname)+'</b> · Gateway: '+escHtml(n.gateway||'—')+' · DNS: '+escHtml((n.dns||[]).join(', '))+'</p>'+
+ '<table><tr><th>Interface</th><th>State</th><th>IPv4</th><th>MAC</th></tr>'+
+ n.interfaces.map(i=>`<tr><td>${escHtml(i.name)}</td><td>${escHtml(i.state)}</td><td>${escHtml(i.ipv4)}</td><td>${escHtml(i.mac)}</td></tr>`).join('')+'</table>';
+ q('#hostForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='hostname';
+  const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Done';};
+ q('#staticForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='static';
+  if(confirm('Apply static IP '+d.address+' on '+d.interface+'?')){const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Applied';}};
+ q('#dhcpBtn').onclick=async()=>{const iface=q('#staticForm').interface.value;
+  const r=await post('/api/network',{action:'dhcp',interface:iface});q('#netMsg').textContent=r.message||r.error||'DHCP applied';};}
+async function initServices(root){const q=s=>root.querySelector(s);let all=[];
+ async function load(){all=await(await fetch('/api/services')).json();render();}
+ function render(){const f=(q('#svcSearch').value||'').toLowerCase();
+  q('#svcList').innerHTML=all.filter(x=>x.name.includes(f)).slice(0,200).map(x=>
+   `<tr><td><b>${escHtml(x.name)}</b></td><td>${escHtml(x.state)}/${escHtml(x.sub||'')}</td><td class=muted>${escHtml(x.desc||'')}</td><td>`+
+   ['start','stop','restart','enable','disable'].map(a=>`<button class=ghost data-svc="${escHtml(x.name)}" data-act="${a}">${a}</button>`).join(' ')+'</td></tr>').join('');
+  root.querySelectorAll('[data-svc]').forEach(b=>b.onclick=async()=>{
+   const r=await post('/api/services',{name:b.dataset.svc,action:b.dataset.act});
+   q('#svcMsg').textContent=r.message||r.error||'';load();});}
+ q('#svcSearch').oninput=render;load();}
+async function initTasks(root){const q=s=>root.querySelector(s);
+ async function load(){const jobs=await(await fetch('/api/cron')).json();
+  q('#cronList').innerHTML=jobs.length?jobs.map(j=>
+   `<tr><td>${escHtml(j.schedule)}</td><td>${escHtml(j.command)}</td><td><button class=ghost data-del="${escHtml(j.schedule)}|${escHtml(j.command)}">Delete</button></td></tr>`).join('')
+   :'<tr><td colspan=3 class=muted>No cron jobs yet</td></tr>';
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+   const [schedule,command]=b.dataset.del.split('|');
+   await post('/api/cron',{action:'delete',schedule,command});load();});}
+ q('#cronForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='add';
+  const r=await post('/api/cron',d);q('#taskOut').textContent=r.message||r.error||'';load();};
+ q('#runForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='run';
+  q('#taskOut').textContent='Running…';const r=await post('/api/cron',d);q('#taskOut').textContent=r.message||r.error||'';};
+ load();}
+async function initLogs(root){const q=s=>root.querySelector(s);
+ q('#logForm').onsubmit=async e=>{e.preventDefault();
+  const r=await post('/api/logs',Object.fromEntries(new FormData(e.target)));
+  q('#logOut').textContent=r.message||r.error||'';};}
+async function initDocker(root){const q=s=>root.querySelector(s);
+ const d=await(await fetch('/api/docker')).json();
+ if(!d.available){q('#dockerInfo').innerHTML='<p class=muted>Docker is not installed yet. Re-run the KirraNAS installer (Docker is default) or install Docker, then reopen.</p>';return;}
+ q('#dockerInfo').innerHTML='<h3>Containers</h3><table><tr><th>Name</th><th>Image</th><th>Status</th><th>Ports</th><th>Actions</th></tr>'+
+  d.containers.map(c=>`<tr><td><b>${escHtml(c.name)}</b></td><td>${escHtml(c.image)}</td><td>${escHtml(c.status)}</td><td>${escHtml(c.ports||'')}</td><td>`+
+   ['start','stop','restart','logs','rm'].map(a=>`<button class=ghost data-c="${escHtml(c.name)}" data-a="${a}">${a}</button>`).join(' ')+'</td></tr>').join('')+
+  '</table><h3>Images</h3><table><tr><th>Repository</th><th>Tag</th><th>Size</th></tr>'+
+  d.images.map(i=>`<tr><td>${escHtml(i.repo)}</td><td>${escHtml(i.tag)}</td><td>${escHtml(i.size)}</td></tr>`).join('')+'</table>';
+ root.querySelectorAll('[data-c]').forEach(b=>b.onclick=async()=>{
+  if(b.dataset.a==='rm'&&!confirm('Remove container '+b.dataset.c+'?'))return;
+  if(b.dataset.a==='logs'){openLogWindow(b.dataset.c);return;}
+  const r=await post('/api/docker',{name:b.dataset.c,action:b.dataset.a});
+  q('#dockerOut').textContent=r.message||r.error||'(no output)';
+  if(b.dataset.a!=='logs')setTimeout(()=>initDocker(root),1200);});}
+async function openLogWindow(name){
+ const win=makeWin('log-'+name,'📄 Logs — '+name,980,680);win.classList.add('max');win.style.left='88px';win.style.right='8px';win.style.top='52px';win.style.bottom='58px';win.style.width='auto';win.style.height='auto';
+ const body=win.querySelector('.winbody');
+ body.innerHTML='<div class=btnrow><input id=logSearch placeholder="Search logs…" style=flex:1>'
+  +'<button id=logRefresh>↻ Refresh</button><button class=ghost id=logCopy>Copy</button></div>'
+  +'<pre id=logText style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:14px;'
+  +'height:calc(100% - 70px);overflow:auto;white-space:pre-wrap;word-break:break-all;font:13px/1.5 monospace">Loading…</pre>';
+ let full='';
+ async function load(){
+  const r=await post('/api/docker',{name:name,action:'logs'});
+  full=r.message||r.error||'(no output)';render();}
+ function render(){
+  const term=body.querySelector('#logSearch').value.toLowerCase();
+  const lines=full.split('\n').filter(l=>!term||l.toLowerCase().includes(term));
+  body.querySelector('#logText').textContent=lines.join('\n')||'(no matching lines)';}
+ body.querySelector('#logSearch').oninput=render;
+ body.querySelector('#logRefresh').onclick=load;
+ body.querySelector('#logCopy').onclick=()=>navigator.clipboard.writeText(full);
+ focusWin('log-'+name);load();}
+async function initUsers(root){
+ const q=s=>root.querySelector(s);
+ const esc=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
+ async function load(){
+  const users=await(await fetch('/api/users')).json();
+  q('#userList').innerHTML=users.map(u=>
+   `<tr><td><b>${esc(u.name)}</b>${u.locked?' 🔒':''}</td><td>${esc(u.uid)}</td><td>${esc(u.role)}</td>`+
+   `<td>${esc((u.groups||[]).join(', '))}</td><td>${esc(u.shell)}</td><td>${esc(u.source)}</td><td>`+
+   `<button class=ghost data-edit="${esc(u.name)}">Edit</button> `+
+   (u.name!=='root'?`<button class=ghost style="color:#ff8fa3" data-del="${esc(u.name)}">Delete</button>`:'')+
+   `</td></tr>`).join('');
+  root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{
+   const u=users.find(x=>x.name===b.dataset.edit)||{name:b.dataset.edit,groups:[],shell:'/bin/bash'};
+   openModule('useredit','Edit user — '+u.name,720,620);
+   const body=document.querySelector('#win-useredit .winbody');
+   body.innerHTML=`<h2>Edit user: ${esc(u.name)}</h2>
+   <form id=userEditForm>
+   <p><label>Username<br><input value="${esc(u.name)}" disabled></label></p>
+   <p><label>UID / source<br><input value="${esc(u.uid)} · ${esc(u.source)}" disabled></label></p>
+   <p><label>Home folder<br><input value="${esc(u.home||'')}" disabled></label></p>
+   <p><label>Groups (comma-separated)<br><input name=groups value="${esc((u.groups||[]).join(','))}" style="width:100%"></label></p>
+   <p><label>Shell<br><select name=shell>
+     ${['/bin/bash','/bin/sh','/usr/sbin/nologin','/bin/false'].map(sh=>
+       `<option ${u.shell===sh?'selected':''}>${sh}</option>`).join('')}</select></label></p>
+   <p><label>New password (blank = unchanged; also sets SMB password)<br>
+     <input name=password type=password style="width:100%"></label></p>
+   <p><label><input type=checkbox name=lock value=1 ${u.locked?'checked':''}> Account locked</label></p>
+   <div class=btnrow><button>Save changes</button>
+   <button type=button class=ghost onclick="openModule('users','Users')">Back to Users</button></div>
+   </form><div id=userEditMsg></div>`;
+   body.querySelector('#userEditForm').onsubmit=async e=>{
+    e.preventDefault();const d=Object.fromEntries(new FormData(e.target));
+    const r=await post('/api/users',{action:'edit',name:u.name,groups:d.groups,shell:d.shell,
+     password:d.password||'',lock:d.lock?'1':'',unlock:d.lock?'':'1'});
+    body.querySelector('#userEditMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();};
+  });
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+   const name=b.dataset.del;
+   const c=prompt('Delete user '+name+'? Home folder is kept. Type the username to confirm:');
+   if(c!==name)return;
+   const r=await post('/api/users',{action:'delete',name,confirm:c,keep_home:'1'});
+   q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();});
+ }
+ q('#userForm').onsubmit=async e=>{e.preventDefault();
+  const data=Object.fromEntries(new FormData(e.target));data.action='create';
+  const r=await post('/api/users',data);
+  q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();};
+ const aclData=action=>{const d=Object.fromEntries(new FormData(q('#aclForm')));d.action=action;return d;};
+ q('#aclForm').onsubmit=async e=>{e.preventDefault();
+  const r=await post('/api/acl',aclData('set'));
+  q('#aclOut').textContent=r.message||r.error||'';};
+ q('#aclView').onclick=async()=>{const r=await post('/api/acl',aclData('get'));
+  q('#aclOut').textContent=r.message||r.error||'';};
+ q('#aclRemove').onclick=async()=>{const r=await post('/api/acl',aclData('remove'));
+  q('#aclOut').textContent=r.message||r.error||'';};
+ load();
+}
+async function initShell(root){
+ const q=s=>root.querySelector(s); const out=q('#shellOut');
+ let sid=null, timer=null;
+ const stripAnsi=t=>t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'').replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g,'').replace(/\r/g,'');
+ async function io(data){
+  const body=new URLSearchParams({session:sid||'',data:data||''});
+  const r=await fetch('/api/shell/io',{method:'POST',headers:{'X-KirraNAS':'1'},body});
+  const j=await r.json();
+  if(j.output){out.textContent+=stripAnsi(j.output);out.scrollTop=out.scrollHeight;}
+  if(!j.ok){out.textContent+='\n['+(j.error||'shell error')+']\n';clearInterval(timer);}
+ }
+ async function start(){
+  const r=await fetch('/api/shell/start',{method:'POST',headers:{'X-KirraNAS':'1'},body:new URLSearchParams({})});
+  const j=await r.json(); sid=j.session;
+  out.textContent=j.ok?'':'Shell failed: '+(j.error||'');
+  clearInterval(timer); timer=setInterval(()=>io(''),700); io('');
+ }
+ q('#shellForm').onsubmit=e=>{e.preventDefault();const v=q('#shellIn').value;q('#shellIn').value='';io(v+'\n');};
+ q('#shellCtrlC').onclick=()=>io('\x03');
+ q('#shellRestart').onclick=start;
+ start(); q('#shellIn').focus();
+}
+async function initStorage(root){
+ const q=s=>root.querySelector(s); const selected=new Set(); let disks=[];
+ function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
+ function card(d,inPool){
+  const el=document.createElement('div');
+  el.className='diskcard'+(d.in_use?' inuse':'')+(selected.has(d.name)?' selected':'');
+  el.draggable=!d.in_use; el.dataset.name=d.name;
+  el.innerHTML=`<b>💽 /dev/${esc(d.name)}</b> · ${esc(d.size)}<br><span class=muted>${esc(d.model||'Disk')}${d.serial?' · S/N '+esc(d.serial):''}${d.fstype?' · '+esc(d.fstype):''}</span>`+
+   (d.in_use?`<br><span class=muted>⚠ In use: ${esc(d.in_use)}</span>`:`<br><span class=muted>${inPool?'In new pool — tap to remove':'Free — drag or tap to add'}</span>`);
+  el.onclick=()=>{if(d.in_use)return; selected.has(d.name)?selected.delete(d.name):selected.add(d.name); render();};
+  el.ondragstart=e=>e.dataTransfer.setData('text/plain',d.name);
+  return el;
+ }
+ function summary(){
+  const chosen=disks.filter(d=>selected.has(d.name));
+  const raid=q('#raidSel').value, fs=q('#fsSel').value;
+  const min={single:1,mirror:2,raidz1:3,raid10:4}[raid];
+  let usable=0; const sizes=chosen.map(d=>d.size_bytes||0);
+  if(sizes.length){const mn=Math.min(...sizes);
+   usable=raid==='single'?sizes.reduce((a,b)=>a+b,0):raid==='mirror'?mn:raid==='raidz1'?mn*(sizes.length-1):mn*sizes.length/2;}
+  const ok=chosen.length>=min && !(fs==='ext4'&&chosen.length>1);
+  q('#poolSummary').innerHTML=chosen.length?
+   `Selected: <b>${chosen.map(d=>'/dev/'+d.name).join(', ')}</b><br>Protection: ${raid} · Filesystem: ${fs}<br>Usable ≈ <b>${fmt(usable)}</b>`+
+   (chosen.length<min?`<br>⚠ ${raid} needs at least ${min} disks`:'')+
+   (fs==='ext4'&&chosen.length>1?'<br>⚠ ext4 uses one disk — choose btrfs/ZFS for multiple':'')
+   :'No disks selected yet.';
+  q('#poolForm').querySelector('button').disabled=!ok;
+ }
+ function render(){
+  const avail=q('#diskCards'), drop=q('#poolDrop');
+  avail.innerHTML=''; drop.innerHTML='';
+  disks.filter(d=>!selected.has(d.name)).forEach(d=>avail.appendChild(card(d,false)));
+  const chosen=disks.filter(d=>selected.has(d.name));
+  if(!chosen.length)drop.innerHTML='<p class=muted>Drag disks here</p>';
+  chosen.forEach(d=>drop.appendChild(card(d,true)));
+  summary();
+ }
+ const drop=q('#poolDrop');
+ drop.ondragover=e=>{e.preventDefault();drop.classList.add('dragover');};
+ drop.ondragleave=()=>drop.classList.remove('dragover');
+ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('dragover');
+  const n=e.dataTransfer.getData('text/plain');const d=disks.find(x=>x.name===n);
+  if(d&&!d.in_use){selected.add(n);render();}};
+ q('#diskCards').ondragover=e=>e.preventDefault();
+ q('#diskCards').ondrop=e=>{e.preventDefault();selected.delete(e.dataTransfer.getData('text/plain'));render();};
+ q('#raidSel').onchange=summary; q('#fsSel').onchange=summary;
+ async function loadPools(){
+  const pools=await(await fetch('/api/pools')).json();
+  q('#poolList').innerHTML=pools.length?pools.map(p=>
+   `<div class=poolcard><b>${esc(p.name)}</b> · ${esc(p.fs)} ${esc(p.raid)} · disks ${(p.disks||[]).map(d=>'/dev/'+esc(d)).join(', ')}<br>`+
+   `<span class=muted>${esc(p.mountpoint)} — ${p.mounted?'✅ mounted':'⏸ not mounted'}</span> `+
+   (p.mounted?`<button class=ghost onclick="poolAction('${esc(p.name)}','unmount')">Unmount</button>`
+             :`<button class=ghost onclick="poolAction('${esc(p.name)}','mount')">Mount</button>`)+
+   ` <button class=ghost onclick="poolMaint('${esc(p.name)}','status')">Status</button>`+
+   ` <button class=ghost onclick="poolMaint('${esc(p.name)}','scrub')">Scrub</button>`+
+   (p.fs==='btrfs'?` <button class=ghost onclick="poolMaint('${esc(p.name)}','balance')">Balance</button>`:'')+
+   ` <button class=ghost style="color:#ff8fa3" onclick="poolDestroy('${esc(p.name)}')">Destroy pool</button></div>`).join('')
+   :'<p class=muted>No pools created yet.</p>';
+ }
+ window.poolAction=async(name,action)=>{if(confirm(action+' pool '+name+'?')){await post('/api/pools/'+name+'/'+action,{});loadPools();}};
+ window.poolMaint=async(name,action)=>{const r=await post('/api/pools/maintenance',{pool:name,action});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';};
+ window.poolDestroy=async(name)=>{
+  const c=prompt('Destroy pool '+name+'? This unmounts it and wipes its disks. Type the pool name to confirm:');
+  if(c!==name)return;
+  const r=await post('/api/pools/destroy',{pool:name,confirm:c});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+  disks=await(await fetch('/api/disks')).json();render();loadPools();};
+ q('#poolForm').onsubmit=async e=>{e.preventDefault();
+  const data=Object.fromEntries(new FormData(e.target));
+  data.disks=[...selected].join(',');
+  if(!confirm('This FORMATS '+data.disks+'. All data on them will be lost. Continue?'))return;
+  const r=await post('/api/pool',data);
+  if(!r.ok||!r.job){q('#poolMsg').innerHTML='<p>'+esc(r.error||r.message||'').replaceAll('\n','<br>')+'</p>';return;}
+  const box=q('#poolProgress');box.style.display='block';box.scrollIntoView({behavior:'smooth',block:'center'});
+  q('#poolMsg').innerHTML='';
+  const timer=setInterval(async()=>{
+   const j=await(await fetch('/api/jobs/'+r.job)).json();
+   q('#poolBar').style.width=(j.pct||0)+'%';
+   q('#poolStage').textContent=(j.stage||'')+' '+(j.pct||0)+'%';
+   if(j.done){clearInterval(timer);
+    q('#poolMsg').innerHTML='<div style="border:1px solid '+(j.ok?'#3ddc97':'#ff8fa3')+';border-radius:12px;padding:12px;margin:10px 0"><b>'+(j.ok?'✅ Pool created':'❌ Pool creation failed')+'</b><p>'+esc(j.message||'').replaceAll('\n','<br>')+'</p></div>';
+    q('#poolMsg').scrollIntoView({behavior:'smooth',block:'center'});
+    if(j.ok){selected.clear();disks=await(await fetch('/api/disks')).json();render();loadPools();}}
+  },600);};
+ async function dmLoad(){
+  const sel=q('#dmDisk'); const cur=sel.value;
+  sel.innerHTML=disks.map(d=>`<option value="${esc(d.name)}">/dev/${esc(d.name)} · ${esc(d.size)} · ${esc(d.model||'')}${d.in_use?' · '+esc(d.in_use):''}</option>`).join('');
+  if(cur)sel.value=cur;
+  const name=sel.value; if(!name)return;
+  const det=await(await fetch('/api/disks/'+name)).json();
+  q('#dmSmart').textContent=det.smart&&det.smart.health?
+   `SMART: ${det.smart.health}${det.smart.temp_c?' · '+det.smart.temp_c+'°C':''}${det.smart.power_on_hours?' · '+det.smart.power_on_hours+'h':''}`:'';
+  q('#dmParts').innerHTML=(det.partitions&&det.partitions.length)?det.partitions.map(pt=>
+   `<tr><td>/dev/${esc(pt.name)}</td><td>${esc(pt.size)}</td><td>${esc(pt.fstype||'—')}</td><td>${esc(pt.label||'')}</td><td>${esc(pt.mountpoint||'—')}</td><td>`+
+   `<button class=ghost data-fmt="${esc(pt.name)}">Format</button> `+
+   (pt.mountpoint?`<button class=ghost data-um="${esc(pt.name)}">Unmount</button>`
+                 :`<button class=ghost data-m="${esc(pt.name)}">Mount</button>`)+
+   ` <button class=ghost data-chk="${esc(pt.name)}">Check</button>`+
+   ` <button class=ghost style="color:#ff8fa3" data-del="${esc(pt.name)}">Delete</button></td></tr>`).join('')
+   :'<tr><td colspan=6 class=muted>No partitions — whole-disk filesystem or empty. Create a partition or use it in a pool above.</td></tr>';
+  const act=async(data)=>{const r=await post('/api/disks/action',data);
+   q('#dmMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+   disks=await(await fetch('/api/disks')).json();render();dmLoad();loadPools();};
+  root.querySelectorAll('[data-fmt]').forEach(b=>b.onclick=()=>{
+   const fs=prompt('Format /dev/'+b.dataset.fmt+' as (ext4, btrfs, xfs, ntfs, vfat):','ext4'); if(!fs)return;
+   const label=prompt('Label (optional):','')||'';
+   if(confirm('Format /dev/'+b.dataset.fmt+' as '+fs+'? All data on it will be lost.'))
+    act({action:'format',partition:b.dataset.fmt,fs,label});});
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{
+   if(confirm('Delete partition /dev/'+b.dataset.del+'?'))
+    act({action:'partition-delete',disk:name,partition:b.dataset.del});});
+  root.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{
+   const mp=prompt('Mount point:','/mnt/'+b.dataset.m); if(mp)act({action:'mount',partition:b.dataset.m,mountpoint:mp});});
+  root.querySelectorAll('[data-um]').forEach(b=>b.onclick=()=>act({action:'unmount',partition:b.dataset.um}));
+  root.querySelectorAll('[data-chk]').forEach(b=>b.onclick=()=>act({action:'check',partition:b.dataset.chk}));
+  q('#dmPartCreate').onclick=()=>{
+   const gb=prompt('Partition size in GB (0 = all remaining space):','0'); if(gb===null)return;
+   act({action:'partition-create',disk:name,size_gb:gb});};
+  q('#dmWipe').onclick=()=>{
+   const c=prompt('Wipe ALL of /dev/'+name+'? Type the disk name ('+name+') to confirm:');
+   if(c===name)act({action:'wipe',disk:name,confirm:c});};
+ }
+ q('#dmDisk').onchange=dmLoad; q('#dmRefresh').onclick=async()=>{
+  disks=await(await fetch('/api/disks')).json();render();dmLoad();};
+ disks=await(await fetch('/api/disks')).json(); render(); loadPools(); dmLoad();
+}
+
+
+function pickFolder(start,cb){
+ const ov=document.createElement('div');ov.className='picker';
+ ov.innerHTML=`<div class=pickercard><h3>📁 Choose folder</h3>
+ <p class=crumbs id=pkCrumbs></p><div id=pkList></div>
+ <div class=btnrow style="margin-top:12px"><button id=pkSelect>Select this folder</button>
+ <button class=ghost id=pkCancel>Cancel</button></div></div>`;
+ document.body.appendChild(ov);
+ let cur=start||'/srv';
+ async function go(path){
+  const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
+  if(r.error){toast(r.error,true);return;}
+  cur=r.path;
+  const parts=cur.split('/').filter(Boolean);let acc='';
+  ov.querySelector('#pkCrumbs').innerHTML='<a data-p="/">/</a> '+parts.map(x=>{acc+='/'+x;
+   return `<a data-p="${acc}">${escHtml(x)}</a>`;}).join(' / ');
+  ov.querySelectorAll('#pkCrumbs a').forEach(a=>a.onclick=()=>go(a.dataset.p));
+  const dirs=r.entries.filter(e=>e.dir);
+  ov.querySelector('#pkList').innerHTML=
+   (r.parent?`<div class=pickrow data-go="${escHtml(r.parent)}"><span>⬆ ..</span></div>`:'')+
+   (dirs.map(d=>`<div class=pickrow data-go="${escHtml((cur==='/'?'':cur)+'/'+d.name)}"><span>📁 ${escHtml(d.name)}</span><span class=muted>open ›</span></div>`).join('')
+    ||'<p class=muted>No sub-folders here</p>');
+  ov.querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>go(el.dataset.go));
+ }
+ ov.querySelector('#pkSelect').onclick=()=>{ov.remove();cb(cur);};
+ ov.querySelector('#pkCancel').onclick=()=>ov.remove();
+ go(cur);
+}
+window.pickFolder=pickFolder;
+async function initFiles(root){
+ const q=s=>root.querySelector(s); let cur='/srv', parent=null;
+ function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
+ async function go(path){
+  const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
+  if(r.error){toast(r.error);return;}
+  cur=r.path; parent=r.parent;
+  const parts=cur.split('/').filter(Boolean);let acc='';
+  q('#fmPath').innerHTML='<span class=crumbs><a data-crumb="/">🏠 /</a> '+
+   parts.map(x=>{acc+='/'+x;return `<a data-crumb="${esc(acc)}">${esc(x)}</a>`;}).join(' / ')+'</span>';
+  root.querySelectorAll('[data-crumb]').forEach(a=>a.onclick=()=>go(a.dataset.crumb));
+  const icon=n=>{const e=n.split('.').pop().toLowerCase();
+   return {jpg:'🖼️',jpeg:'🖼️',png:'🖼️',gif:'🖼️',webp:'🖼️',mp4:'🎬',mkv:'🎬',mov:'🎬',
+    mp3:'🎵',flac:'🎵',wav:'🎵',pdf:'📕',doc:'📘',docx:'📘',xls:'📗',xlsx:'📗',
+    zip:'🗜️',tar:'🗜️',gz:'🗜️',iso:'💿',txt:'📝',md:'📝'}[e]||'📄';};
+  q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
+   const full=(cur==='/'?'':cur)+'/'+en.name;
+   return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}">`+
+   `<span class=ic>${en.dir?'📁':icon(en.name)}</span><div class=nm>${esc(en.name)}</div>`+
+   `<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div>`+
+   `<div style="margin-top:6px">`+
+   (en.dir?'':`<a class=ghost href="/api/files/download?path=${encodeURIComponent(full)}">⬇</a> `)+
+   `<button class=ghost data-ren="${esc(full)}">✏️</button> `+
+   `<button class=ghost data-del="${esc(full)}">🗑️</button></div></div>`;}).join('')
+   ||'<p class=muted>Empty folder</p>')+'</div>';
+  root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{if(e.target.closest('button,a'))return;go(a.dataset.go);});
+  root.querySelectorAll('[data-open]').forEach(a=>a.onclick=e=>{
+   if(e.target.closest('button,a'))return;openFile(a.dataset.open);});
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+   if(confirm('Delete '+b.dataset.del+' ? This cannot be undone.')){
+    await post('/api/files',{action:'delete',path:b.dataset.del});go(cur);}});
+  root.querySelectorAll('[data-ren]').forEach(b=>b.onclick=()=>{
+   const tile=b.closest('.fmitem');const old=b.dataset.ren.split('/').pop();
+   tile.innerHTML='<input value="'+esc(old)+'" style="width:90%"><div class=btnrow style="justify-content:center;margin-top:6px"><button>Save</button><button class=ghost>Cancel</button></div>';
+   const inp=tile.querySelector('input');inp.focus();inp.select();
+   tile.querySelectorAll('button')[0].onclick=async()=>{
+    if(inp.value.trim()&&inp.value.trim()!==old){
+     await post('/api/files',{action:'rename',path:b.dataset.ren,name:inp.value.trim()});}
+    go(cur);};
+   tile.querySelectorAll('button')[1].onclick=()=>go(cur);});
+ }
+ window.fmGo=go;
+ q('#fmUp').onclick=()=>{if(parent)go(parent);};
+ q('#fmMkdir').onclick=()=>{
+  const bar=document.createElement('div');bar.className='btnrow';bar.style.margin='10px 0';
+  bar.innerHTML='<input placeholder="New folder name" id=fmNewName><button>Create folder</button><button class=ghost>Cancel</button>';
+  q('#fmList').prepend(bar);const inp=bar.querySelector('#fmNewName');inp.focus();
+  bar.children[1].onclick=async()=>{if(inp.value.trim()){
+   await post('/api/files',{action:'mkdir',path:cur,name:inp.value.trim()});go(cur);}};
+  bar.children[2].onclick=()=>bar.remove();
+  inp.onkeydown=e=>{if(e.key==='Enter')bar.children[1].click();};};
+ async function uploadFiles(files){
+  for(const f of files){
+   const fd=new FormData(); fd.append('file',f); fd.append('path',cur);
+   const r=await fetch('/api/files/upload',{method:'POST',headers:{'X-KirraNAS':'1'},body:fd});
+   const j=await r.json(); toast(j.message||j.error||'uploaded',!j.ok);}
+  go(cur);}
+ q('#fmUpload').onchange=e=>uploadFiles(e.target.files);
+ root.addEventListener('dragover',e=>{e.preventDefault();
+  root.style.outline='3px dashed #e8b64c';root.style.outlineOffset='-8px';});
+ root.addEventListener('dragleave',e=>{if(!root.contains(e.relatedTarget))root.style.outline='';});
+ root.addEventListener('drop',e=>{e.preventDefault();root.style.outline='';
+  if(e.dataTransfer.files.length)uploadFiles(e.dataTransfer.files);});
+ go('/srv');
+}
+
 function filterApps(){const q=document.getElementById('appSearch').value.toLowerCase();const cat=document.getElementById('appCat').value;
 document.querySelectorAll('#appGrid .appcard').forEach(c=>{c.style.display=(!cat||c.dataset.cat===cat)&&c.dataset.search.includes(q)?'':'none';});}
+function openCustomDocker(){
+ const win=makeWin('custom-docker','🐳 Custom Docker App',980,720);win.classList.add('max');
+ const body=win.querySelector('.winbody');
+ body.innerHTML=`<div class=btnrow><button id=cdFormBtn>Form</button>
+ <button class=ghost id=cdYamlBtn>YAML</button>
+ <label class=ghost style="cursor:pointer">⬆ Import .yml<input type=file id=cdFile accept=".yml,.yaml" style=display:none></label></div>
+ <div id=cdForm>
+  <p><input id=cdName placeholder="App name" style=width:48%> <input id=cdImage placeholder="Image e.g. nginx:latest" style=width:48%></p>
+  <p><input id=cdPort placeholder="Web port" style=width:48%> <input id=cdCPort placeholder="Container port" style=width:48%></p>
+  <h3>Volumes</h3><div id=cdVols></div><button class=ghost id=cdAddVol>➕ Add volume</button>
+  <h3>Environment</h3><div id=cdEnvs></div><button class=ghost id=cdAddEnv>➕ Add variable</button>
+  <h3>Ports</h3><div id=cdPorts></div><button class=ghost id=cdAddPort>➕ Add port</button>
+  <p style="margin-top:14px"><button id=cdInstall>Install</button></p></div>
+ <div id=cdYaml style=display:none>
+  <p><input id=cdYName placeholder="App name" style=width:60%></p>
+  <textarea id=cdYText rows=18 style="width:100%;font:13px monospace" placeholder="services:\n  app:\n    image: nginx:latest\n    ports: [\"8085:80\"]"></textarea>
+  <p><button id=cdYInstall>Install from YAML</button></p></div>`;
+ const q=sel=>body.querySelector(sel);
+ function row(box,ph1,ph2){const d=document.createElement('div');d.className='btnrow';
+  d.innerHTML='<input placeholder="'+ph1+'" style=flex:1><input placeholder="'+ph2+'" style=flex:1><button class=ghost>✕</button>';
+  d.children[2].onclick=()=>d.remove();q(box).appendChild(d);}
+ row('#cdVols','Host path /srv/...','Container path /data');
+ row('#cdEnvs','KEY','value');row('#cdPorts','Host port','Container port');
+ q('#cdAddVol').onclick=()=>row('#cdVols','Host path /srv/...','Container path /data');
+ q('#cdAddEnv').onclick=()=>row('#cdEnvs','KEY','value');
+ q('#cdAddPort').onclick=()=>row('#cdPorts','Host port','Container port');
+ q('#cdFormBtn').onclick=()=>{q('#cdForm').style.display='';q('#cdYaml').style.display='none';};
+ q('#cdYamlBtn').onclick=()=>{q('#cdForm').style.display='none';q('#cdYaml').style.display='';};
+ q('#cdFile').onchange=e=>{const f=e.target.files[0];if(!f)return;
+  f.text().then(t=>{q('#cdYText').value=t;q('#cdYamlBtn').click();});};
+ function pairs(box,sep){return [...q(box).children].map(d=>
+  d.children[0].value.trim()&&d.children[1].value.trim()?
+  d.children[0].value.trim()+sep+d.children[1].value.trim():'').filter(Boolean).join('\n');}
+ q('#cdInstall').onclick=()=>post('/api/apps/custom',{name:q('#cdName').value,
+  image:q('#cdImage').value,port:q('#cdPort').value,
+  container_port:q('#cdCPort').value,volumes:pairs('#cdVols',':'),
+  env:pairs('#cdEnvs','=')});
+ q('#cdYInstall').onclick=()=>post('/api/apps/custom-yaml',
+  {name:q('#cdYName').value,yaml:q('#cdYText').value});
+ focusWin('custom-docker');}
+async function openFile(path){
+ const name=path.split('/').pop(), ext=name.split('.').pop().toLowerCase();
+ const win=makeWin('file-'+path,'📄 '+name,980,720);win.classList.add('max');
+ const body=win.querySelector('.winbody');body.style.padding='0';
+ const url='/api/files/view?path='+encodeURIComponent(path);
+ if(['txt','md','log','json','yml','yaml','conf','ini','sh','py','js','css','html','csv'].includes(ext)){
+  body.style.padding='14px';
+  body.innerHTML='<div class=btnrow><button id=feSave>💾 Save</button>'
+   +'<button class=ghost onclick="window.open(\''+url+'\',\'_blank\')">↗ Tab</button></div>'
+   +'<textarea id=feText style="width:100%;height:calc(100% - 60px);font:14px/1.5 monospace"></textarea>';
+  body.querySelector('#feText').value=await(await fetch(url)).text();
+  body.querySelector('#feSave').onclick=()=>post('/api/files/save',
+   {path:path,content:body.querySelector('#feText').value});
+ } else if(['pdf','jpg','jpeg','png','gif','webp','mp4','mp3'].includes(ext)){
+  body.innerHTML='<iframe src="'+url+'" style="width:100%;height:100%;border:0;background:#fff"></iframe>';
+ } else {
+  body.style.padding='18px';
+  body.innerHTML='<p>No embedded viewer for .'+ext+' yet.</p>'
+   +'<p><a href="/api/files/download?path='+encodeURIComponent(path)+'">⬇ Download '+esc(name)+'</a></p>';
+ }
+ focusWin('file-'+path);}
+const WIDGETS={cpu:'CPU',memory:'Memory',storage:'Storage',network:'Network',
+ apps:'Apps',system:'System',history:'CPU & Memory history',nethistory:'Network history',
+ donut:'Storage use',gpu:'GPU',services:'Services',docker:'Docker containers',
+ sysinfo:'System info'};
+function widgetPrefs(){try{return JSON.parse(localStorage.kirraWidgets||'null')}catch(e){return null}}
+function applyWidgets(){
+ const prefs=widgetPrefs()||Object.keys(WIDGETS).filter(k=>
+  !['gpu','services','docker','sysinfo'].includes(k));
+ document.querySelectorAll('[data-widget]').forEach(w=>
+  w.style.display=prefs.includes(w.dataset.widget)?'':'none');
+ if(prefs.includes('gpu'))fetch('/api/system').then(r=>r.json()).then(j=>{
+  document.getElementById('wGpu').textContent=j.gpu||'None detected';
+  document.getElementById('wGpuTxt').textContent=j.gpu?'':'No discrete GPU found';});
+ if(prefs.includes('services'))fetch('/api/services').then(r=>r.json()).then(j=>{
+  const run=(j.services||j||[]).filter(x=>x.active==='active'||x.state==='running').length;
+  document.getElementById('wSvc').textContent=run+' running';
+  document.getElementById('wSvcTxt').textContent='systemd services';});
+ if(prefs.includes('docker'))fetch('/api/docker').then(r=>r.json()).then(j=>{
+  const cs=j.containers||[];
+  document.getElementById('wDocker').textContent=
+   cs.filter(c=>c.status.startsWith('Up')).length+' / '+cs.length+' up';
+  document.getElementById('wDockerTxt').textContent=cs.map(c=>c.name).join(', ');});
+ if(prefs.includes('sysinfo'))fetch('/api/system').then(r=>r.json()).then(j=>{
+  document.getElementById('wSys').innerHTML=
+   'Hostname: '+esc(j.hostname||'')+'<br>OS: '+esc(j.os||'')+
+   '<br>Kernel: '+esc(j.kernel||'')+'<br>Uptime: '+esc(String(j.uptime||''));});
+}
+function openWidgetWizard(){
+ const win=makeWin('widget-wizard','➕ Dashboard widgets',520,560);
+ const prefs=widgetPrefs()||Object.keys(WIDGETS).filter(k=>
+  !['gpu','services','docker','sysinfo'].includes(k));
+ win.querySelector('.winbody').innerHTML='<p class=muted>Choose what the dashboard shows:</p>'+
+  Object.entries(WIDGETS).map(([k,v])=>'<p><label><input type=checkbox data-w="'+k+'" '+
+   (prefs.includes(k)?'checked':'')+'> '+v+'</label></p>').join('')+
+  '<p><button id=wwSave>Save dashboard</button></p>';
+ win.querySelector('#wwSave').onclick=()=>{
+  const chosen=[...win.querySelectorAll('[data-w]:checked')].map(c=>c.dataset.w);
+  localStorage.kirraWidgets=JSON.stringify(chosen);applyWidgets();
+  toast('Dashboard updated');};
+ focusWin('widget-wizard');}
+const THEMES={kirra:'Kirra Purple',midnight:'Midnight',ocean:'Ocean',sunset:'Sunset',light:'Light'};
+function applyTheme(name){
+ document.documentElement.dataset.theme=name||localStorage.kirraTheme||'kirra';
+ localStorage.kirraTheme=document.documentElement.dataset.theme;}
+function openThemePicker(){
+ const win=makeWin('themes','🎨 Theme',420,420);
+ win.querySelector('.winbody').innerHTML='<p class=muted>Choose your KirraNAS look:</p>'+
+  Object.entries(THEMES).map(([k,v])=>'<p><button class=ghost style=width:100% onclick="applyTheme(\''+k+'\')">'+v+'</button></p>').join('');
+ focusWin('themes');}
+document.addEventListener('DOMContentLoaded',()=>{applyWidgets();applyTheme();});
 function bundle(id){if(confirm('Install bundle '+id+'?'))post('/api/bundles/'+id+'/install',{});}
 function act(id,action){if(confirm(action+' '+id+'?'))post('/api/apps/'+id+'/'+action,{});}
 function fmt(n){if(n==null)return'—';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++;}return n.toFixed(1)+' '+u[i];}
@@ -849,7 +2625,7 @@ refresh();setInterval(refresh,10000);
             "__DOCKER__": "available" if ov["docker"] else "not found",
             "__NETRX__": fmt_bytes(ov.get("net_rx")), "__NETTX__": fmt_bytes(ov.get("net_tx")),
             "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
-            "__BUNDLES__": bundles_html, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
+            "__INSTALLED_APPS__": installed_html, "__BUNDLES__": bundles_html, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
             "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),
@@ -878,13 +2654,44 @@ class Handler(BaseHTTPRequestHandler):
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
               "or your portal admin account.")
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><h1>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
         if path=="/logout":
             c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""; SESSIONS.pop(tok,None)
             self.send_response(302);self.send_header("Location","/login");self.end_headers();return
+        scheme = "https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
+        base = f"{scheme}://{self.headers.get('Host','localhost')}"
+        if path == "/.well-known/openid-configuration":
+            return self.send_json(oidc_discovery(base))
+        if path == "/oidc/jwks":
+            return self.send_json(oidc_jwks())
+        if path == "/oidc/userinfo":
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            username = OIDC_TOKENS.get(token)
+            if not username:
+                return self.send_json({"error": "invalid_token"}, 401)
+            return self.send_json({"sub": username, "preferred_username": username,
+                                   "name": username})
+        if path == "/oidc/authorize":
+            from urllib.parse import parse_qs as _pq, urlencode as _ue
+            q = _pq(urlparse(self.path).query)
+            client_id = q.get("client_id", [""])[0]
+            redirect = q.get("redirect_uri", [""])[0]
+            if client_id not in [c["client_id"] for c in oidc_clients().values()] or not redirect:
+                return self.send_json({"error": "invalid_client"}, 400)
+            sess = self.session()
+            if not DEMO and not sess:
+                self.send_response(302); self.send_header("Location", "/login"); self.end_headers(); return
+            username = (sess or {}).get("username", "admin")
+            code = secrets.token_urlsafe(24)
+            OIDC_CODES[code] = {"username": username, "client_id": client_id,
+                                "redirect_uri": redirect, "exp": time.time() + 300,
+                                "nonce": q.get("nonce", [""])[0]}
+            sep = "&" if "?" in redirect else "?"
+            loc = redirect + sep + _ue({"code": code, "state": q.get("state", [""])[0]})
+            self.send_response(302); self.send_header("Location", loc); self.end_headers(); return
         if not DEMO and path not in ("/login","/setup","/icon.webp"):
             if not self.authed(): return self.login_page()
         if path in ("/login","/setup"):
@@ -905,19 +2712,90 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/overview":
             self.send_json(overview())
         elif path == "/api/system":
-            self.send_json({"privilege": privilege_status(),
+            self.send_json({**system_info(), "privilege": privilege_status(),
                             "session": self.session() if not DEMO else
                             {"username": "demo", "role": "admin", "source": "demo"}})
         elif path == "/api/profile":
             self.send_json(profile())
         elif path == "/api/disks":
             self.send_json(detect_disks())
+        elif path == "/api/pools":
+            self.send_json(list_pools())
+        elif path == "/api/network":
+            self.send_json(network_info())
+        elif path == "/api/services":
+            self.send_json(services_list())
+        elif path == "/api/cron":
+            self.send_json(cron_list())
+        elif path == "/api/docker":
+            self.send_json(docker_info())
+        elif path == "/api/users":
+            self.send_json(list_users())
+        elif path.startswith("/api/disks/"):
+            self.send_json(disk_detail(path.rsplit("/", 1)[-1]))
+        elif path.startswith("/api/jobs/"):
+            job = JOBS.get(path.rsplit("/", 1)[-1])
+            self.send_json(job or {"error": "unknown job"}, 200 if job else 404)
+        elif path == "/api/files":
+            from urllib.parse import parse_qs as _pq
+            self.send_json(list_files(_pq(urlparse(self.path).query).get("path", ["/srv"])[0]))
+        elif path == "/api/files/view":
+            from urllib.parse import parse_qs as _pq
+            import mimetypes as _mt
+            target = _safe_path(_pq(urlparse(self.path).query).get("path", [""])[0])
+            if target is None or not target.is_file():
+                self.send_json({"error": "file not found"}, 404)
+            else:
+                body = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", _mt.guess_type(target.name)[0] or "application/octet-stream")
+                self.send_header("Content-Disposition", f'inline; filename="{target.name}"')
+                self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+        elif path == "/api/files/download":
+            from urllib.parse import parse_qs as _pq
+            target = _safe_path(_pq(urlparse(self.path).query).get("path", [""])[0])
+            if target is None or not target.is_file():
+                self.send_json({"error": "file not found"}, 404)
+            else:
+                body = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+                self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
         elif path == "/api/apps":
             st = state().get("apps", {})
             self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin", "logo_url", "website")}, **st.get(a["id"], {"installed": False, "running": False})}
-                            for a in CATALOG])
+                            for a in all_apps()])
         else:
             self.send_json({"error": "not found"}, 404)
+    def handle_upload(self):
+        import email, email.policy
+        length = int(self.headers.get("Content-Length", 0))
+        if length > 2_000_000_000:
+            return self.send_json({"ok": False, "error": "file too large (2 GB max)"}, 413)
+        raw = self.rfile.read(length)
+        msg = email.message_from_bytes(
+            b"Content-Type: " + self.headers.get("Content-Type", "").encode() + b"\r\n\r\n" + raw,
+            policy=email.policy.default)
+        dest_dir = None; filename = None; data = None
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if name == "path":
+                dest_dir = _safe_path(part.get_payload(decode=True).decode())
+            elif name == "file":
+                filename = Path(part.get_filename() or "upload").name
+                data = part.get_payload(decode=True)
+        if dest_dir is None or not filename or data is None:
+            return self.send_json({"ok": False, "error": "missing file or destination"}, 400)
+        if DEMO:
+            return self.send_json({"ok": True, "message": f"DEMO simulated upload {filename}"})
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / filename).write_bytes(data)
+        audit("file.upload", str(dest_dir / filename))
+        return self.send_json({"ok": True, "message": f"Uploaded {filename} to {dest_dir}"})
+
     def do_POST(self):
         path0=urlparse(self.path).path
         if path0 in ("/login","/setup"):
@@ -934,8 +2812,35 @@ class Handler(BaseHTTPRequestHandler):
                 audit("login",f"{user} ({source},{role})")
                 self.send_response(302);self.send_header("Location","/");self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
             return self.login_page(False,"Invalid login")
+        if path0 == "/oidc/token":
+            length=int(self.headers.get("Content-Length",0))
+            form=parse_qs(self.rfile.read(length).decode())
+            code=form.get("code",[""])[0]; rec=OIDC_CODES.pop(code,None)
+            client_id=form.get("client_id",[""])[0]
+            secret=form.get("client_secret",[""])[0]
+            auth=self.headers.get("Authorization","")
+            if auth.startswith("Basic "):
+                import base64 as _b64
+                try:
+                    dec=_b64.b64decode(auth[6:]).decode()
+                    client_id, secret = dec.split(":",1)
+                except Exception: pass
+            expected=next((c["client_secret"] for c in oidc_clients().values()
+                           if c["client_id"]==client_id),None)
+            audit("oidc.token", f"client={client_id} code={'ok' if rec else 'missing'}")
+            if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id or secret!=expected:
+                return self.send_json({"error":"invalid_grant"},400)
+            token=secrets.token_urlsafe(32); OIDC_TOKENS[token]=rec["username"]
+            scheme="https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
+            base=f"{scheme}://{self.headers.get('Host','localhost')}"
+            return self.send_json({"access_token":token,"token_type":"Bearer",
+                "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base,rec.get("nonce",""))})
         if not DEMO and not self.authed():
             return self.send_json({"ok":False,"error":"login required"},401)
+        if path0 == "/api/files/upload":
+            if self.headers.get("X-KirraNAS") != "1":
+                return self.send_json({"ok": False, "error": "cross-site POST blocked"}, 403)
+            return self.handle_upload()
         if self.headers.get("X-KirraNAS") != "1":
             return self.send_json({"ok": False, "error": "cross-site POST blocked"}, 403)
         length = int(self.headers.get("Content-Length", 0))
@@ -951,10 +2856,63 @@ class Handler(BaseHTTPRequestHandler):
             r=add_share(form)
             if r.get("ok"): r["message"]+="\n"+apply_smb_shares()
             return self.send_json(r)
-        if path == "/api/users": return self.send_json(add_user(form))
+        if path == "/api/users": return self.send_json(user_action(form))
+        if path == "/api/acl": return self.send_json(acl_action(form))
+        if path == "/api/network": return self.send_json(network_action(form))
+        if path == "/api/services": return self.send_json(service_action(form))
+        if path == "/api/cron": return self.send_json(cron_action(form))
+        if path == "/api/logs": return self.send_json(logs_view(form))
+        if path == "/api/docker": return self.send_json(docker_action(form))
+        if path == "/api/system": return self.send_json(system_action(form))
         if path == "/api/profile": return self.send_json(update_profile(form))
         if path == "/api/profile/password": return self.send_json(change_password(form))
-        if path == "/api/pool": return self.send_json(create_pool(form))
+        if path == "/api/pool": return self.send_json(start_pool_job(form))
+        if path == "/api/files": return self.send_json(file_action(form))
+        if path == "/api/backup":
+            src = _safe_path(form.get("source", [""])[0])
+            dst = _safe_path(form.get("dest", [""])[0])
+            if src is None or not src.is_dir():
+                return self.send_json({"ok": False, "error": "Source folder not found"})
+            if dst is None:
+                return self.send_json({"ok": False, "error": "Destination not allowed"})
+            dst.mkdir(parents=True, exist_ok=True)
+            cmd = ["rsync", "-a", "--info=stats1"]
+            if form.get("delete", [""])[0] == "1":
+                cmd.append("--delete")
+            cmd += [str(src) + "/", str(dst) + "/"]
+            audit("backup.sync", f"{src} -> {dst}")
+            def _run():
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=86400)
+                audit("backup.done", f"rc={r.returncode} {src} -> {dst}")
+            threading.Thread(target=_run, daemon=True).start()
+            return self.send_json({"ok": True,
+                "message": f"Sync started: {src} → {dst} (running in background)"})
+        if path == "/api/files/save":
+            target = _safe_path(form.get("path", [""])[0])
+            if target is None or not target.is_file():
+                return self.send_json({"ok": False, "error": "file not found"}, 404)
+            target.write_text(form.get("content", [""])[0])
+            audit("file.save", str(target))
+            return self.send_json({"ok": True, "message": f"Saved {target.name}"})
+        if path == "/api/apps/custom": return self.send_json(create_custom_app(form))
+        if path == "/api/apps/custom-yaml": return self.send_json(create_custom_yaml(form))
+        if path == "/api/disks/action": return self.send_json(disk_action(form))
+        if path == "/api/pools/destroy": return self.send_json(destroy_pool(form))
+        if path == "/api/pools/maintenance": return self.send_json(pool_maintenance(form))
+        if path == "/api/apps/default": return self.send_json(install_default_apps())
+        if path.startswith("/api/shell/"):
+            sess = self.session() or {}
+            if not DEMO and sess.get("role") != "admin":
+                return self.send_json({"ok": False, "error": "Shell is admin only"}, 403)
+            if path == "/api/shell/start":
+                return self.send_json(shell_start(sess.get("username", "admin")))
+            if path == "/api/shell/io":
+                return self.send_json(shell_io(form.get("session", [""])[0],
+                                               form.get("data", [""])[0]))
+            if path == "/api/shell/close":
+                return self.send_json(shell_close(form.get("session", [""])[0]))
+        if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
+            return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
             cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cockpit", "casaos")}
             if not DEMO: save_json(CONFIG_PATH, cfg)
@@ -976,8 +2934,17 @@ def main():
             except Exception: pass
             time.sleep(5)
     threading.Thread(target=_sampler, daemon=True).start()
-    print(f"KirraNAS on http://{args.host}:{args.port}/ {'(demo)' if DEMO else ''}")
-    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    cert = ROOT / "cert.pem"; key = ROOT / "key.pem"
+    scheme = "http"
+    if cert.exists() and key.exists() and not DEMO:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    print(f"KirraNAS on {scheme}://{args.host}:{args.port}/ {'(demo)' if DEMO else ''}")
+    server.serve_forever()
 
 if __name__ == "__main__":
     main()
