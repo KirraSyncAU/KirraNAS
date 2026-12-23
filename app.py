@@ -1076,14 +1076,14 @@ def system_info():
         pass
     os_name = ""
     try:
-        for line in pathlib.Path("/etc/os-release").read_text().splitlines():
+        for line in Path("/etc/os-release").read_text().splitlines():
             if line.startswith("PRETTY_NAME="):
                 os_name = line.split("=", 1)[1].strip('"')
     except Exception:
         pass
     return {"hostname": socket.gethostname(), "os": os_name,
             "kernel": os.uname().release if hasattr(os, "uname") else "",
-            "uptime": overview().get("uptime_h", ""), "gpu": gpu}
+            "uptime": round((overview().get("uptime_s") or 0)/3600,1), "gpu": gpu}
 
 def privilege_status():
     euid = os.geteuid() if hasattr(os, "geteuid") else None
