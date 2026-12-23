@@ -306,6 +306,12 @@ BANNER
 fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+# kirranas hosts: hostname must resolve to LAN IP, not 127.0.1.1 (SSO)
+if [ -n "$IP" ] && [ "$(id -u)" = 0 ]; then
+  HN="$(hostname)"
+  sed -i "/[[:space:]]$HN\([[:space:]]\|$\)/d" /etc/hosts 2>/dev/null || true
+  echo "$IP $HN kirranas" >> /etc/hosts
+fi
 [ -n "$IP" ] || IP="<host>"
 cat <<EOF
 

@@ -263,6 +263,29 @@ def lan_ip():
     except Exception:
         return socket.gethostbyname(socket.gethostname())
 
+
+def update_hosts():
+    """Keep /etc/hosts hostname entry pointing at the current LAN IP,
+    so SSO authorities never resolve to 127.0.1.1 after IP changes."""
+    if DEMO:
+        return
+    try:
+        ip=lan_ip(); name=socket.gethostname()
+        hosts=Path("/etc/hosts"); lines=hosts.read_text().splitlines()
+        out=[]; done=False
+        for line in lines:
+            parts=line.split()
+            if len(parts)>=2 and name in parts[1:] and not line.strip().startswith("#"):
+                if not done:
+                    out.append(f"{ip} {name} kirranas"); done=True
+                continue
+            out.append(line)
+        if not done:
+            out.append(f"{ip} {name} kirranas")
+        hosts.write_text("\n".join(out)+"\n")
+    except Exception:
+        pass
+
 def oidc_client_for(app_id):
     """Create/return a KirraNAS SSO client for any installed app."""
     cfg=config(); clients=cfg.setdefault("oidc_clients",{})
@@ -1677,12 +1700,24 @@ def bundle_compose(bundle_id):
     restart: unless-stopped
 """
     if bundle_id=="kirraphotos":
-        return """services:
+        client=oidc_client_for("photoprism"); host=lan_ip()
+        return f"""services:
   photoprism:
     image: photoprism/photoprism:latest
     ports: ["2342:2342"]
-    environment: ["PHOTOPRISM_ADMIN_USER=admin","PHOTOPRISM_ADMIN_PASSWORD=kirraphotos","PHOTOPRISM_AUTH_MODE=password","PHOTOPRISM_SITE_TITLE=KirraPhotos"]
-    volumes: ["./storage:/photoprism/storage","/srv:/photoprism/originals"]
+    environment:
+      - PHOTOPRISM_ADMIN_USER=admin
+      - PHOTOPRISM_ADMIN_PASSWORD=kirraphotos
+      - PHOTOPRISM_AUTH_MODE=password
+      - PHOTOPRISM_SITE_TITLE=KirraPhotos
+      - PHOTOPRISM_OIDC_PROVIDER=https://{host}:8768
+      - PHOTOPRISM_OIDC_CLIENT={client['client_id']}
+      - PHOTOPRISM_OIDC_SECRET={client['client_secret']}
+      - PHOTOPRISM_OIDC_SCOPES=openid profile email
+      - PHOTOPRISM_OIDC_USERNAME=preferred_username
+      - PHOTOPRISM_SITE_URL=http://{host}:2342/
+      - SSL_CERT_FILE=/kirranas-ca.pem
+    volumes: ["./storage:/photoprism/storage","/srv:/photoprism/originals","/opt/kirranas/cert.pem:/kirranas-ca.pem:ro"]
     restart: unless-stopped
 """
     if bundle_id=="jellyfin":
@@ -3635,6 +3670,7 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     args = ap.parse_args()
     DEMO = args.demo
+    update_hosts()
     def _sampler():
         while True:
             try: overview()
