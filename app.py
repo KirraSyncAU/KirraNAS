@@ -221,6 +221,64 @@ def add_user(form):
 
 
 
+
+# --- single sign-on: KirraNAS as OIDC provider for Nextcloud/Immich ---
+OIDC_CODES = {}
+OIDC_TOKENS = {}
+
+def oidc_clients():
+    cfg = config()
+    clients = cfg.get("oidc_clients")
+    if not clients:
+        clients = {name: {"client_id": f"kirranas-{name}",
+                          "client_secret": secrets.token_hex(24)}
+                   for name in ("nextcloud", "immich")}
+        cfg["oidc_clients"] = clients
+        if not DEMO:
+            save_json(CONFIG_PATH, cfg)
+    return clients
+
+def oidc_discovery(base):
+    return {"issuer": base,
+            "authorization_endpoint": base + "/oidc/authorize",
+            "token_endpoint": base + "/oidc/token",
+            "userinfo_endpoint": base + "/oidc/userinfo",
+            "jwks_uri": base + "/oidc/jwks",
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["HS256"],
+            "scopes_supported": ["openid", "profile", "email"]}
+
+def _b64url(data):
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+def oidc_id_token(client_id, username, base):
+    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    now = int(time.time())
+    payload = _b64url(json.dumps({
+        "iss": base, "sub": username, "aud": client_id,
+        "iat": now, "exp": now + 3600,
+        "preferred_username": username, "name": username}).encode())
+    secret = next((c["client_secret"] for c in oidc_clients().values()
+                   if c["client_id"] == client_id), "")
+    sig = _b64url(hmac.new(secret.encode(), f"{header}.{payload}".encode(),
+                           hashlib.sha256).digest())
+    return f"{header}.{payload}.{sig}"
+
+def install_default_apps():
+    """Default KirraNAS apps: Nextcloud+OnlyOffice (documents/PDF/files)
+    and Immich (photos), auto-configured."""
+    results = []
+    for bundle in ("nextcloud-onlyoffice", "immich"):
+        r = install_bundle(bundle)
+        results.append(f"{bundle}: {r.get('message', '')}")
+    cfg = config(); cfg["default_apps_installed"] = True
+    if not DEMO:
+        save_json(CONFIG_PATH, cfg)
+    audit("apps.default.install", "nextcloud-onlyoffice,immich")
+    return {"ok": True, "message": "Default apps installed.\n" + "\n".join(results)}
+
 # --- disk management (GParted-class + ZFS/btrfs/RAID) ---
 _PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)$")
 
@@ -718,12 +776,19 @@ def audit(action,detail=""):
     cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
 def bundle_compose(bundle_id):
     if bundle_id=="nextcloud-onlyoffice":
-        secret=secrets.token_hex(16)
+        cfg=config(); nc=cfg.setdefault("nextcloud",{})
+        secret=nc.setdefault("onlyoffice_secret",secrets.token_hex(16))
+        admin_pw=nc.setdefault("admin_password",secrets.token_hex(12))
+        if not DEMO: save_json(CONFIG_PATH,cfg)
         return f"""services:
   nextcloud:
     image: nextcloud:latest
     ports: ["8080:80"]
-    environment: ["NEXTCLOUD_TRUSTED_DOMAINS=*","ONLYOFFICE_URL=http://onlyoffice:80"]
+    environment:
+      - NEXTCLOUD_TRUSTED_DOMAINS=*
+      - NEXTCLOUD_ADMIN_USER=admin
+      - NEXTCLOUD_ADMIN_PASSWORD={admin_pw}
+      - ONLYOFFICE_URL=http://onlyoffice:80
     volumes: ["./nextcloud:/var/www/html"]
     depends_on: [onlyoffice]
     restart: unless-stopped
@@ -733,7 +798,10 @@ def bundle_compose(bundle_id):
     environment: ["JWT_ENABLED=true","JWT_SECRET={secret}"]
     volumes: ["./onlyoffice-data:/var/www/onlyoffice/Data","./onlyoffice-logs:/var/log/onlyoffice"]
     restart: unless-stopped
-# Prewired: in Nextcloud install ONLYOFFICE app, server http://onlyoffice:80, secret above.
+# Auto-configured by KirraNAS. Nextcloud admin: admin (password in KirraNAS
+# config). After first start, KirraNAS runs the occ setup in
+# scripts/nextcloud-setup.sh: ONLYOFFICE app + server http://onlyoffice:80
+# with the JWT secret above, PDF viewer enabled, OIDC login via KirraNAS.
 """
     if bundle_id=="immich":
         pw=secrets.token_hex(12)
@@ -1021,7 +1089,8 @@ def page(username="admin"):
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
         else:
             btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
-        open_btn = f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
+        open_btn = (f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
+                    f"<button class=ghost title='Open in new browser tab' onclick=\"window.open(location.protocol+'//'+location.hostname+':{a['port']}/','_blank')\">↗ Tab</button>")
         initial = e(a["name"][:1].upper())
         color = palette[sum(a["id"].encode()) % len(palette)]
         search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
@@ -1219,7 +1288,10 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <form class=inline id=userForm><input name=name placeholder="Username" required>
 <select name=role><option>user</option><option>admin</option></select><button>Add user</button></form></template>
 
-<template id=tpl-store><h2>Zero-config Bundles</h2><div class=appgrid>__BUNDLES__</div>
+<template id=tpl-store><h2>Default Apps</h2>
+<p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
+<p><button onclick="if(confirm('Install default apps (Nextcloud+OnlyOffice, Immich)?'))post('/api/apps/default',{})">Install default apps</button></p>
+<h2>Zero-config Bundles</h2><div class=appgrid>__BUNDLES__</div>
 <h2>All Apps</h2><p><input id=appSearch placeholder="Search apps…" oninput=filterApps()>
 <select id=appCat onchange=filterApps()><option value="">All categories</option>__CATS__</select></p>
 <div class=appgrid id=appGrid>__APPS__</div>
@@ -1576,6 +1648,35 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/logout":
             c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""; SESSIONS.pop(tok,None)
             self.send_response(302);self.send_header("Location","/login");self.end_headers();return
+        base = f"http://{self.headers.get('Host','localhost')}"
+        if path == "/.well-known/openid-configuration":
+            return self.send_json(oidc_discovery(base))
+        if path == "/oidc/jwks":
+            return self.send_json({"keys": []})
+        if path == "/oidc/userinfo":
+            token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            username = OIDC_TOKENS.get(token)
+            if not username:
+                return self.send_json({"error": "invalid_token"}, 401)
+            return self.send_json({"sub": username, "preferred_username": username,
+                                   "name": username})
+        if path == "/oidc/authorize":
+            from urllib.parse import parse_qs as _pq, urlencode as _ue
+            q = _pq(urlparse(self.path).query)
+            client_id = q.get("client_id", [""])[0]
+            redirect = q.get("redirect_uri", [""])[0]
+            if client_id not in [c["client_id"] for c in oidc_clients().values()] or not redirect:
+                return self.send_json({"error": "invalid_client"}, 400)
+            sess = self.session()
+            if not DEMO and not sess:
+                self.send_response(302); self.send_header("Location", "/login"); self.end_headers(); return
+            username = (sess or {}).get("username", "admin")
+            code = secrets.token_urlsafe(24)
+            OIDC_CODES[code] = {"username": username, "client_id": client_id,
+                                "redirect_uri": redirect, "exp": time.time() + 300}
+            sep = "&" if "?" in redirect else "?"
+            loc = redirect + sep + _ue({"code": code, "state": q.get("state", [""])[0]})
+            self.send_response(302); self.send_header("Location", loc); self.end_headers(); return
         if not DEMO and path not in ("/login","/setup","/icon.webp"):
             if not self.authed(): return self.login_page()
         if path in ("/login","/setup"):
@@ -1673,6 +1774,20 @@ class Handler(BaseHTTPRequestHandler):
                 audit("login",f"{user} ({source},{role})")
                 self.send_response(302);self.send_header("Location","/");self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
             return self.login_page(False,"Invalid login")
+        if path0 == "/oidc/token":
+            length=int(self.headers.get("Content-Length",0))
+            form=parse_qs(self.rfile.read(length).decode())
+            code=form.get("code",[""])[0]; rec=OIDC_CODES.pop(code,None)
+            client_id=form.get("client_id",[""])[0]
+            secret=form.get("client_secret",[""])[0]
+            expected=next((c["client_secret"] for c in oidc_clients().values()
+                           if c["client_id"]==client_id),None)
+            if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id or secret!=expected:
+                return self.send_json({"error":"invalid_grant"},400)
+            token=secrets.token_urlsafe(32); OIDC_TOKENS[token]=rec["username"]
+            base=f"http://{self.headers.get('Host','localhost')}"
+            return self.send_json({"access_token":token,"token_type":"Bearer",
+                "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base)})
         if not DEMO and not self.authed():
             return self.send_json({"ok":False,"error":"login required"},401)
         if path0 == "/api/files/upload":
@@ -1703,6 +1818,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/disks/action": return self.send_json(disk_action(form))
         if path == "/api/pools/destroy": return self.send_json(destroy_pool(form))
         if path == "/api/pools/maintenance": return self.send_json(pool_maintenance(form))
+        if path == "/api/apps/default": return self.send_json(install_default_apps())
         if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
