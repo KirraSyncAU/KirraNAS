@@ -2,13 +2,17 @@
 
 ![KirraNAS icon](assets/icon.webp)
 
-A NAS operating layer on Debian — dashboard, storage, shares, users and a
-one-click app store, in the class of FygoOS / TrueNAS / Unraid but simple and
-open source.
+**KirraNAS OS** — a NAS operating layer on Debian/Ubuntu: dashboard, storage,
+shares, users, shell and a one-click app store in one place.
+
+**Open source, no limitations, no subscription.** KirraNAS gives you a
+different experience: the pieces home-server users usually find missing —
+full disk management, host-user sync, ACLs, SSO, Webmin/CasaOS alternatives
+beside it — are built in, free, for everyone.
 
 ## Web desktop
 
-FygoOS/webOS-style desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, Cockpit, CasaOS links), taskbar, rich App Store cards.
+Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, Cockpit, CasaOS links), taskbar, rich App Store cards.
 
 ## Screenshot
 
@@ -37,14 +41,14 @@ KirraWatch are first-party apps in the store.
 
 ## Quick install (Debian/Ubuntu)
 
-One command, CasaOS-style — installs Python, downloads KirraNAS to
+One command — installs Python, downloads KirraNAS to
 `/opt/kirranas`, creates a systemd service and starts it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
 ```
 
-Then open `http://<host>:8768/` on your LAN.
+Then open `https://<host>:8768/` on your LAN (self-signed certificate — accept it once; HTTPS enables single sign-on).
 
 Docker is installed by default so the app store works immediately;
 add `--no-docker` to skip it.
@@ -139,3 +143,20 @@ storage donut.
 The curl installer auto-detects the distro from `/etc/os-release`.
 Full experience (ISO, disk setup RAID/ZFS/btrfs, Samba, Docker apps)
 is Debian; on Mint/Ubuntu the script install gives the same dashboard.
+
+
+## KirraOffice and third-party apps
+
+KirraOffice is a KirraNAS bundle that installs and auto-configures the
+upstream open-source **Nextcloud** and **ONLYOFFICE** applications. KirraNAS
+does not copy, fork or rebrand their code; the apps keep their own names,
+licences (Nextcloud and ONLYOFFICE Document Server are AGPL-licensed) and
+trademarks, which belong to their respective owners. The same applies to
+every app in the store (Immich, Jellyfin, Webmin, CasaOS and others):
+KirraNAS installs and manages them, credit and ownership stay upstream.
+
+KirraOffice login: use KirraNAS SSO with your KirraNAS/OS account. The
+fallback Nextcloud `admin` password is generated at install and stored on
+the server in `/opt/kirranas/config.json` (`nextcloud.admin_password`,
+root-only), or reset it with
+`docker exec -u www-data nextcloud-onlyoffice-nextcloud-1 php occ user:resetpassword admin`.

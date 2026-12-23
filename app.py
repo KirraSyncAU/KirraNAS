@@ -1270,7 +1270,7 @@ def configure_kirraoffice():
     if oidc:
         occ("user_oidc:provider","KirraNAS","--clientid=kirranas-nextcloud",
             "--clientsecret="+oidc,
-            "--discoveryuri=http://"+host+":8768/.well-known/openid-configuration",
+            "--discoveryuri=https://"+host+":8768/.well-known/openid-configuration",
             "--scope=openid profile email","--unique-uid=0")
     audit("kirraoffice.configure","nextcloud+onlyoffice+oidc")
     return "KirraOffice auto-configured: ONLYOFFICE documents, PDF viewer, KirraNAS SSO."
@@ -1808,6 +1808,10 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <template id=tpl-store><h2>Default Apps</h2>
 <p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
 <p><button onclick="if(confirm('Install default apps (Nextcloud+OnlyOffice, Immich)?'))post('/api/apps/default',{})">Install default apps</button></p>
+<p class=muted>KirraOffice login: use <b>KirraNAS SSO</b> with your KirraNAS/OS account (HTTPS, accept the self-signed certificate once).
+Fallback Nextcloud admin: username <b>admin</b>; its generated password is stored on the server in
+<code>/opt/kirranas/config.json</code> under <code>nextcloud.admin_password</code> (root only), or reset it with
+<code>docker exec -u www-data nextcloud-onlyoffice-nextcloud-1 php occ user:resetpassword admin</code>.</p>
 <h2>Zero-config Bundles</h2><div class=appgrid>__BUNDLES__</div>
 <h2>All Apps</h2><p><input id=appSearch placeholder="Search apps…" oninput=filterApps()>
 <select id=appCat onchange=filterApps()><option value="">All categories</option>__CATS__</select></p>
@@ -2358,7 +2362,8 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/logout":
             c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""; SESSIONS.pop(tok,None)
             self.send_response(302);self.send_header("Location","/login");self.end_headers();return
-        base = f"http://{self.headers.get('Host','localhost')}"
+        scheme = "https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
+        base = f"{scheme}://{self.headers.get('Host','localhost')}"
         if path == "/.well-known/openid-configuration":
             return self.send_json(oidc_discovery(base))
         if path == "/oidc/jwks":
@@ -2505,7 +2510,8 @@ class Handler(BaseHTTPRequestHandler):
             if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id or secret!=expected:
                 return self.send_json({"error":"invalid_grant"},400)
             token=secrets.token_urlsafe(32); OIDC_TOKENS[token]=rec["username"]
-            base=f"http://{self.headers.get('Host','localhost')}"
+            scheme="https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
+            base=f"{scheme}://{self.headers.get('Host','localhost')}"
             return self.send_json({"access_token":token,"token_type":"Bearer",
                 "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base)})
         if not DEMO and not self.authed():
@@ -2580,8 +2586,17 @@ def main():
             except Exception: pass
             time.sleep(5)
     threading.Thread(target=_sampler, daemon=True).start()
-    print(f"KirraNAS on http://{args.host}:{args.port}/ {'(demo)' if DEMO else ''}")
-    ThreadingHTTPServer((args.host, args.port), Handler).serve_forever()
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    cert = ROOT / "cert.pem"; key = ROOT / "key.pem"
+    scheme = "http"
+    if cert.exists() and key.exists() and not DEMO:
+        import ssl
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        scheme = "https"
+    print(f"KirraNAS on {scheme}://{args.host}:{args.port}/ {'(demo)' if DEMO else ''}")
+    server.serve_forever()
 
 if __name__ == "__main__":
     main()
