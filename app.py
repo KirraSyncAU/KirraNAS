@@ -1536,6 +1536,63 @@ def share_connect(form):
                 "(survives reboot, visible in File Manager)."}
     return {"ok":False,"error":"unknown action"}
 
+
+def vault_action(form, username):
+    """KirraVault: KeePassXC (KDBX) frontend behind KirraNAS login.
+    Vault file per user in their home; master password never stored."""
+    action=form.get("action",[""])[0]
+    vault=Path(f"/home/{username}/KirraVault.kdbx")
+    if not re.match(r"^[A-Za-z0-9_-]+$",username):
+        return {"ok":False,"error":"invalid user"}
+    if DEMO:
+        return {"ok":True,"message":"Demo vault","entries":["Email","Bank"]}
+    if not shutil.which("keepassxc-cli"):
+        return {"ok":False,"error":"keepassxc-cli not installed (apt install keepassxc)"}
+    pw=form.get("password",[""])[0]
+    def cli(*args, inp=None):
+        return subprocess.run(["keepassxc-cli",*args],input=inp,
+                              capture_output=True,text=True,timeout=60)
+    if action=="status":
+        return {"ok":True,"exists":vault.exists(),"path":str(vault)}
+    if action=="create":
+        if vault.exists(): return {"ok":False,"error":"Vault already exists."}
+        if len(pw)<10: return {"ok":False,"error":"Master password at least 10 characters."}
+        vault.parent.mkdir(parents=True,exist_ok=True)
+        r=cli("db-create","-p",str(vault),inp=pw+"\n"+pw+"\n")
+        if r.returncode!=0:
+            return {"ok":False,"error":(r.stderr or r.stdout).strip()[:300]}
+        audit("vault.create",username)
+        return {"ok":True,"message":f"KirraVault created at {vault} (KDBX, KeePassXC compatible)"}
+    if not vault.exists():
+        return {"ok":False,"error":"No vault yet — create one first."}
+    if action=="list":
+        r=cli("ls","-R",str(vault),inp=pw+"\n")
+        if r.returncode!=0:
+            return {"ok":False,"error":"Wrong master password or vault error."}
+        entries=[l.strip() for l in r.stdout.splitlines() if l.strip()]
+        return {"ok":True,"entries":entries}
+    if action=="add":
+        title=form.get("title",[""])[0].strip()
+        user=form.get("entry_user",[""])[0].strip()
+        entry_pw=form.get("entry_password",[""])[0]
+        url=form.get("url",[""])[0].strip()
+        if not re.match(r"^[A-Za-z0-9 ._@/-]+$",title):
+            return {"ok":False,"error":"Invalid title."}
+        r=cli("add","-u",user,"--url",url,"-p",str(vault),title,
+              inp=pw+"\n"+entry_pw+"\n"+entry_pw+"\n")
+        if r.returncode!=0:
+            return {"ok":False,"error":(r.stderr or r.stdout).strip()[:300]}
+        audit("vault.add",f"{username}:{title}")
+        return {"ok":True,"message":f"Entry '{title}' saved in KirraVault."}
+    if action=="show":
+        title=form.get("title",[""])[0].strip()
+        r=cli("show","-s",str(vault),title,inp=pw+"\n")
+        if r.returncode!=0:
+            return {"ok":False,"error":"Entry not found or wrong password."}
+        audit("vault.show",f"{username}:{title}")
+        return {"ok":True,"message":r.stdout.strip()}
+    return {"ok":False,"error":"unknown action"}
+
 def change_password(form):
     if DEMO: return {"ok": True, "message": "Demo: password not changed."}
     cfg = config(); rec = cfg.get("admin")
@@ -2121,6 +2178,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>🧩</span>Services</button>
 <button class=dockbtn data-win=tasks onclick="openModule('tasks','Scheduler — Tasks & Cron')"><span class=ic>⏰</span>Scheduler</button>
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
+<button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 <button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
 <button class=dockbtn data-win=docker onclick="openModule('docker','Docker Manager',980,680)"><span class=ic>🐳</span>Docker</button>
 </nav>
@@ -2264,6 +2322,17 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <input id=bkSched placeholder="Schedule e.g. 0 2 * * * (daily 2am)" style=flex:1>
 <button class=ghost id=bkAddSched>⏰ Schedule</button></div>
 <pre id=bkOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre>
+</template>
+<template id=tpl-vault><h2>🔐 KirraVault</h2>
+<p class=muted>Your KeePass vault (KDBX, KeePassXC compatible), behind your KirraNAS login + 2FA/passkey. Master password is never stored. Vault file lives in your home folder, so desktop/mobile KeePass apps can open the same file.</p>
+<div class=btnrow><input id=vaultPw type=password placeholder="Vault master password" style=flex:1>
+<button onclick="vaultAct('create')">Create vault</button>
+<button class=ghost onclick="vaultAct('list')">Unlock / list entries</button></div>
+<h3>Add entry</h3>
+<div class=btnrow><input id=vTitle placeholder="Title e.g. Email"><input id=vUser placeholder="Username">
+<input id=vPass type=password placeholder="Password"><input id=vUrl placeholder="URL">
+<button onclick="vaultAdd()">➕ Save entry</button></div>
+<pre id=vaultOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap"></pre>
 </template>
 <template id=tpl-tasks><h2>Tasks & Cron Jobs</h2>
 <table><tr><th>Schedule</th><th>Command</th><th></th></tr><tbody id=cronList></tbody></table>
@@ -2425,6 +2494,11 @@ async function shareMount(type,share){
   host:q('#swHost').value,username:(q('#swUser')||{}).value||'',
   password:(q('#swPass')||{}).value||'',path:(q('#swPath')||{}).value||''});
  document.getElementById('swShares').innerHTML='<p>'+(r.message||r.error)+'</p>';}
+async function vaultAct(action){const r=await post('/api/vault',{action:action,password:q('#vaultPw').value});
+ document.getElementById('vaultOut').textContent=r.entries?r.entries.join('\n'):(r.message||r.error||'');}
+async function vaultAdd(){const r=await post('/api/vault',{action:'add',password:q('#vaultPw').value,
+ title:q('#vTitle').value,entry_user:q('#vUser').value,entry_password:q('#vPass').value,url:q('#vUrl').value});
+ document.getElementById('vaultOut').textContent=r.message||r.error||'';}
 async function totpSetup(){const r=await post('/api/2fa',{action:'setup'});
  document.getElementById('totpOut').textContent=r.ok?('Secret: '+r.secret+'\n'+r.otpauth+'\n'+r.message):r.error;}
 async function totpEnable(){const r=await post('/api/2fa',{action:'enable',code:document.getElementById('totpCode').value});
@@ -3361,6 +3435,9 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             import json as _j
             return self.send_json(passkey_register_verify(
                 user,_j.loads(form.get("payload",["{}"])[0])))
+        if path == "/api/vault":
+            sess=self.session() or {}
+            return self.send_json(vault_action(form, sess.get("username","")))
         if path == "/api/2fa":
             sess=self.session() or {}
             return self.send_json(totp_action(form, sess.get("username","")))
