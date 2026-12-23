@@ -220,6 +220,168 @@ def add_user(form):
     return {"ok": True, "message": f"User '{user['name']}' recorded ({user['role']}). Admin: create the system account with: sudo adduser {user['name']}"}
 
 
+
+# --- disk management (GParted-class + ZFS/btrfs/RAID) ---
+_PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)$")
+
+def disk_detail(name):
+    if DEMO:
+        return {"name": name, "partitions": [
+            {"name": name + "1", "size": "512M", "fstype": "vfat", "mountpoint": "/boot/efi", "label": "EFI"},
+            {"name": name + "2", "size": "100G", "fstype": "ext4", "mountpoint": "", "label": "data"}],
+            "smart": {"health": "PASSED", "temp_c": 34, "power_on_hours": 1234}}
+    if not _DISK_RE.match(name or ""):
+        return {"ok": False, "error": "invalid disk name"}
+    r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,LABEL",
+                        "/dev/" + name], capture_output=True, text=True, timeout=20)
+    try:
+        dev = json.loads(r.stdout)["blockdevices"][0]
+    except Exception:
+        return {"ok": False, "error": f"disk /dev/{name} not found"}
+    parts = []
+    for child in dev.get("children") or []:
+        parts.append({"name": child.get("name"), "size": fmt_bytes(child.get("size") or 0),
+                      "size_bytes": child.get("size") or 0, "fstype": child.get("fstype") or "",
+                      "label": child.get("label") or "",
+                      "mountpoint": next((m for m in (child.get("mountpoints") or []) if m), "")})
+    smart = {}
+    if shutil.which("smartctl"):
+        try:
+            sr = subprocess.run(["smartctl", "-H", "-A", "-j", "/dev/" + name],
+                                capture_output=True, text=True, timeout=30)
+            sj = json.loads(sr.stdout)
+            smart = {"health": "PASSED" if sj.get("smart_status", {}).get("passed") else "check",
+                     "temp_c": sj.get("temperature", {}).get("current"),
+                     "power_on_hours": sj.get("power_on_time", {}).get("hours")}
+        except Exception:
+            smart = {}
+    return {"name": name, "size": fmt_bytes(dev.get("size") or 0),
+            "fstype": dev.get("fstype") or "", "partitions": parts, "smart": smart}
+
+def _system_disk(name):
+    return any(d["name"] == name and "system disk" in (d.get("in_use") or "")
+               for d in detect_disks())
+
+def _run_steps(steps, audit_action, audit_detail):
+    if DEMO:
+        return {"ok": True, "message": "DEMO simulated: " + " && ".join(
+            " ".join(shlex.quote(a) for a in s) for s in steps)}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root."}
+    audit(audit_action, audit_detail)
+    out = []
+    for step in steps:
+        r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+        out.append((r.stdout + r.stderr).strip())
+        if r.returncode != 0:
+            return {"ok": False, "message": ("\n".join(x for x in out if x))[:2000]}
+    subprocess.run(["partprobe"], capture_output=True, timeout=30)
+    return {"ok": True, "message": ("\n".join(x for x in out if x) or "Done")[:2000]}
+
+def disk_action(form):
+    """Partition/format/wipe/mount operations on disks and partitions."""
+    action = form.get("action", [""])[0]
+    disk = form.get("disk", [""])[0].strip()
+    part = form.get("partition", [""])[0].strip()
+    if disk and not _DISK_RE.match(disk):
+        return {"ok": False, "error": "invalid disk name"}
+    if part and not _PART_RE.match(part):
+        return {"ok": False, "error": "invalid partition name"}
+    if disk and _system_disk(disk) and action in ("wipe", "partition-create", "partition-delete"):
+        return {"ok": False, "error": f"/dev/{disk} is the system disk — refusing."}
+    if action == "partition-create":
+        # size_gb 0 = use all remaining space; label optional
+        try:
+            size_gb = float(form.get("size_gb", ["0"])[0] or 0)
+        except ValueError:
+            return {"ok": False, "error": "size must be a number of GB"}
+        end = f"+{size_gb}G" if size_gb > 0 else "0"
+        return _run_steps([["sgdisk", "-n", f"0:0:{end}", "/dev/" + disk]],
+                          "disk.partition.create", disk)
+    if action == "partition-delete":
+        num = re.search(r"(\d+)$", part)
+        if not num:
+            return {"ok": False, "error": "partition number not found"}
+        return _run_steps([["sgdisk", "-d", num.group(1), "/dev/" + disk]],
+                          "disk.partition.delete", part)
+    if action == "format":
+        target = part or disk
+        fs = form.get("fs", ["ext4"])[0].strip().lower()
+        label = form.get("label", [""])[0].strip()
+        if label and not _POOL_NAME_RE.match(label):
+            return {"ok": False, "error": "label: letter first, then letters/digits/-/_"}
+        cmds = {"ext4": ["mkfs.ext4", "-F"] + (["-L", label] if label else []),
+                "btrfs": ["mkfs.btrfs", "-f"] + (["-L", label] if label else []),
+                "xfs": ["mkfs.xfs", "-f"] + (["-L", label] if label else []),
+                "ntfs": ["mkfs.ntfs", "-f"] + (["-L", label] if label else []),
+                "vfat": ["mkfs.vfat"] + (["-n", label.upper()] if label else [])}
+        if fs not in cmds:
+            return {"ok": False, "error": "filesystem must be ext4, btrfs, xfs, ntfs or vfat"}
+        return _run_steps([cmds[fs] + ["/dev/" + target]], "disk.format", f"{target} {fs}")
+    if action == "wipe":
+        if form.get("confirm", [""])[0].strip() != disk:
+            return {"ok": False, "error": f"Type {disk} to confirm wiping the whole disk"}
+        return _run_steps([["wipefs", "-a", "/dev/" + disk],
+                           ["sgdisk", "--zap-all", "/dev/" + disk]],
+                          "disk.wipe", disk)
+    if action in ("mount", "unmount"):
+        target = part or disk
+        mount = form.get("mountpoint", [""])[0].strip() or ("/mnt/" + target)
+        if action == "mount" and (not _MOUNT_RE.match(mount) or ".." in mount.split("/")):
+            return {"ok": False, "error": "mountpoint must be an absolute path"}
+        steps = ([["mkdir", "-p", mount], ["mount", "/dev/" + target, mount]]
+                 if action == "mount" else [["umount", "/dev/" + target]])
+        return _run_steps(steps, f"disk.{action}", target)
+    if action == "check":
+        target = part or disk
+        return _run_steps([["fsck", "-n", "/dev/" + target]], "disk.check", target)
+    return {"ok": False, "error": "unknown disk action"}
+
+def destroy_pool(form):
+    name = form.get("pool", [""])[0].strip()
+    if form.get("confirm", [""])[0].strip() != name:
+        return {"ok": False, "error": f"Type pool name '{name}' to confirm destroying it"}
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    steps = []
+    if pool.get("mounted"):
+        steps.append(["umount", pool["mountpoint"]])
+    if pool.get("fs") == "zfs":
+        steps.append(["zpool", "destroy", "-f", name])
+    for d in pool.get("disks") or []:
+        if _DISK_RE.match(d):
+            steps.append(["wipefs", "-a", "/dev/" + d])
+    result = _run_steps(steps, "pool.destroy", name)
+    if result.get("ok") and not DEMO:
+        cfg = config()
+        cfg["pools"] = [x for x in cfg.get("pools", []) if x.get("name") != name]
+        save_json(CONFIG_PATH, cfg)
+        result["message"] = f"Pool {name} destroyed; disks wiped and free for reuse."
+    return result
+
+def pool_maintenance(form):
+    """btrfs scrub/balance, zfs scrub/status."""
+    name = form.get("pool", [""])[0].strip()
+    action = form.get("action", [""])[0]
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    if pool.get("fs") == "btrfs" and not pool.get("mounted"):
+        return {"ok": False, "error": f"Pool {name} is not mounted — mount it first, then run {action}."}
+    if pool.get("fs") == "btrfs":
+        cmds = {"scrub": ["btrfs", "scrub", "start", pool["mountpoint"]],
+                "balance": ["btrfs", "balance", "start", pool["mountpoint"]],
+                "status": ["btrfs", "filesystem", "show", pool["mountpoint"]]}
+    elif pool.get("fs") == "zfs":
+        cmds = {"scrub": ["zpool", "scrub", name],
+                "status": ["zpool", "status", name]}
+    else:
+        return {"ok": False, "error": "maintenance applies to btrfs/ZFS pools"}
+    if action not in cmds:
+        return {"ok": False, "error": f"{action} not available for {pool.get('fs')}"}
+    return _run_steps([cmds[action]], f"pool.{action}", name)
+
 # --- background jobs with progress (pool creation, installs) ---
 JOBS = {}
 
@@ -1018,6 +1180,17 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <p class=muted id=poolStage>Starting…</p></div>
 <div id=poolMsg></div>
 <p class=muted>Guide: Mirror = safest for 2 disks (usable = smallest disk). RAIDZ1/RAID5 = usable ≈ (disks−1) × smallest. RAID10 = usable ≈ half. Single = full size, no protection if the disk dies.</p>
+<h2>Disk Manager</h2>
+<p class=muted>Partitions, formatting, wiping, mount/unmount and health — everything in one place. System disk is protected.</p>
+<p><select id=dmDisk></select> <button class=ghost id=dmRefresh>Refresh</button>
+<span class=muted id=dmSmart></span></p>
+<table><tr><th>Partition</th><th>Size</th><th>Filesystem</th><th>Label</th><th>Mount</th><th>Actions</th></tr>
+<tbody id=dmParts></tbody></table>
+<div class=btnrow>
+<button class=ghost id=dmPartCreate>➕ Create partition</button>
+<button class=ghost id=dmWipe>🧹 Wipe whole disk</button>
+</div>
+<div id=dmMsg></div>
 <h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
 </template>
 
@@ -1207,10 +1380,22 @@ async function initStorage(root){
    `<div class=poolcard><b>${esc(p.name)}</b> · ${esc(p.fs)} ${esc(p.raid)} · disks ${(p.disks||[]).map(d=>'/dev/'+esc(d)).join(', ')}<br>`+
    `<span class=muted>${esc(p.mountpoint)} — ${p.mounted?'✅ mounted':'⏸ not mounted'}</span> `+
    (p.mounted?`<button class=ghost onclick="poolAction('${esc(p.name)}','unmount')">Unmount</button>`
-             :`<button class=ghost onclick="poolAction('${esc(p.name)}','mount')">Mount</button>`)+'</div>').join('')
+             :`<button class=ghost onclick="poolAction('${esc(p.name)}','mount')">Mount</button>`)+
+   ` <button class=ghost onclick="poolMaint('${esc(p.name)}','status')">Status</button>`+
+   ` <button class=ghost onclick="poolMaint('${esc(p.name)}','scrub')">Scrub</button>`+
+   (p.fs==='btrfs'?` <button class=ghost onclick="poolMaint('${esc(p.name)}','balance')">Balance</button>`:'')+
+   ` <button class=ghost style="color:#ff8fa3" onclick="poolDestroy('${esc(p.name)}')">Destroy pool</button></div>`).join('')
    :'<p class=muted>No pools created yet.</p>';
  }
  window.poolAction=async(name,action)=>{if(confirm(action+' pool '+name+'?')){await post('/api/pools/'+name+'/'+action,{});loadPools();}};
+ window.poolMaint=async(name,action)=>{const r=await post('/api/pools/maintenance',{pool:name,action});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';};
+ window.poolDestroy=async(name)=>{
+  const c=prompt('Destroy pool '+name+'? This unmounts it and wipes its disks. Type the pool name to confirm:');
+  if(c!==name)return;
+  const r=await post('/api/pools/destroy',{pool:name,confirm:c});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+  disks=await(await fetch('/api/disks')).json();render();loadPools();};
  q('#poolForm').onsubmit=async e=>{e.preventDefault();
   const data=Object.fromEntries(new FormData(e.target));
   data.disks=[...selected].join(',');
@@ -1226,7 +1411,47 @@ async function initStorage(root){
     q('#poolMsg').innerHTML='<p>'+esc(j.message||'').replaceAll('\n','<br>')+'</p>';
     if(j.ok){selected.clear();disks=await(await fetch('/api/disks')).json();render();loadPools();}}
   },600);};
- disks=await(await fetch('/api/disks')).json(); render(); loadPools();
+ async function dmLoad(){
+  const sel=q('#dmDisk'); const cur=sel.value;
+  sel.innerHTML=disks.map(d=>`<option value="${esc(d.name)}">/dev/${esc(d.name)} · ${esc(d.size)} · ${esc(d.model||'')}${d.in_use?' · '+esc(d.in_use):''}</option>`).join('');
+  if(cur)sel.value=cur;
+  const name=sel.value; if(!name)return;
+  const det=await(await fetch('/api/disks/'+name)).json();
+  q('#dmSmart').textContent=det.smart&&det.smart.health?
+   `SMART: ${det.smart.health}${det.smart.temp_c?' · '+det.smart.temp_c+'°C':''}${det.smart.power_on_hours?' · '+det.smart.power_on_hours+'h':''}`:'';
+  q('#dmParts').innerHTML=(det.partitions&&det.partitions.length)?det.partitions.map(pt=>
+   `<tr><td>/dev/${esc(pt.name)}</td><td>${esc(pt.size)}</td><td>${esc(pt.fstype||'—')}</td><td>${esc(pt.label||'')}</td><td>${esc(pt.mountpoint||'—')}</td><td>`+
+   `<button class=ghost data-fmt="${esc(pt.name)}">Format</button> `+
+   (pt.mountpoint?`<button class=ghost data-um="${esc(pt.name)}">Unmount</button>`
+                 :`<button class=ghost data-m="${esc(pt.name)}">Mount</button>`)+
+   ` <button class=ghost data-chk="${esc(pt.name)}">Check</button>`+
+   ` <button class=ghost style="color:#ff8fa3" data-del="${esc(pt.name)}">Delete</button></td></tr>`).join('')
+   :'<tr><td colspan=6 class=muted>No partitions — whole-disk filesystem or empty. Create a partition or use it in a pool above.</td></tr>';
+  const act=async(data)=>{const r=await post('/api/disks/action',data);
+   q('#dmMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+   disks=await(await fetch('/api/disks')).json();render();dmLoad();loadPools();};
+  root.querySelectorAll('[data-fmt]').forEach(b=>b.onclick=()=>{
+   const fs=prompt('Format /dev/'+b.dataset.fmt+' as (ext4, btrfs, xfs, ntfs, vfat):','ext4'); if(!fs)return;
+   const label=prompt('Label (optional):','')||'';
+   if(confirm('Format /dev/'+b.dataset.fmt+' as '+fs+'? All data on it will be lost.'))
+    act({action:'format',partition:b.dataset.fmt,fs,label});});
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{
+   if(confirm('Delete partition /dev/'+b.dataset.del+'?'))
+    act({action:'partition-delete',disk:name,partition:b.dataset.del});});
+  root.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{
+   const mp=prompt('Mount point:','/mnt/'+b.dataset.m); if(mp)act({action:'mount',partition:b.dataset.m,mountpoint:mp});});
+  root.querySelectorAll('[data-um]').forEach(b=>b.onclick=()=>act({action:'unmount',partition:b.dataset.um}));
+  root.querySelectorAll('[data-chk]').forEach(b=>b.onclick=()=>act({action:'check',partition:b.dataset.chk}));
+  q('#dmPartCreate').onclick=()=>{
+   const gb=prompt('Partition size in GB (0 = all remaining space):','0'); if(gb===null)return;
+   act({action:'partition-create',disk:name,size_gb:gb});};
+  q('#dmWipe').onclick=()=>{
+   const c=prompt('Wipe ALL of /dev/'+name+'? Type the disk name ('+name+') to confirm:');
+   if(c===name)act({action:'wipe',disk:name,confirm:c});};
+ }
+ q('#dmDisk').onchange=dmLoad; q('#dmRefresh').onclick=async()=>{
+  disks=await(await fetch('/api/disks')).json();render();dmLoad();};
+ disks=await(await fetch('/api/disks')).json(); render(); loadPools(); dmLoad();
 }
 
 
@@ -1380,6 +1605,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(detect_disks())
         elif path == "/api/pools":
             self.send_json(list_pools())
+        elif path.startswith("/api/disks/"):
+            self.send_json(disk_detail(path.rsplit("/", 1)[-1]))
         elif path.startswith("/api/jobs/"):
             job = JOBS.get(path.rsplit("/", 1)[-1])
             self.send_json(job or {"error": "unknown job"}, 200 if job else 404)
@@ -1473,6 +1700,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pool": return self.send_json(start_pool_job(form))
         if path == "/api/files": return self.send_json(file_action(form))
         if path == "/api/apps/custom": return self.send_json(create_custom_app(form))
+        if path == "/api/disks/action": return self.send_json(disk_action(form))
+        if path == "/api/pools/destroy": return self.send_json(destroy_pool(form))
+        if path == "/api/pools/maintenance": return self.send_json(pool_maintenance(form))
         if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
