@@ -2665,6 +2665,13 @@ class Handler(BaseHTTPRequestHandler):
             code=form.get("code",[""])[0]; rec=OIDC_CODES.pop(code,None)
             client_id=form.get("client_id",[""])[0]
             secret=form.get("client_secret",[""])[0]
+            auth=self.headers.get("Authorization","")
+            if auth.startswith("Basic "):
+                import base64 as _b64
+                try:
+                    dec=_b64.b64decode(auth[6:]).decode()
+                    client_id, secret = dec.split(":",1)
+                except Exception: pass
             expected=next((c["client_secret"] for c in oidc_clients().values()
                            if c["client_id"]==client_id),None)
             if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id or secret!=expected:
