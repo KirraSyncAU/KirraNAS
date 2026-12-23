@@ -279,6 +279,63 @@ def install_default_apps():
     audit("apps.default.install", "nextcloud-onlyoffice,immich")
     return {"ok": True, "message": "Default apps installed.\n" + "\n".join(results)}
 
+
+# --- web shell (admin only, PTY with polling) ---
+SHELL_SESSIONS = {}
+
+def shell_start(username):
+    import pty as _pty
+    sid = secrets.token_hex(8)
+    if DEMO:
+        SHELL_SESSIONS[sid] = {"demo": True, "buf": "KirraNAS demo shell — commands are simulated.\n$ "}
+        return {"ok": True, "session": sid}
+    master, slave = _pty.openpty()
+    proc = subprocess.Popen(["/bin/bash", "-l"], stdin=slave, stdout=slave,
+                            stderr=slave, close_fds=True,
+                            env={**os.environ, "TERM": "xterm-256color",
+                                 "PS1": r"\u@\h:\w\$ "})
+    os.close(slave)
+    os.set_blocking(master, False)
+    SHELL_SESSIONS[sid] = {"master": master, "proc": proc, "buf": "", "user": username}
+    audit("shell.start", username)
+    return {"ok": True, "session": sid}
+
+def shell_io(sid, data=""):
+    sess = SHELL_SESSIONS.get(sid)
+    if not sess:
+        return {"ok": False, "error": "shell session expired — reopen Shell"}
+    if sess.get("demo"):
+        out = sess["buf"]; sess["buf"] = ""
+        if data:
+            out += data + f"(demo) {data.strip()}: simulated\n$ "
+        return {"ok": True, "output": out, "alive": True}
+    if data:
+        try:
+            os.write(sess["master"], data.encode())
+        except OSError:
+            return {"ok": False, "error": "shell closed"}
+    out = b""
+    try:
+        while True:
+            chunk = os.read(sess["master"], 65536)
+            if not chunk:
+                break
+            out += chunk
+    except (BlockingIOError, OSError):
+        pass
+    return {"ok": True, "output": out.decode(errors="replace"),
+            "alive": sess["proc"].poll() is None}
+
+def shell_close(sid):
+    sess = SHELL_SESSIONS.pop(sid, None)
+    if sess and not sess.get("demo"):
+        try:
+            sess["proc"].terminate()
+            os.close(sess["master"])
+        except Exception:
+            pass
+    return {"ok": True}
+
 # --- disk management (GParted-class + ZFS/btrfs/RAID) ---
 _PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)$")
 
@@ -329,7 +386,12 @@ def _run_steps(steps, audit_action, audit_detail):
     audit(audit_action, audit_detail)
     out = []
     for step in steps:
-        r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+        try:
+            r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+        except FileNotFoundError:
+            pkg = {"zpool": "zfsutils-linux", "zfs": "zfsutils-linux",
+                   "mkfs.btrfs": "btrfs-progs", "sgdisk": "gdisk"}.get(step[0], step[0])
+            return {"ok": False, "error": f"'{step[0]}' is not installed. Install '{pkg}' first."}
         out.append((r.stdout + r.stderr).strip())
         if r.returncode != 0:
             return {"ok": False, "message": ("\n".join(x for x in out if x))[:2000]}
@@ -487,7 +549,16 @@ def start_pool_job(form):
         for i, step in enumerate(steps):
             _job_update(job_id, pct=int(i / len(steps) * 100),
                         stage=labels.get(step[0], step[0]) + "…")
-            r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+            try:
+                r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
+            except FileNotFoundError:
+                pkg = {"zpool": "zfsutils-linux", "zfs": "zfsutils-linux",
+                       "mkfs.btrfs": "btrfs-progs", "sgdisk": "gdisk"}.get(step[0], step[0])
+                _job_update(job_id, done=True, ok=False, stage="Failed",
+                            message=f"'{step[0]}' is not installed on this system. "
+                                    f"Install the '{pkg}' package (KirraNAS installer "
+                                    f"includes it on fresh installs), then try again.")
+                return
             out.append((r.stdout + r.stderr).strip())
             JOBS[job_id]["log"] = [x for x in out if x]
             if r.returncode != 0:
@@ -1193,6 +1264,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
 <button class=dockbtn data-win=store onclick="openModule('store','App Store',980,680)"><span class=ic>🛍️</span>App Store</button>
 <button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System</button>
+<button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
 <button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
 <button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
 </nav>
@@ -1278,6 +1350,14 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <table><tr><th>Name</th><th>Size</th><th>Modified</th><th></th></tr><tbody id=fmList></tbody></table>
 </template>
 
+<template id=tpl-shell>
+<h2>Shell</h2><p class=muted>Host shell (admin only). Runs as the KirraNAS service user on this machine.</p>
+<pre id=shellOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:380px;overflow:auto;white-space:pre-wrap;font:13px/1.45 monospace;color:#d7f9e3"></pre>
+<form id=shellForm style="display:flex;gap:8px;margin-top:8px">
+<input id=shellIn placeholder="Type a command and press Enter…" autocomplete=off style="flex:1">
+<button>Run</button><button type=button class=ghost id=shellCtrlC>Ctrl+C</button>
+<button type=button class=ghost id=shellRestart>Restart shell</button></form>
+</template>
 <template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path placeholder="/srv/photos" required>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
@@ -1352,9 +1432,14 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 let zTop=300, winSeq=0; const wins={};
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
-function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',9000);}
+function toast(msg,sticky){const t=document.getElementById('toast');
+ t.innerHTML='';const span=document.createElement('span');span.textContent=msg;t.appendChild(span);
+ const x=document.createElement('button');x.textContent='✕';x.style.cssText='float:right;background:none;border:none;color:#fff;cursor:pointer;font-size:16px';
+ x.onclick=()=>t.style.display='none';t.appendChild(x);
+ t.style.display='block';clearTimeout(t._h);
+ if(!sticky)t._h=setTimeout(()=>t.style.display='none',9000);}
 async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});
-const j=await r.json();toast(j.message||j.error||JSON.stringify(j));if(j.ok)setTimeout(()=>location.reload(),1800);return j;}
+const j=await r.json();toast(j.message||j.error||JSON.stringify(j),!j.ok);if(j.ok)setTimeout(()=>location.reload(),1800);return j;}
 function focusWin(id){const w=wins[id];if(!w)return;w.style.zIndex=++zTop;w.style.display='flex';
 document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win===id));}
@@ -1394,12 +1479,35 @@ function wireForms(root){const q=s=>root.querySelector(s);
 if(q('#poolForm'))initStorage(root);
 if(q('#customAppForm'))q('#customAppForm').onsubmit=e=>{e.preventDefault();post('/api/apps/custom',Object.fromEntries(new FormData(e.target)));};
 if(q('#fmList'))initFiles(root);
+if(q('#shellOut'))initShell(root);
 if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
 if(q('#userForm'))q('#userForm').onsubmit=e=>{e.preventDefault();post('/api/users',Object.fromEntries(new FormData(e.target)));};
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
 
+async function initShell(root){
+ const q=s=>root.querySelector(s); const out=q('#shellOut');
+ let sid=null, timer=null;
+ const stripAnsi=t=>t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'').replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g,'').replace(/\r/g,'');
+ async function io(data){
+  const body=new URLSearchParams({session:sid||'',data:data||''});
+  const r=await fetch('/api/shell/io',{method:'POST',headers:{'X-KirraNAS':'1'},body});
+  const j=await r.json();
+  if(j.output){out.textContent+=stripAnsi(j.output);out.scrollTop=out.scrollHeight;}
+  if(!j.ok){out.textContent+='\n['+(j.error||'shell error')+']\n';clearInterval(timer);}
+ }
+ async function start(){
+  const r=await fetch('/api/shell/start',{method:'POST',headers:{'X-KirraNAS':'1'},body:new URLSearchParams({})});
+  const j=await r.json(); sid=j.session;
+  out.textContent=j.ok?'':'Shell failed: '+(j.error||'');
+  clearInterval(timer); timer=setInterval(()=>io(''),700); io('');
+ }
+ q('#shellForm').onsubmit=e=>{e.preventDefault();const v=q('#shellIn').value;q('#shellIn').value='';io(v+'\n');};
+ q('#shellCtrlC').onclick=()=>io('\x03');
+ q('#shellRestart').onclick=start;
+ start(); q('#shellIn').focus();
+}
 async function initStorage(root){
  const q=s=>root.querySelector(s); const selected=new Set(); let disks=[];
  function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
@@ -1474,13 +1582,15 @@ async function initStorage(root){
   if(!confirm('This FORMATS '+data.disks+'. All data on them will be lost. Continue?'))return;
   const r=await post('/api/pool',data);
   if(!r.ok||!r.job){q('#poolMsg').innerHTML='<p>'+esc(r.error||r.message||'').replaceAll('\n','<br>')+'</p>';return;}
-  const box=q('#poolProgress');box.style.display='block';
+  const box=q('#poolProgress');box.style.display='block';box.scrollIntoView({behavior:'smooth',block:'center'});
+  q('#poolMsg').innerHTML='';
   const timer=setInterval(async()=>{
    const j=await(await fetch('/api/jobs/'+r.job)).json();
    q('#poolBar').style.width=(j.pct||0)+'%';
    q('#poolStage').textContent=(j.stage||'')+' '+(j.pct||0)+'%';
    if(j.done){clearInterval(timer);
-    q('#poolMsg').innerHTML='<p>'+esc(j.message||'').replaceAll('\n','<br>')+'</p>';
+    q('#poolMsg').innerHTML='<div style="border:1px solid '+(j.ok?'#3ddc97':'#ff8fa3')+';border-radius:12px;padding:12px;margin:10px 0"><b>'+(j.ok?'✅ Pool created':'❌ Pool creation failed')+'</b><p>'+esc(j.message||'').replaceAll('\n','<br>')+'</p></div>';
+    q('#poolMsg').scrollIntoView({behavior:'smooth',block:'center'});
     if(j.ok){selected.clear();disks=await(await fetch('/api/disks')).json();render();loadPools();}}
   },600);};
  async function dmLoad(){
@@ -1819,6 +1929,17 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pools/destroy": return self.send_json(destroy_pool(form))
         if path == "/api/pools/maintenance": return self.send_json(pool_maintenance(form))
         if path == "/api/apps/default": return self.send_json(install_default_apps())
+        if path.startswith("/api/shell/"):
+            sess = self.session() or {}
+            if not DEMO and sess.get("role") != "admin":
+                return self.send_json({"ok": False, "error": "Shell is admin only"}, 403)
+            if path == "/api/shell/start":
+                return self.send_json(shell_start(sess.get("username", "admin")))
+            if path == "/api/shell/io":
+                return self.send_json(shell_io(form.get("session", [""])[0],
+                                               form.get("data", [""])[0]))
+            if path == "/api/shell/close":
+                return self.send_json(shell_close(form.get("session", [""])[0]))
         if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
