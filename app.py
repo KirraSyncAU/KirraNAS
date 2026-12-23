@@ -1781,7 +1781,7 @@ def page(username="admin"):
     installed_count = sum(1 for v in st.values() if v.get("installed"))
     running_count = sum(1 for v in st.values() if v.get("running"))
     first_vol = ov["volumes"][0] if ov["volumes"] else {}
-    tpl = r"""<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+    tpl = r"""<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=manifest href=/manifest.json><meta name=theme-color content="#17102b"><meta name=mobile-web-app-capable content=yes><meta name=apple-mobile-web-app-capable content=yes><meta name=apple-mobile-web-app-title content=KirraNAS><link rel=apple-touch-icon href=/icon.webp>
 <title>KirraNAS Desktop</title><link rel=icon href=/icon.webp><style>
 *{box-sizing:border-box}html,body{height:100%}body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;color:#f6f2ff;overflow:hidden;
 background:radial-gradient(900px 600px at 85% -10%,rgba(232,182,76,.35),transparent 60%),radial-gradient(1000px 700px at -10% 110%,rgba(124,92,255,.55),transparent 60%),linear-gradient(135deg,#120826,#2a1656 55%,#17102b)}
@@ -1872,7 +1872,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
 <button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>⚙️</span>Services</button>
 <button class=dockbtn data-win=tasks onclick="openModule('tasks','Scheduler — Tasks & Cron')"><span class=ic>⏰</span>Scheduler</button>
-<button class=dockbtn data-win=backup onclick="openModule('backup','Backup & Sync',980,680,true)"><span class=ic>💾</span>Backups</button>
+<button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>💾</span>KirraBackup</button>
 <button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
 <button class=dockbtn data-win=docker onclick="openModule('docker','Docker Manager',980,680)"><span class=ic>🐳</span>Docker</button>
 </nav>
@@ -2820,7 +2820,7 @@ class Handler(BaseHTTPRequestHandler):
             sep = "&" if "?" in redirect else "?"
             loc = redirect + sep + _ue({"code": code, "state": q.get("state", [""])[0]})
             self.send_response(302); self.send_header("Location", loc); self.end_headers(); return
-        if not DEMO and path not in ("/login","/setup","/icon.webp"):
+        if not DEMO and path not in ("/login","/setup","/icon.webp","/manifest.json"):
             if not self.authed(): return self.login_page()
         if path in ("/login","/setup"):
             return self.login_page(setup=path=="/setup" and not admin_rec() and not DEMO)
@@ -2829,7 +2829,12 @@ class Handler(BaseHTTPRequestHandler):
             body = page(sess.get("username", "admin")).encode()
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-        elif path == "/icon.webp":
+        elif path == "/manifest.json":
+            return self.send_json({"name":"KirraNAS OS","short_name":"KirraNAS",
+                "start_url":"/","display":"standalone","background_color":"#17102b",
+                "theme_color":"#17102b",
+                "icons":[{"src":"/icon.webp","sizes":"512x512","type":"image/webp"}]})
+        if path == "/icon.webp":
             icon = ROOT / "assets" / "icon.webp"
             if icon.exists():
                 body = icon.read_bytes()
