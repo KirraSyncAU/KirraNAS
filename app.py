@@ -1770,6 +1770,9 @@ def configure_kirraoffice():
         import pwd as _pwd
         for entry in _pwd.getpwall():
             if entry.pw_uid>=1000 and entry.pw_dir.startswith("/home/"):
+        # All pools/shares visible to everyone as KirraNAS Storage.
+        occ("files_external:create","KirraNAS Storage (Pools & Shares)",
+            "local","null::null","-c","datadir=/mnt/srv")
                 occ("files_external:create","Home ("+entry.pw_name+")",
                     "local","null::null","-c","datadir=/mnt"+entry.pw_dir,
                     "--applicable-user="+entry.pw_name)
