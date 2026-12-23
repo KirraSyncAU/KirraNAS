@@ -447,20 +447,100 @@ def apply_smb_shares():
                 f"that up. Snippet:\n{text}")
 
 # --- storage disk setup ---
+def _disk_in_use(d):
+    """Why a disk cannot be used for a new pool (mounted/system/pool)."""
+    reasons = []
+    mounts = [m for m in (d.get("mountpoints") or []) if m]
+    for child in d.get("children") or []:
+        mounts += [m for m in (child.get("mountpoints") or []) if m]
+        if child.get("fstype") in ("btrfs", "zfs_member"):
+            reasons.append(f"part of an existing {child['fstype']} pool")
+    if "/" in mounts:
+        reasons.append("system disk (mounted at /)")
+    elif mounts:
+        reasons.append("mounted at " + ", ".join(sorted(set(mounts))))
+    if d.get("fstype") in ("btrfs", "zfs_member"):
+        reasons.append(f"part of an existing {d['fstype']} pool")
+    return "; ".join(dict.fromkeys(reasons))
+
 def detect_disks():
     if DEMO:
-        return [{"name":"sda","model":"Demo SSD","size":"500G","serial":"DEMO001","type":"disk","health":"OK"},
-                {"name":"sdb","model":"Demo HDD","size":"4T","serial":"DEMO002","type":"disk","health":"OK"},
-                {"name":"sdc","model":"Demo HDD","size":"4T","serial":"DEMO003","type":"disk","health":"OK"}]
+        return [{"name":"sda","model":"Demo SSD","size":"500G","size_bytes":500_000_000_000,"serial":"DEMO001","type":"disk","health":"OK","fstype":"ext4","mountpoint":"/","in_use":"system disk (mounted at /)"},
+                {"name":"sdb","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO002","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""},
+                {"name":"sdc","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO003","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""},
+                {"name":"sdd","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO004","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""}]
     try:
-        r=subprocess.run(["lsblk","-J","-o","NAME,MODEL,SIZE,SERIAL,TYPE,MOUNTPOINT"],capture_output=True,text=True,timeout=20)
+        r=subprocess.run(["lsblk","-J","-b","-o","NAME,MODEL,SIZE,SERIAL,TYPE,FSTYPE,MOUNTPOINTS"],
+                         capture_output=True,text=True,timeout=20)
         data=json.loads(r.stdout); out=[]
         for d in data.get("blockdevices",[]):
             if d.get("type")=="disk":
-                out.append({"name":d.get("name"),"model":(d.get("model") or "").strip(),"size":d.get("size"),"serial":d.get("serial") or "","health":"unknown (smartctl pending)","mountpoint":d.get("mountpoint") or ""})
+                size_b=d.get("size") or 0
+                out.append({"name":d.get("name"),"model":(d.get("model") or "").strip(),
+                            "size":fmt_bytes(size_b),"size_bytes":size_b,
+                            "serial":d.get("serial") or "","health":"unknown (smartctl pending)",
+                            "fstype":d.get("fstype") or "",
+                            "mountpoint":next((m for m in (d.get("mountpoints") or []) if m),""),
+                            "in_use":_disk_in_use(d)})
         return out
     except Exception as ex:
-        return [{"name":"error","model":str(ex),"size":"","serial":"","health":""}]
+        return [{"name":"error","model":str(ex),"size":"","serial":"","health":"","in_use":""}]
+
+def list_pools():
+    """Pools KirraNAS created (config) plus discovered mounted btrfs/ZFS
+    filesystems, each with live mount state."""
+    out = []
+    seen = set()
+    for pool in config().get("pools", []):
+        mount = pool.get("mountpoint", "")
+        out.append({**pool, "mounted": bool(mount) and os.path.ismount(mount)})
+        seen.add(pool.get("name"))
+    if not DEMO:
+        try:
+            r = subprocess.run(["findmnt", "-J", "-t", "btrfs,zfs", "-o", "SOURCE,TARGET,FSTYPE"],
+                               capture_output=True, text=True, timeout=15)
+            for fs in json.loads(r.stdout).get("filesystems", []):
+                target = fs.get("target", "")
+                name = target.rstrip("/").rsplit("/", 1)[-1] or fs.get("source", "")
+                if name in seen or target in ("/", "/boot", "/boot/efi"):
+                    continue
+                seen.add(name)
+                disks = []
+                src = fs.get("source", "")
+                if src.startswith("/dev/"):
+                    disks = [src[5:].split("[")[0]]
+                entry = {"name": name, "fs": fs.get("fstype", ""), "raid": "",
+                         "disks": disks, "mountpoint": target}
+                # Remember it so mount/unmount still works after unmounting.
+                cfg = config(); cfg.setdefault("pools", []).append(entry)
+                save_json(CONFIG_PATH, cfg)
+                out.append({**entry, "mounted": True, "discovered": True})
+        except Exception:
+            pass
+    return out
+
+def pool_mount_action(name, action):
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    mount = pool.get("mountpoint", "")
+    if DEMO:
+        return {"ok": True, "message": f"DEMO simulated: {action} {name} ({mount})"}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot mount/unmount pools."}
+    if pool.get("fs") == "zfs":
+        steps = [["zfs", "mount", name]] if action == "mount" else [["zfs", "umount", name]]
+    elif action == "mount":
+        steps = [["mkdir", "-p", mount], ["mount", "/dev/" + pool["disks"][0], mount]]
+    else:
+        steps = [["umount", mount]]
+    audit(f"pool.{action}", name)
+    for step in steps:
+        r = subprocess.run(step, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            return {"ok": False, "message": (r.stdout + r.stderr).strip()[:1000]}
+    return {"ok": True, "message": f"Pool {name} {action}ed at {mount}"}
+
 # Pool inputs end up in root disk-formatting commands, so every field is
 # strictly validated against an allowlist before any command is built, and
 # commands run as argv lists — never through a shell.
@@ -529,6 +609,16 @@ def create_pool(form):
     name = form.get("pool", [""])[0].strip()
     if form.get("confirm", [""])[0].strip() != name:
         return {"ok": False, "error": f"Type pool name '{name}' to confirm destructive format"}
+    if not DEMO:
+        by_name = {d["name"]: d for d in detect_disks()}
+        chosen = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+        busy = [f"/dev/{d} — {by_name[d]['in_use']}" for d in chosen
+                if d in by_name and by_name[d].get("in_use")]
+        if busy:
+            return {"ok": False, "error": "These disks are already in use and cannot be "
+                    "formatted into a new pool:\n" + "\n".join(busy) +
+                    "\nUnmount the pool / choose free disks, or wipe the disk first "
+                    "if you really want to reuse it."}
     audit("pool.create", cmd)
     if DEMO:
         return {"ok": True, "message": "DEMO simulated, nothing formatted. Command would be:\n" + cmd}
@@ -540,6 +630,23 @@ def create_pool(form):
         out.append((r.stdout + r.stderr).strip())
         if r.returncode != 0:
             return {"ok": False, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
+    # Record the pool so the portal can list/mount/unmount it, and persist
+    # the mount across reboots via fstab (nofail so boot never blocks).
+    fs = form.get("fs", ["btrfs"])[0].strip().lower()
+    raid = form.get("raid", ["single"])[0].strip().lower()
+    disks = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+    mount = form.get("mountpoint", [""])[0].strip() or ("/srv/" + name)
+    cfg = config(); pools = [x for x in cfg.get("pools", []) if x.get("name") != name]
+    pools.append({"name": name, "fs": fs, "raid": raid, "disks": disks, "mountpoint": mount})
+    cfg["pools"] = pools; save_json(CONFIG_PATH, cfg)
+    if fs in ("btrfs", "ext4"):
+        try:
+            fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
+            if mount not in text:
+                with fstab.open("a") as fh:
+                    fh.write(f"LABEL={name} {mount} {fs} defaults,nofail 0 0\n")
+        except Exception:
+            pass
     return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
 
 def system_links():
@@ -647,6 +754,14 @@ form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12
 pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:10px;max-height:320px;overflow:auto}
 #toast{position:fixed;right:16px;bottom:64px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
 @media(max-width:760px){#desktop{left:0;padding:14px 14px 70px 82px}.win.max{left:78px}}
+.wizgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.diskzone{min-height:90px;border:1px dashed #6b5ca5;border-radius:12px;padding:8px}
+.dropzone.dragover{border-color:#e8b64c;background:rgba(232,182,76,.12)}
+.diskcard{border:1px solid #4a3a7a;border-radius:10px;padding:8px 10px;margin:6px 0;cursor:grab;background:rgba(255,255,255,.04)}
+.diskcard.selected{border-color:#e8b64c}
+.diskcard.inuse{opacity:.55;cursor:not-allowed}
+.diskcard b{font-size:15px}.diskcard .muted{font-size:12px}
+.poolcard{border:1px solid #4a3a7a;border-radius:10px;padding:10px;margin:8px 0}
 </style></head><body>
 <div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____PRIV__
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
@@ -685,14 +800,30 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
 <div id=toast></div>
 
-<template id=tpl-storage><h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
-<h2>Disk Setup</h2><table><tr><th>Disk</th><th>Model</th><th>Size</th><th>Serial</th><th>Health</th></tr>__DISKS__</table>
-<form class=inline id=poolForm><input name=pool placeholder="Pool name" required><input name=disks placeholder="Disks e.g. sdb,sdc" required>
-<select name=fs><option>btrfs</option><option>zfs</option><option>ext4</option></select>
-<select name=raid><option>single</option><option>mirror</option><option>raidz1</option><option>raid5</option><option>raid10</option></select>
-<input name=mountpoint placeholder="/srv/pool"><input name=confirm placeholder="Type pool name to confirm format" required>
-<button>Create pool (formats disks)</button></form>
-<p class=muted>RAID guide: mirror 2+ disks, raidz1/raid5 3+, raid10 4+. Formatting destroys data on selected disks.</p></template>
+<template id=tpl-storage>
+<h2>Storage Pools</h2><div id=poolList><p class=muted>Loading pools…</p></div>
+<h2>Create a Pool — guided</h2>
+<p class=muted>Step 1: drag disks into the pool (or tap to select). Disks already in use are marked and cannot be selected. Step 2: choose filesystem + protection. Step 3: name it and confirm. <b>Creating a pool formats the selected disks.</b></p>
+<div class=wizgrid>
+<div><h3>Available disks</h3><div id=diskCards class=diskzone></div></div>
+<div><h3>New pool</h3><div id=poolDrop class=diskzone dropzone><p class=muted id=dropHint>Drag disks here</p></div>
+<div id=poolSummary class=muted></div></div>
+</div>
+<form class=inline id=poolForm>
+<input name=pool placeholder="Pool name e.g. tank" required>
+<select name=fs id=fsSel><option value=btrfs>btrfs — snapshots, flexible RAID</option><option value=zfs>ZFS — checksums, raidz</option><option value=ext4>ext4 — simple single disk</option></select>
+<select name=raid id=raidSel>
+<option value=single>Single — no protection</option>
+<option value=mirror>Mirror (RAID1) — 2+ disks, survives 1 failure</option>
+<option value=raidz1>RAIDZ1/RAID5 — 3+ disks, survives 1 failure</option>
+<option value=raid10>RAID10 — 4+ disks, survives 1 per pair</option></select>
+<input name=mountpoint placeholder="Mount point (default /srv/poolname)">
+<input name=confirm placeholder="Type pool name to confirm format" required>
+<button>Create pool (formats selected disks)</button></form>
+<div id=poolMsg></div>
+<p class=muted>Guide: Mirror = safest for 2 disks (usable = smallest disk). RAIDZ1/RAID5 = usable ≈ (disks−1) × smallest. RAID10 = usable ≈ half. Single = full size, no protection if the disk dies.</p>
+<h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
+</template>
 
 <template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path placeholder="/srv/photos" required>
@@ -793,12 +924,79 @@ function openApp(name,port){openLink(name,location.protocol+'//{host}:'+port+'/'
 function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
 function wireForms(root){const q=s=>root.querySelector(s);
-if(q('#poolForm'))q('#poolForm').onsubmit=e=>{e.preventDefault();if(confirm('This FORMATS selected disks. Continue?'))post('/api/pool',Object.fromEntries(new FormData(e.target)));};
+if(q('#poolForm'))initStorage(root);
 if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
 if(q('#userForm'))q('#userForm').onsubmit=e=>{e.preventDefault();post('/api/users',Object.fromEntries(new FormData(e.target)));};
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
+
+async function initStorage(root){
+ const q=s=>root.querySelector(s); const selected=new Set(); let disks=[];
+ function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
+ function card(d,inPool){
+  const el=document.createElement('div');
+  el.className='diskcard'+(d.in_use?' inuse':'')+(selected.has(d.name)?' selected':'');
+  el.draggable=!d.in_use; el.dataset.name=d.name;
+  el.innerHTML=`<b>💽 /dev/${esc(d.name)}</b> · ${esc(d.size)}<br><span class=muted>${esc(d.model||'Disk')}${d.serial?' · S/N '+esc(d.serial):''}${d.fstype?' · '+esc(d.fstype):''}</span>`+
+   (d.in_use?`<br><span class=muted>⚠ In use: ${esc(d.in_use)}</span>`:`<br><span class=muted>${inPool?'In new pool — tap to remove':'Free — drag or tap to add'}</span>`);
+  el.onclick=()=>{if(d.in_use)return; selected.has(d.name)?selected.delete(d.name):selected.add(d.name); render();};
+  el.ondragstart=e=>e.dataTransfer.setData('text/plain',d.name);
+  return el;
+ }
+ function summary(){
+  const chosen=disks.filter(d=>selected.has(d.name));
+  const raid=q('#raidSel').value, fs=q('#fsSel').value;
+  const min={single:1,mirror:2,raidz1:3,raid10:4}[raid];
+  let usable=0; const sizes=chosen.map(d=>d.size_bytes||0);
+  if(sizes.length){const mn=Math.min(...sizes);
+   usable=raid==='single'?sizes.reduce((a,b)=>a+b,0):raid==='mirror'?mn:raid==='raidz1'?mn*(sizes.length-1):mn*sizes.length/2;}
+  const ok=chosen.length>=min && !(fs==='ext4'&&chosen.length>1);
+  q('#poolSummary').innerHTML=chosen.length?
+   `Selected: <b>${chosen.map(d=>'/dev/'+d.name).join(', ')}</b><br>Protection: ${raid} · Filesystem: ${fs}<br>Usable ≈ <b>${fmt(usable)}</b>`+
+   (chosen.length<min?`<br>⚠ ${raid} needs at least ${min} disks`:'')+
+   (fs==='ext4'&&chosen.length>1?'<br>⚠ ext4 uses one disk — choose btrfs/ZFS for multiple':'')
+   :'No disks selected yet.';
+  q('#poolForm').querySelector('button').disabled=!ok;
+ }
+ function render(){
+  const avail=q('#diskCards'), drop=q('#poolDrop');
+  avail.innerHTML=''; drop.innerHTML='';
+  disks.filter(d=>!selected.has(d.name)).forEach(d=>avail.appendChild(card(d,false)));
+  const chosen=disks.filter(d=>selected.has(d.name));
+  if(!chosen.length)drop.innerHTML='<p class=muted>Drag disks here</p>';
+  chosen.forEach(d=>drop.appendChild(card(d,true)));
+  summary();
+ }
+ const drop=q('#poolDrop');
+ drop.ondragover=e=>{e.preventDefault();drop.classList.add('dragover');};
+ drop.ondragleave=()=>drop.classList.remove('dragover');
+ drop.ondrop=e=>{e.preventDefault();drop.classList.remove('dragover');
+  const n=e.dataTransfer.getData('text/plain');const d=disks.find(x=>x.name===n);
+  if(d&&!d.in_use){selected.add(n);render();}};
+ q('#diskCards').ondragover=e=>e.preventDefault();
+ q('#diskCards').ondrop=e=>{e.preventDefault();selected.delete(e.dataTransfer.getData('text/plain'));render();};
+ q('#raidSel').onchange=summary; q('#fsSel').onchange=summary;
+ async function loadPools(){
+  const pools=await(await fetch('/api/pools')).json();
+  q('#poolList').innerHTML=pools.length?pools.map(p=>
+   `<div class=poolcard><b>${esc(p.name)}</b> · ${esc(p.fs)} ${esc(p.raid)} · disks ${(p.disks||[]).map(d=>'/dev/'+esc(d)).join(', ')}<br>`+
+   `<span class=muted>${esc(p.mountpoint)} — ${p.mounted?'✅ mounted':'⏸ not mounted'}</span> `+
+   (p.mounted?`<button class=ghost onclick="poolAction('${esc(p.name)}','unmount')">Unmount</button>`
+             :`<button class=ghost onclick="poolAction('${esc(p.name)}','mount')">Mount</button>`)+'</div>').join('')
+   :'<p class=muted>No pools created yet.</p>';
+ }
+ window.poolAction=async(name,action)=>{if(confirm(action+' pool '+name+'?')){await post('/api/pools/'+name+'/'+action,{});loadPools();}};
+ q('#poolForm').onsubmit=async e=>{e.preventDefault();
+  const data=Object.fromEntries(new FormData(e.target));
+  data.disks=[...selected].join(',');
+  if(!confirm('This FORMATS '+data.disks+'. All data on them will be lost. Continue?'))return;
+  const r=await post('/api/pool',data);
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+  if(r.ok){selected.clear();disks=await(await fetch('/api/disks')).json();render();loadPools();}};
+ disks=await(await fetch('/api/disks')).json(); render(); loadPools();
+}
+
 function filterApps(){const q=document.getElementById('appSearch').value.toLowerCase();const cat=document.getElementById('appCat').value;
 document.querySelectorAll('#appGrid .appcard').forEach(c=>{c.style.display=(!cat||c.dataset.cat===cat)&&c.dataset.search.includes(q)?'':'none';});}
 function bundle(id){if(confirm('Install bundle '+id+'?'))post('/api/bundles/'+id+'/install',{});}
@@ -912,6 +1110,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(profile())
         elif path == "/api/disks":
             self.send_json(detect_disks())
+        elif path == "/api/pools":
+            self.send_json(list_pools())
         elif path == "/api/apps":
             st = state().get("apps", {})
             self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin", "logo_url", "website")}, **st.get(a["id"], {"installed": False, "running": False})}
@@ -955,6 +1155,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/profile": return self.send_json(update_profile(form))
         if path == "/api/profile/password": return self.send_json(change_password(form))
         if path == "/api/pool": return self.send_json(create_pool(form))
+        if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
+            return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
             cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cockpit", "casaos")}
             if not DEMO: save_json(CONFIG_PATH, cfg)
