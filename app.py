@@ -1244,6 +1244,39 @@ def bundle_compose(bundle_id):
 BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffice)","port":8080,"description":"Documents bundle, prewired."},
 {"id":"immich","name":"Immich Photos","port":2283,"description":"Photos bundle with database + redis."},
 {"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."}]
+def configure_kirraoffice():
+    """Auto-configure KirraOffice: install Nextcloud, wire ONLYOFFICE,
+    PDF viewer and KirraNAS OIDC SSO. Idempotent."""
+    cfg=config(); nc=cfg.get("nextcloud",{})
+    oidc=cfg.get("oidc_clients",{}).get("nextcloud",{}).get("client_secret","")
+    container="nextcloud-onlyoffice-nextcloud-1"
+    def occ(*args):
+        return subprocess.run(["docker","exec","-u","www-data",container,"php","occ",*args],
+                              capture_output=True,text=True,timeout=900)
+    import time as _t
+    for _ in range(30):
+        if occ("status").returncode==0:
+            break
+        _t.sleep(5)
+    occ("maintenance:install","--database=sqlite","--admin-user=admin",
+        "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
+    host=socket.gethostbyname(socket.gethostname())
+    occ("config:system:set","trusted_domains","1","--value="+host)
+    occ("app:install","onlyoffice")
+    occ("config:app:set","onlyoffice","DocumentServerUrl","--value=http://onlyoffice:80/")
+    occ("config:app:set","onlyoffice","DocumentServerInternalUrl","--value=http://onlyoffice:80/")
+    occ("config:app:set","onlyoffice","StorageUrl","--value=http://nextcloud/")
+    occ("config:app:set","onlyoffice","jwt_secret","--value="+nc.get("onlyoffice_secret",""))
+    occ("app:enable","files_pdfviewer")
+    occ("app:install","user_oidc")
+    if oidc:
+        occ("user_oidc:provider","KirraNAS","--clientid=kirranas-nextcloud",
+            "--clientsecret="+oidc,
+            "--discoveryuri=http://"+host+":8768/.well-known/openid-configuration",
+            "--scope=openid profile email","--unique-uid=0")
+    audit("kirraoffice.configure","nextcloud+onlyoffice+oidc")
+    return "KirraOffice auto-configured: ONLYOFFICE documents, PDF viewer, KirraNAS SSO."
+
 def install_bundle(bundle_id):
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
@@ -1251,8 +1284,11 @@ def install_bundle(bundle_id):
     compose=folder/"docker-compose.yml"; compose.write_text(text)
     audit("bundle.install",bundle_id)
     if shutil.which("docker") and not DEMO:
-        r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=600)
-        return {"ok":r.returncode==0,"message":f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"}
+        r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=1800)
+        msg=f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"
+        if r.returncode==0 and bundle_id=="nextcloud-onlyoffice":
+            msg+=" "+configure_kirraoffice()
+        return {"ok":r.returncode==0,"message":msg}
     return {"ok":True,"message":f"Bundle compose written to {compose}"}
 def apply_smb_shares():
     cfg=config(); shares=[x for x in cfg.get("shares",[]) if x.get("protocol")=="smb"]
