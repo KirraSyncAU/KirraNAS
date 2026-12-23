@@ -246,27 +246,61 @@ def oidc_discovery(base):
             "jwks_uri": base + "/oidc/jwks",
             "response_types_supported": ["code"],
             "subject_types_supported": ["public"],
-            "id_token_signing_alg_values_supported": ["HS256"],
+            "id_token_signing_alg_values_supported": ["RS256"],
             "scopes_supported": ["openid", "profile", "email"]}
 
 def _b64url(data):
     import base64
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
+def _oidc_key():
+    """RSA key for RS256 ID tokens (Nextcloud requires RS256 + JWKS)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives import serialization
+    key_path = ROOT / "oidc-key.pem"
+    if key_path.exists():
+        return serialization.load_pem_private_key(key_path.read_bytes(), None)
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_path.write_bytes(key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()))
+    try: key_path.chmod(0o600)
+    except Exception: pass
+    return key
+
+def oidc_jwks():
+    try:
+        nums = _oidc_key().public_key().public_numbers()
+        return {"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256",
+                          "kid": "kirranas-1",
+                          "n": _b64url(nums.n.to_bytes((nums.n.bit_length()+7)//8, "big")),
+                          "e": _b64url(nums.e.to_bytes((nums.e.bit_length()+7)//8, "big"))}]}
+    except Exception:
+        return {"keys": []}
+
 def oidc_id_token(client_id, username, base, nonce=""):
-    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
     now = int(time.time())
     payload = _b64url(json.dumps({
         "iss": base, "sub": username, "aud": client_id,
         "iat": now, "exp": now + 3600,
         "preferred_username": username, "name": username,
         "email": username + "@kirranas.local", "nonce": nonce}).encode())
-    secret = next((c["client_secret"] for c in oidc_clients().values()
-                   if c["client_id"] == client_id), "")
-    sig = _b64url(hmac.new(secret.encode(), f"{header}.{payload}".encode(),
-                           hashlib.sha256).digest())
-    return f"{header}.{payload}.{sig}"
-
+    try:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        header = _b64url(json.dumps(
+            {"alg": "RS256", "typ": "JWT", "kid": "kirranas-1"}).encode())
+        signing = f"{header}.{payload}".encode()
+        sig = _b64url(_oidc_key().sign(signing, padding.PKCS1v15(), hashes.SHA256()))
+        return f"{header}.{payload}.{sig}"
+    except Exception:
+        header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+        secret = next((c["client_secret"] for c in oidc_clients().values()
+                       if c["client_id"] == client_id), "")
+        sig = _b64url(hmac.new(secret.encode(), f"{header}.{payload}".encode(),
+                               hashlib.sha256).digest())
+        return f"{header}.{payload}.{sig}"
 def install_default_apps():
     """Default KirraNAS apps: Nextcloud+OnlyOffice (documents/PDF/files)
     and Immich (photos), auto-configured."""
@@ -2581,7 +2615,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/.well-known/openid-configuration":
             return self.send_json(oidc_discovery(base))
         if path == "/oidc/jwks":
-            return self.send_json({"keys": []})
+            return self.send_json(oidc_jwks())
         if path == "/oidc/userinfo":
             token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             username = OIDC_TOKENS.get(token)
