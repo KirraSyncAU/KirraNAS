@@ -58,6 +58,8 @@ openssh-server
 samba
 nfs-kernel-server
 smartmontools
+btrfs-progs
+libpam0g
 rclone
 ffmpeg
 curl
@@ -72,9 +74,10 @@ cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_D
 cat > config/hooks/live/0100-kirranas.hook.chroot <<'EOF'
 #!/bin/sh
 set -e
-id kirranas >/dev/null 2>&1 || useradd --system --home-dir /opt/kirranas \
-  --shell /usr/sbin/nologin kirranas
-chown -R kirranas:kirranas /opt/kirranas
+# Service runs as root (NAS appliance model): storage pools/filesystems
+# and SMB/NFS apply need root. Portal login uses host OS accounts via PAM.
+chown -R root:root /opt/kirranas
+printf '@include common-auth\n@include common-account\n' > /etc/pam.d/kirranas
 cat > /etc/systemd/system/kirranas.service <<'UNIT'
 [Unit]
 Description=KirraNAS dashboard
@@ -82,7 +85,7 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
-User=kirranas
+User=root
 WorkingDirectory=/opt/kirranas
 ExecStart=/usr/bin/python3 /opt/kirranas/app.py --port 8768
 Restart=on-failure
@@ -93,8 +96,22 @@ UNIT
 systemctl enable kirranas docker || true
 mkdir -p /etc/update-motd.d
 cp /opt/kirranas/scripts/kirranas-banner.sh /etc/update-motd.d/99-kirranas || true
-chmod +x /etc/update-motd.d/99-kirranas || true
-printf 'KirraNAS - web portal http://\\4:8768/ (see login banner)\n' > /etc/issue
+chmod +x /etc/update-motd.d/99-kirranas /opt/kirranas/scripts/kirranas-banner.sh || true
+cat > /etc/systemd/system/kirranas-banner.service <<'BANNER'
+[Unit]
+Description=KirraNAS console banner (portal address)
+After=network-online.target
+Wants=network-online.target
+Before=getty@tty1.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/kirranas/scripts/kirranas-banner.sh --issue
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+BANNER
+systemctl enable kirranas-banner || true
+sh /opt/kirranas/scripts/kirranas-banner.sh --issue || true
 # No default credentials: first-boot wizard creates the admin account.
 EOF
 chmod +x config/hooks/live/0100-kirranas.hook.chroot
