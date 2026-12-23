@@ -15,7 +15,12 @@ REPO="KirraSyncAU/KirraNAS"
 PORT="8768"
 BRANCH="${KIRRA_BRANCH:-main}"
 INSTALL_DIR="${KIRRA_INSTALL_DIR:-/opt/$APP}"
-SERVICE_USER="${KIRRA_SERVICE_USER:-$APP}"
+# The service runs as root (NAS appliance model, like CasaOS/Webmin):
+# creating storage pools/filesystems and applying SMB/NFS config need
+# root. Portal login uses host OS accounts via PAM (root / sudo users).
+# Override with KIRRA_SERVICE_USER only if you accept storage/share
+# features being unavailable.
+SERVICE_USER="${KIRRA_SERVICE_USER:-root}"
 WITH_DOCKER="1"
 DRY_RUN=0
 UNINSTALL=0
@@ -77,7 +82,7 @@ uninstall() {
   if command -v systemctl >/dev/null 2>&1; then
     run systemctl disable --now "$APP" 2>/dev/null || true
   fi
-  run rm -f "/etc/systemd/system/$APP.service"
+  run rm -f "/etc/systemd/system/$APP.service" "/etc/systemd/system/$APP-banner.service"
   if command -v systemctl >/dev/null 2>&1; then run systemctl daemon-reload; fi
   if [ "$PURGE" = 1 ]; then
     log "Purging $INSTALL_DIR"
@@ -122,7 +127,7 @@ case "$PKG" in
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar $EXTRA_PKGS ;;
+    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs libpam0g $EXTRA_PKGS ;;
   dnf)
     # shellcheck disable=SC2086
     run dnf install -y -q python3 ca-certificates curl tar $EXTRA_PKGS ;;
@@ -197,11 +202,16 @@ fi
 rm -rf "$KEEP"
 
 # --- Service user + permissions
-if ! id "$SERVICE_USER" >/dev/null 2>&1; then
+if [ "$SERVICE_USER" != "root" ] && ! id "$SERVICE_USER" >/dev/null 2>&1; then
   log "Creating service user $SERVICE_USER"
   run useradd --system --home-dir "$INSTALL_DIR" --shell "$(command -v nologin || echo /usr/sbin/nologin)" "$SERVICE_USER" || true
 fi
-run chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR" || true
+if [ "$SERVICE_USER" = "root" ]; then
+  run chown -R root:root "$INSTALL_DIR" || true
+else
+  run chown -R "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR" || true
+  echo "WARNING: service user is not root — storage pools and share apply will fail."
+fi
 if [ "$WITH_DOCKER" = 1 ] && getent group docker >/dev/null 2>&1; then
   run usermod -aG docker "$SERVICE_USER" || true
 fi
@@ -244,15 +254,51 @@ else
   echo "systemd not running here; start manually: python3 $INSTALL_DIR/app.py --port $PORT"
 fi
 
-# --- Login banner: portal address on console/SSH login
+# --- PAM service so portal login accepts host OS accounts
+log "Installing PAM service (portal login = OS user)"
+if [ "$DRY_RUN" = 1 ]; then
+  echo "[dry-run] write /etc/pam.d/$APP"
+elif [ -d /etc/pam.d ]; then
+  if [ -f /etc/pam.d/common-auth ]; then
+    printf '@include common-auth\n@include common-account\n' > "/etc/pam.d/$APP"
+  elif [ -f /etc/pam.d/system-auth ]; then
+    printf 'auth include system-auth\naccount include system-auth\n' > "/etc/pam.d/$APP"
+  else
+    printf 'auth required pam_unix.so\naccount required pam_unix.so\n' > "/etc/pam.d/$APP"
+  fi
+fi
+
+# --- Login banner: branding + portal address on console before/after login
 log "Installing login banner (portal address)"
 if [ "$DRY_RUN" = 1 ]; then
-  echo "[dry-run] install /etc/update-motd.d/99-kirranas + /etc/issue"
+  echo "[dry-run] install /etc/update-motd.d/99-kirranas + boot banner service + /etc/issue"
 else
   mkdir -p /etc/update-motd.d
   cp "$INSTALL_DIR/scripts/kirranas-banner.sh" /etc/update-motd.d/99-kirranas 2>/dev/null || true
-  chmod +x /etc/update-motd.d/99-kirranas 2>/dev/null || true
-  printf 'KirraNAS - web portal http://\\4:8768/ (see login banner)\n' > /etc/issue
+  chmod +x /etc/update-motd.d/99-kirranas "$INSTALL_DIR/scripts/kirranas-banner.sh" 2>/dev/null || true
+  # Refresh /etc/issue at boot (after network) so the console shows the
+  # KirraNAS OS banner and the real portal address before anyone logs in.
+  cat > "/etc/systemd/system/$APP-banner.service" <<BANNER
+[Unit]
+Description=$APP_NAME console banner (portal address)
+After=network-online.target
+Wants=network-online.target
+Before=getty@tty1.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $INSTALL_DIR/scripts/kirranas-banner.sh --issue
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+BANNER
+  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl enable "$APP-banner" || true
+    systemctl restart "$APP-banner" || true
+  fi
+  sh "$INSTALL_DIR/scripts/kirranas-banner.sh" --issue || true
 fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -266,6 +312,6 @@ $APP_NAME installed.
   Update    : re-run this installer (config/state are preserved)
   Uninstall : sudo bash install.sh --uninstall
 
-First open: create your admin account (no default password).
+Sign in with your OS user (root or a sudo user), or create a portal admin on first open.
 WARNING: LAN only - never port-forward port $PORT without SSL.
 EOF
