@@ -2453,7 +2453,13 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p><label>CasaOS URL<br><input name=casaos size=44 value="__CASAOS__"></label></p>
 <p class=muted>{host} is replaced with this NAS address automatically.</p>
 <button>Save settings</button></form>
-<h3>About</h3><p class=muted>KirraNAS web desktop · LAN-only, do not port-forward · Docker __DOCKER__</p></template>
+<h3>About KirraNAS OS</h3>
+<p class=muted>Open source · No limitations · No subscription · Essential Eight aligned security</p>
+<p>Version <b>0.3.0</b> · Docker __DOCKER__ · LAN-only, do not port-forward</p>
+<p>🌐 GitHub: <a href="https://github.com/KirraSyncAU/KirraNAS" target=_blank style="color:#e8b64c">github.com/KirraSyncAU/KirraNAS</a><br>
+📦 Releases: <a href="https://github.com/KirraSyncAU/KirraNAS/releases" target=_blank style="color:#e8b64c">github.com/KirraSyncAU/KirraNAS/releases</a><br>
+🏢 KirraSyncAU: <a href="https://github.com/KirraSyncAU" target=_blank style="color:#e8b64c">github.com/KirraSyncAU</a></p>
+<p class=muted>Built by Rasel Mahmud (KirraSyncAU) with Arizrah. Upstream apps credited in the App Store; Kirra bundles prewire, never fork.</p></template>
 
 <template id=tpl-profile><h2>My Profile</h2>
 <p class=muted>Signed in as <b>__USER__</b> · session via secure cookie · __HOST__</p>
