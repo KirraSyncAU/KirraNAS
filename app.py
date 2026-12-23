@@ -5,7 +5,7 @@ Overview/storage/shares/users management (config-recorded, snippets for admin
 to apply) and a Docker Compose app store. We do not recreate Immich,
 Jellyfin, Nextcloud or OnlyOffice — KirraNAS installs and manages them.
 """
-import argparse, collections, hashlib, hmac, html, json, os, secrets, shutil, socket, subprocess, sys, threading, time
+import argparse, collections, hashlib, hmac, html, json, os, re, secrets, shlex, shutil, socket, subprocess, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -344,32 +344,86 @@ def detect_disks():
         return out
     except Exception as ex:
         return [{"name":"error","model":str(ex),"size":"","serial":"","health":""}]
-def pool_commands(form):
-    name=form.get("pool",[""])[0].strip(); fs=form.get("fs",["btrfs"])[0]; raid=form.get("raid",["single"])[0]
-    disks=[d.strip() for d in form.get("disks",[""])[0].split(",") if d.strip()]
-    mount=form.get("mountpoint",["/srv/"+name])[0].strip()
-    if not name or not disks: return None,"pool name and disks required"
-    devs=["/dev/"+d.lstrip("/dev/") for d in disks]
-    if fs=="zfs":
-        mode="" if raid=="single" else ("mirror" if raid=="mirror" else ("raidz1" if raid in("raidz1","raid5") else "mirror"))
-        cmd=f"zpool create -f {name} {mode} {' '.join(devs)}".replace("  "," ")+f" && zfs set mountpoint={mount} {name}"
-    elif fs=="btrfs":
-        prof={"single":"single","mirror":"raid1","raid5":"raid5","raidz1":"raid5","raid10":"raid10"}.get(raid,"single")
-        cmd=f"mkfs.btrfs -f -L {name} -d {prof} -m {prof} {' '.join(devs)} && mkdir -p {mount} && mount {' '.join(devs[:1])} {mount}"
+# Pool inputs end up in root disk-formatting commands, so every field is
+# strictly validated against an allowlist before any command is built, and
+# commands run as argv lists — never through a shell.
+_POOL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
+_DISK_RE = re.compile(r"^(?:sd[a-z]+|hd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|mmcblk\d+)$")
+_MOUNT_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9/_.-]*$")
+
+def pool_plan(form):
+    """Validate pool form input and return (steps, display, error).
+
+    steps is a list of argv lists to execute in order; display is the same
+    plan as one shell-quoted string for the UI, demo mode and audit log.
+    """
+    name = form.get("pool", [""])[0].strip()
+    fs = form.get("fs", ["btrfs"])[0].strip().lower()
+    raid = form.get("raid", ["single"])[0].strip().lower()
+    disks = [d.strip() for d in form.get("disks", [""])[0].split(",") if d.strip()]
+    mount = form.get("mountpoint", [""])[0].strip() or ("/srv/" + name)
+    if not name or not disks:
+        return None, None, "pool name and disks required"
+    if not _POOL_NAME_RE.match(name):
+        return None, None, "pool name must start with a letter and contain only letters, digits, '-' or '_' (max 32 chars)"
+    if fs not in ("zfs", "btrfs", "ext4"):
+        return None, None, "filesystem must be zfs, btrfs or ext4"
+    if raid not in ("single", "mirror", "raidz1", "raid5", "raid10"):
+        return None, None, "raid level must be single, mirror, raidz1, raid5 or raid10"
+    for d in disks:
+        if not _DISK_RE.match(d):
+            return None, None, f"invalid disk name: {d!r} (expected e.g. sdb, nvme0n1)"
+    if len(set(disks)) != len(disks):
+        return None, None, "duplicate disks listed"
+    if raid in ("mirror", "raid10") and len(disks) < 2:
+        return None, None, f"{raid} needs at least 2 disks"
+    if raid in ("raidz1", "raid5") and len(disks) < 3:
+        return None, None, f"{raid} needs at least 3 disks"
+    if not _MOUNT_RE.match(mount) or ".." in mount.split("/"):
+        return None, None, "mountpoint must be an absolute path like /srv/poolname"
+    devs = ["/dev/" + d for d in disks]
+    if fs == "zfs":
+        mode = {"single": [], "mirror": ["mirror"], "raidz1": ["raidz1"],
+                "raid5": ["raidz1"], "raid10": ["mirror"]}[raid]
+        steps = [["zpool", "create", "-f", name] + mode + devs,
+                 ["zfs", "set", f"mountpoint={mount}", name]]
+    elif fs == "btrfs":
+        prof = {"single": "single", "mirror": "raid1", "raid5": "raid5",
+                "raidz1": "raid5", "raid10": "raid10"}[raid]
+        steps = [["mkfs.btrfs", "-f", "-L", name, "-d", prof, "-m", prof] + devs,
+                 ["mkdir", "-p", mount],
+                 ["mount", devs[0], mount]]
     else:
-        cmd=f"mkfs.ext4 -F -L {name} {devs[0]} && mkdir -p {mount} && mount {devs[0]} {mount}"
-    return cmd,None
+        steps = [["mkfs.ext4", "-F", "-L", name, devs[0]],
+                 ["mkdir", "-p", mount],
+                 ["mount", devs[0], mount]]
+    display = " && ".join(" ".join(shlex.quote(a) for a in step) for step in steps)
+    return steps, display, None
+
+def pool_commands(form):
+    """Backwards-compatible wrapper: (display command, error)."""
+    _steps, display, err = pool_plan(form)
+    return display, err
+
 def create_pool(form):
-    cmd,err=pool_commands(form)
-    if err: return {"ok":False,"error":err}
-    name=form.get("pool",[""])[0].strip()
-    if form.get("confirm",[""])[0].strip()!=name:
-        return {"ok":False,"error":f"Type pool name '{name}' to confirm destructive format"}
-    audit("pool.create",cmd)
-    if DEMO: return {"ok":True,"message":"DEMO simulated, nothing formatted. Command would be:\n"+cmd}
-    if os.geteuid()!=0: return {"ok":False,"error":"root required. Command:\n"+cmd}
-    r=subprocess.run(["bash","-c",cmd],capture_output=True,text=True,timeout=600)
-    return {"ok":r.returncode==0,"message":(r.stdout+r.stderr).strip()[:2000] or cmd}
+    steps, cmd, err = pool_plan(form)
+    if err:
+        return {"ok": False, "error": err}
+    name = form.get("pool", [""])[0].strip()
+    if form.get("confirm", [""])[0].strip() != name:
+        return {"ok": False, "error": f"Type pool name '{name}' to confirm destructive format"}
+    audit("pool.create", cmd)
+    if DEMO:
+        return {"ok": True, "message": "DEMO simulated, nothing formatted. Command would be:\n" + cmd}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "root required. Command:\n" + cmd}
+    out = []
+    for step in steps:
+        r = subprocess.run(step, capture_output=True, text=True, timeout=600)
+        out.append((r.stdout + r.stderr).strip())
+        if r.returncode != 0:
+            return {"ok": False, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
+    return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
 
 def system_links():
     defaults = {"webmin": "https://{host}:10000", "cockpit": "https://{host}:9090",
