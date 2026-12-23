@@ -127,7 +127,7 @@ case "$PKG" in
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs libpam0g $EXTRA_PKGS ;;
+    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs libpam0g $EXTRA_PKGS ;;
   dnf)
     # shellcheck disable=SC2086
     run dnf install -y -q python3 ca-certificates curl tar $EXTRA_PKGS ;;
