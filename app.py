@@ -5,7 +5,7 @@ Overview/storage/shares/users management (config-recorded, snippets for admin
 to apply) and a Docker Compose app store. We do not recreate Immich,
 Jellyfin, Nextcloud or OnlyOffice — KirraNAS installs and manages them.
 """
-import argparse, collections, hashlib, hmac, html, json, os, re, secrets, shlex, shutil, socket, subprocess, sys, threading, time
+import argparse, collections, ctypes, grp, hashlib, hmac, html, json, os, pwd, re, secrets, shlex, shutil, socket, subprocess, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -141,7 +141,8 @@ def overview():
             "mem_pct": mem_pct, "history": list(HISTORY),
             "mem_total": mem_total, "mem_used": (mem_total - mem_avail) if mem_total and mem_avail else None,
             "uptime_s": uptime, "volumes": vols,
-            "docker": bool(shutil.which("docker")), "demo": DEMO}
+            "docker": bool(shutil.which("docker")), "demo": DEMO,
+            "privilege": privilege_status()}
 
 def fmt_bytes(n):
     if n is None: return "—"
@@ -219,6 +220,120 @@ def add_user(form):
 
 # --- v2: auth, audit, bundles, real shares ---
 SESSIONS={}
+
+# --- OS user sync (Webmin-style): portal login uses host accounts via PAM.
+# The service itself must run as root for storage/share management; the
+# installer sets that up. Portal-only config admin remains as a fallback
+# when PAM is unavailable (e.g. demo/dev machines).
+ADMIN_GROUPS = ("sudo", "admin", "wheel")
+
+def privilege_status():
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+    try:
+        username = pwd.getpwuid(euid).pw_name if euid is not None else ""
+    except Exception:
+        username = ""
+    return {"euid": euid, "username": username, "is_root": euid == 0,
+            "storage_ready": euid == 0}
+
+def user_groups(username):
+    groups = set()
+    try:
+        pw = pwd.getpwnam(username)
+        groups.add(grp.getgrgid(pw.pw_gid).gr_name)
+    except Exception:
+        pass
+    for g in grp.getgrall():
+        if username in g.gr_mem:
+            groups.add(g.gr_name)
+    return groups
+
+def host_user_role(username):
+    """'admin' for root/sudo-group host users, 'user' for other host
+    accounts, None if the account does not exist on the host."""
+    try:
+        pw = pwd.getpwnam(username)
+    except KeyError:
+        return None
+    if pw.pw_uid == 0 or user_groups(username) & set(ADMIN_GROUPS):
+        return "admin"
+    return "user"
+
+def pam_authenticate(username, password, service="kirranas"):
+    """Verify a host account password through PAM (libpam via ctypes).
+
+    Returns True/False, or None when PAM is unavailable on this machine.
+    """
+    try:
+        libpam = ctypes.CDLL("libpam.so.0")
+        libc = ctypes.CDLL("libc.so.6")
+        libc.calloc.restype = ctypes.c_void_p
+        libc.strdup.restype = ctypes.c_void_p
+    except OSError:
+        return None
+
+    class PamMessage(ctypes.Structure):
+        _fields_ = [("msg_style", ctypes.c_int), ("msg", ctypes.c_char_p)]
+
+    class PamResponse(ctypes.Structure):
+        _fields_ = [("resp", ctypes.c_char_p), ("resp_retcode", ctypes.c_int)]
+
+    conv_func_type = ctypes.CFUNCTYPE(
+        ctypes.c_int, ctypes.c_int,
+        ctypes.POINTER(ctypes.POINTER(PamMessage)),
+        ctypes.POINTER(ctypes.POINTER(PamResponse)), ctypes.c_void_p)
+
+    # Keep references alive until pam_end: PAM frees the responses itself.
+    holder = {}
+
+    def _conv(num_msg, msg, resp, _appdata):
+        # PAM frees both the response array and each resp string, so both
+        # must come from malloc/calloc/strdup — not Python-owned memory.
+        raw = libc.calloc(num_msg, ctypes.sizeof(PamResponse))
+        if not raw:
+            return 19  # PAM_BUF_ERR
+        responses = ctypes.cast(raw, ctypes.POINTER(PamResponse))
+        for i in range(num_msg):
+            style = msg[i].contents.msg_style
+            text = password.encode() if style == 1 else b""
+            responses[i].resp = ctypes.cast(libc.strdup(text), ctypes.c_char_p)
+            responses[i].resp_retcode = 0
+        resp[0] = responses
+        return 0
+
+    class PamConv(ctypes.Structure):
+        _fields_ = [("conv", conv_func_type), ("appdata_ptr", ctypes.c_void_p)]
+
+    conv = PamConv(conv_func_type(_conv), None)
+    handle = ctypes.c_void_p()
+    if libpam.pam_start(service.encode(), username.encode(),
+                        ctypes.byref(conv), ctypes.byref(handle)) != 0:
+        return None
+    try:
+        if libpam.pam_authenticate(handle, 0) != 0:
+            return False
+        return libpam.pam_acct_mgmt(handle, 0) == 0
+    finally:
+        libpam.pam_end(handle, 0)
+
+def authenticate(username, password):
+    """Return (role, source) or (None, None).
+
+    Host accounts first (PAM), then the portal-only config admin fallback.
+    """
+    role = host_user_role(username)
+    if role:
+        result = pam_authenticate(username, password)
+        if result:
+            return role, "host"
+        if result is False:
+            return None, None
+        # PAM unavailable: fall through to config admin.
+    rec = config().get("admin")
+    if rec and username == rec.get("username") and check_pw(password, rec):
+        return "admin", "portal"
+    return None, None
+
 def hash_pw(pw,salt=None):
     salt=salt or secrets.token_hex(16)
     h=hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(salt),200000).hex()
@@ -327,7 +442,9 @@ def apply_smb_shares():
         subprocess.run(["smbcontrol","all","reload-config"],capture_output=True,timeout=20)
         return "Samba config written and reload requested."
     except Exception as ex:
-        return f"Samba apply needs root/samba: {ex}. Snippet:\n{text}"
+        return (f"Samba apply failed ({ex}). The KirraNAS service must run as root "
+                f"to write /etc/samba — reinstall/update with install.sh, which sets "
+                f"that up. Snippet:\n{text}")
 
 # --- storage disk setup ---
 def detect_disks():
@@ -416,7 +533,7 @@ def create_pool(form):
     if DEMO:
         return {"ok": True, "message": "DEMO simulated, nothing formatted. Command would be:\n" + cmd}
     if os.geteuid() != 0:
-        return {"ok": False, "error": "root required. Command:\n" + cmd}
+        return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot create filesystems. Reinstall/update with install.sh (service runs as root, portal login uses your OS account). Command:\n" + cmd}
     out = []
     for step in steps:
         r = subprocess.run(step, capture_output=True, text=True, timeout=600)
@@ -531,7 +648,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 #toast{position:fixed;right:16px;bottom:64px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
 @media(max-width:760px){#desktop{left:0;padding:14px 14px 70px 82px}.win.max{left:78px}}
 </style></head><body>
-<div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO__
+<div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____PRIV__
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
@@ -720,6 +837,8 @@ refresh();setInterval(refresh,10000);
     mem_pct = round(ov["mem_used"] / ov["mem_total"] * 100) if ov.get("mem_total") and ov.get("mem_used") else 0
     repl = {"__HOST__": e(ov["hostname"]), "__USER__": e(username),
             "__DEMO__": "<span class=pill>DEMO</span>" if DEMO else "",
+            "__PRIV__": ("" if DEMO or ov["privilege"]["is_root"] else
+                         "<span class=pill style='background:#7a1f2b' title='Storage pools and share apply need the service running as root. Reinstall/update with install.sh.'>⚠ not running as root — storage/share changes will fail</span>"),
             "__CPU__": str(ov["cpu_pct"] if ov["cpu_pct"] is not None else "—"),
             "__CORES__": str(ov["cores"]), "__MEMUSED__": fmt_bytes(ov["mem_used"]),
             "__MEMTOTAL__": fmt_bytes(ov["mem_total"]), "__MEMPCT__": str(mem_pct),
@@ -745,14 +864,21 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(obj).encode()
         self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-    def authed(self):
-        if DEMO: return True
+    def session(self):
         c=SimpleCookie(self.headers.get("Cookie",""))
         tok=c["kirranas_session"].value if "kirranas_session" in c else ""
-        return tok in SESSIONS
+        return SESSIONS.get(tok)
+    def authed(self):
+        if DEMO: return True
+        return self.session() is not None
     def login_page(self,setup=False,err=""):
         title="Create admin account" if setup else "KirraNAS login"
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px}}button{{background:#e8b64c;border:0;font-weight:700}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><h1>{title}</h1><p>{err}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
+        hint=("Create a portal admin account. You can also sign in with your "
+              "Debian/Ubuntu user (root or a sudo user) once the service runs as root."
+              if setup else
+              "Sign in with your Debian/Ubuntu user (root or a sudo user), "
+              "or your portal admin account.")
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><h1>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
@@ -760,13 +886,12 @@ class Handler(BaseHTTPRequestHandler):
             c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""; SESSIONS.pop(tok,None)
             self.send_response(302);self.send_header("Location","/login");self.end_headers();return
         if not DEMO and path not in ("/login","/setup","/icon.webp"):
-            if not admin_rec(): return self.login_page(setup=True)
             if not self.authed(): return self.login_page()
         if path in ("/login","/setup"):
-            return self.login_page(setup=not admin_rec() and not DEMO)
+            return self.login_page(setup=path=="/setup" and not admin_rec() and not DEMO)
         if path == "/":
-            c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""
-            body = page(SESSIONS.get(tok, "admin")).encode()
+            sess = self.session() or {}
+            body = page(sess.get("username", "admin")).encode()
             self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         elif path == "/icon.webp":
@@ -779,6 +904,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "no icon"}, 404)
         elif path == "/api/overview":
             self.send_json(overview())
+        elif path == "/api/system":
+            self.send_json({"privilege": privilege_status(),
+                            "session": self.session() if not DEMO else
+                            {"username": "demo", "role": "admin", "source": "demo"}})
         elif path == "/api/profile":
             self.send_json(profile())
         elif path == "/api/disks":
@@ -798,9 +927,11 @@ class Handler(BaseHTTPRequestHandler):
             if path0=="/setup" and not cfg.get("admin"):
                 if len(pw)<8: return self.login_page(True,"Password at least 8 characters")
                 cfg["admin"]={"username":user,**hash_pw(pw)}; save_json(CONFIG_PATH,cfg); audit("admin.setup",user)
-            rec=cfg.get("admin")
-            if rec and user==rec["username"] and check_pw(pw,rec):
-                tok=secrets.token_urlsafe(32); SESSIONS[tok]=user; audit("login",user)
+            role, source = authenticate(user, pw)
+            if role:
+                tok=secrets.token_urlsafe(32)
+                SESSIONS[tok]={"username":user,"role":role,"source":source}
+                audit("login",f"{user} ({source},{role})")
                 self.send_response(302);self.send_header("Location","/");self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
             return self.login_page(False,"Invalid login")
         if not DEMO and not self.authed():
