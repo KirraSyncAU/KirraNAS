@@ -1601,6 +1601,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 .pickercard{background:#241a45;border:1px solid #e8b64c;border-radius:16px;padding:18px;width:min(640px,92vw);max-height:84vh;overflow:auto}
 .pickrow{display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #3a2a6a;cursor:pointer}
 .pickrow:hover{background:rgba(255,255,255,.05)}
+
 </style></head><body>
 <div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____PRIV__
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
@@ -1645,7 +1646,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
 <button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
-<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+'/','_blank')">🏠 CasaOS ↗</button>
+<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':3868/','_blank')">🏠 CasaOS ↗</button>
 </div>
 </main>
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
@@ -2303,16 +2304,7 @@ class Handler(BaseHTTPRequestHandler):
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
               "or your portal admin account.")
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}.fmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px;margin-top:12px}
-.fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
-.fmitem:hover{border-color:#e8b64c}.fmitem .ic{font-size:38px;display:block}
-.fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
-.crumbs a{color:#e8b64c;text-decoration:none;cursor:pointer}
-.picker{position:fixed;inset:0;background:rgba(5,2,16,.7);z-index:950;display:grid;place-items:center}
-.pickercard{background:#241a45;border:1px solid #e8b64c;border-radius:16px;padding:18px;width:min(640px,92vw);max-height:84vh;overflow:auto}
-.pickrow{display:flex;justify-content:space-between;padding:8px;border-bottom:1px solid #3a2a6a;cursor:pointer}
-.pickrow:hover{background:rgba(255,255,255,.05)}
-</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
