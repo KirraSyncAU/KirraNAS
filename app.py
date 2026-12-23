@@ -3311,7 +3311,7 @@ class Handler(BaseHTTPRequestHandler):
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
               "or your portal admin account.")
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button><script>document.querySelectorAll('input[type=password]').forEach(i=>{{
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'+('?next='+__import__('urllib.parse',fromlist=['quote']).quote(__import__('urllib.parse',fromlist=['parse_qs']).parse_qs(__import__('urllib.parse',fromlist=['urlparse']).urlparse(self.path).query).get('next',[''])[0],safe='') if 'next=' in self.path else '')}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button><script>document.querySelectorAll('input[type=password]').forEach(i=>{{
  const b=document.createElement('button');b.type='button';b.textContent='👁';
  b.title='Show/hide password';b.style.cssText='width:auto;position:absolute;right:8px;top:50%;transform:translateY(-50%);margin:0;padding:4px 8px;background:transparent';
  const w=document.createElement('div');w.style.cssText='position:relative;margin:10px 0';
@@ -3365,7 +3365,10 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
                 return self.send_json({"error": "invalid_client"}, 400)
             sess = self.session()
             if not DEMO and not sess:
-                self.send_response(302); self.send_header("Location", "/login"); self.end_headers(); return
+                from urllib.parse import quote as _q
+                self.send_response(302)
+                self.send_header("Location", "/login?next="+_q(self.path,safe=""))
+                self.end_headers(); return
             username = (sess or {}).get("username", "admin")
             code = secrets.token_urlsafe(24)
             OIDC_CODES[code] = {"username": username,
@@ -3516,7 +3519,10 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
                 tok=secrets.token_urlsafe(32)
                 SESSIONS[tok]={"username":user,"role":role,"source":source,"exp":time.time()+12*3600}
                 audit("login",f"{user} ({source},{role})")
-                self.send_response(302);self.send_header("Location","/");self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
+                from urllib.parse import parse_qs as _pq2
+                nxt=_pq2(urlparse(self.path).query).get("next",["/"])[0]
+                if not nxt.startswith("/oidc/"): nxt="/"
+                self.send_response(302);self.send_header("Location",nxt);self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
             return self.login_page(False,"Invalid login")
         if path0 == "/oidc/token":
             length=int(self.headers.get("Content-Length",0))
