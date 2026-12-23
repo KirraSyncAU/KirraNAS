@@ -154,7 +154,8 @@ def fmt_bytes(n):
 
 def smb_snippet(share):
     return (f"[{share['name']}]\n   path = {share['path']}\n   browseable = yes\n"
-            f"   read only = {'yes' if share.get('readonly') else 'no'}\n   guest ok = no\n")
+            f"   read only = {'yes' if share.get('readonly') else 'no'}\n   guest ok = no\n"
+            "   server signing = mandatory\n   smb encrypt = desired\n")
 
 def nfs_snippet(share):
     mode = "ro" if share.get("readonly") else "rw"
@@ -697,6 +698,16 @@ def system_action(form):
         if form.get("confirm", [""])[0].strip() != action:
             return {"ok": False, "error": f"Type {action} to confirm"}
         return _run_steps([["systemctl", action]], f"system.{action}", "")
+    if action == "auto-updates":
+        if DEMO: return {"ok": True, "message": "DEMO: auto security updates on"}
+        steps=[["apt-get","install","-y","unattended-upgrades"],
+               ["bash","-lc","printf 'APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n' > /etc/apt/apt.conf.d/20auto-upgrades"],
+               ["systemctl","enable","--now","unattended-upgrades"]]
+        return _run_steps(steps,"system.auto-updates","Automatic security updates enabled (Essential Eight patching).")
+    if action == "audit-export":
+        entries=config().get("audit",[])[-500:]
+        lines=[f"{e.get('t')} {e.get('action')} {e.get('detail','')}" for e in entries]
+        return {"ok": True, "message": "\n".join(lines) or "Audit log empty."}
     if action == "sessions":
         if DEMO:
             return {"ok": True, "message": "admin tty1"}
@@ -1094,6 +1105,7 @@ def create_custom_yaml(form):
 
 # --- v2: auth, audit, bundles, real shares ---
 SESSIONS={}
+LOGIN_FAILS={}  # (user,ip) -> [count, lock_until]
 
 # --- OS user sync (Webmin-style): portal login uses host accounts via PAM.
 # The service itself must run as root for storage/share management; the
@@ -1300,6 +1312,123 @@ def totp_action(form, username):
         return {"ok":True,"message":"Two-factor authentication disabled."}
     rec=secrets_map.get(username)
     return {"ok":True,"enabled":bool(rec and rec.get("enabled"))}
+
+
+# --- Passkeys (WebAuthn, ES256) ---
+PASSKEY_CHALLENGES={}
+def _b64u(b):
+    import base64 as _b
+    return _b.urlsafe_b64encode(b).decode().rstrip("=")
+def _b64ud(s):
+    import base64 as _b
+    return _b.urlsafe_b64decode(s+"="*(-len(s)%4))
+def _cbor(data, pos=0):
+    """Minimal CBOR decoder for attestation objects / COSE keys."""
+    ib=data[pos]; pos+=1; major=ib>>5; ai=ib&31
+    if ai<24: val=ai
+    elif ai==24: val=data[pos]; pos+=1
+    elif ai==25: val=int.from_bytes(data[pos:pos+2],"big"); pos+=2
+    elif ai==26: val=int.from_bytes(data[pos:pos+4],"big"); pos+=4
+    elif ai==27: val=int.from_bytes(data[pos:pos+8],"big"); pos+=8
+    else: raise ValueError("cbor ai")
+    if major==0: return val,pos
+    if major==1: return -1-val,pos
+    if major==2: return data[pos:pos+val],pos+val
+    if major==3: return data[pos:pos+val].decode(),pos+val
+    if major==4:
+        out=[]
+        for _ in range(val):
+            v,pos=_cbor(data,pos); out.append(v)
+        return out,pos
+    if major==5:
+        out={}
+        for _ in range(val):
+            k,pos=_cbor(data,pos); v,pos=_cbor(data,pos); out[k]=v
+        return out,pos
+    if major==7:
+        return {20:False,21:True,22:None}.get(ai,val),pos
+    raise ValueError("cbor major")
+
+def passkey_register_options(username, host):
+    chal=secrets.token_bytes(32)
+    PASSKEY_CHALLENGES[username]={"chal":chal,"exp":time.time()+300}
+    return {"challenge":_b64u(chal),
+            "rp":{"name":"KirraNAS OS","id":host.split(":")[0]},
+            "user":{"id":_b64u(username.encode()),"name":username,
+                    "displayName":username},
+            "pubKeyCredParams":[{"type":"public-key","alg":-7}],
+            "authenticatorSelection":{"residentKey":"preferred",
+                                      "userVerification":"preferred"},
+            "timeout":60000,"attestation":"none"}
+
+def passkey_register_verify(username, payload):
+    rec=PASSKEY_CHALLENGES.pop(username,None)
+    if not rec or rec["exp"]<time.time():
+        return {"ok":False,"error":"Challenge expired, try again."}
+    import hashlib as _h, json as _j
+    client=_j.loads(_b64ud(payload["clientDataJSON"]))
+    if _b64ud(client["challenge"])!=rec["chal"]:
+        return {"ok":False,"error":"Challenge mismatch."}
+    att,_=_cbor(_b64ud(payload["attestationObject"]))
+    auth=att["authData"]
+    if not (auth[32]&0x40):
+        return {"ok":False,"error":"No attested credential data."}
+    cred_len=int.from_bytes(auth[53:55],"big")
+    cred_id=auth[55:55+cred_len]
+    cose,_=_cbor(auth,55+cred_len)
+    x,y=cose[-2],cose[-3]
+    cfg=config(); keys=cfg.setdefault("passkeys",{}).setdefault(username,[])
+    keys.append({"id":_b64u(cred_id),"x":_b64u(x),"y":_b64u(y),
+                 "created":time.strftime("%Y-%m-%d")})
+    save_json(CONFIG_PATH,cfg); audit("passkey.register",username)
+    return {"ok":True,"message":"Passkey registered for "+username}
+
+def passkey_auth_options(username, host):
+    cfg=config(); keys=cfg.get("passkeys",{}).get(username,[])
+    if not keys: return {"ok":False,"error":"No passkey for this user."}
+    chal=secrets.token_bytes(32)
+    PASSKEY_CHALLENGES["auth:"+username]={"chal":chal,"exp":time.time()+300}
+    return {"ok":True,"challenge":_b64u(chal),"rpId":host.split(":")[0],
+            "allowCredentials":[{"type":"public-key","id":k["id"]} for k in keys],
+            "userVerification":"preferred","timeout":60000}
+
+def passkey_auth_verify(username, payload):
+    rec=PASSKEY_CHALLENGES.pop("auth:"+username,None)
+    if not rec or rec["exp"]<time.time():
+        return None
+    import hashlib as _h, json as _j
+    client_raw=_b64ud(payload["clientDataJSON"])
+    client=_j.loads(client_raw)
+    if _b64ud(client["challenge"])!=rec["chal"]:
+        return None
+    cfg=config(); keys=cfg.get("passkeys",{}).get(username,[])
+    key=next((k for k in keys if k["id"]==payload["id"]),None)
+    if not key: return None
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+        pub=ec.EllipticCurvePublicNumbers(
+            int.from_bytes(_b64ud(key["x"]),"big"),
+            int.from_bytes(_b64ud(key["y"]),"big"),ec.SECP256R1()).public_key()
+        auth=_b64ud(payload["authenticatorData"])
+        sig=_b64ud(payload["signature"])
+        pub.verify(sig,auth+_h.sha256(client_raw).digest(),
+                   ec.ECDSA(hashes.SHA256()))
+    except Exception:
+        return None
+    role="admin" if username in ("root",) or _is_admin_user(username) else "user"
+    audit("passkey.login",username)
+    return role
+
+def _is_admin_user(username):
+    try:
+        import pwd
+        groups={g.gr_name for g in __import__("grp").getgrall()
+                if username in g.gr_mem}
+        return bool(groups & {"sudo","admin","wheel"})
+    except Exception:
+        return username=="admin"
 
 def change_password(form):
     if DEMO: return {"ok": True, "message": "Demo: password not changed."}
@@ -1654,7 +1783,10 @@ def pool_plan(form):
     if fs == "zfs":
         mode = {"single": [], "mirror": ["mirror"], "raidz1": ["raidz1"],
                 "raid5": ["raidz1"], "raid10": ["mirror"]}[raid]
-        steps = [["zpool", "create", "-f", "-O", "compression=lz4",
+        enc = form.get("encrypt", [""])[0] == "1"
+        steps = [["zpool", "create", "-f", "-O", "compression=lz4"] +
+                 (["-O", "encryption=aes-256-gcm", "-O", "keyformat=passphrase",
+                   "-O", "keylocation=prompt"] if enc else []) + [
                    "-O", "atime=off", "-O", f"mountpoint={mount}", name] + mode + devs]
     elif fs == "btrfs":
         prof = {"single": "single", "mirror": "raid1", "raid5": "raid5",
@@ -2127,17 +2259,30 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p><input id=totpCode inputmode=numeric placeholder="6-digit code">
 <button type=button onclick="totpEnable()">Enable with code</button>
 <button type=button onclick="totpDisable()">Disable</button></p>
-<pre id=totpOut></pre></div></template>
+<pre id=totpOut></pre></div>
+<h3>Passkey</h3>
+<p class=muted>Sign in with fingerprint, face or device PIN — no password typing. Works over HTTPS on this NAS address.</p>
+<button type=button onclick="passkeyRegister()">Register passkey</button></template>
 
 <template id=tpl-audit><h2>Audit Log</h2><pre>__AUDIT__</pre></template>
 
 <script>
 let zTop=300, winSeq=0; const wins={};
-async function totpSetup(){const r=await api('/api/2fa',{action:'setup'});
+function b64uToBuf(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer;}
+function bufToB64u(buf){const u=new Uint8Array(buf);let b='';u.forEach(c=>b+=String.fromCharCode(c));return btoa(b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+async function passkeyRegister(){try{
+ const o=await post('/api/passkey/register-options',{});
+ o.challenge=b64uToBuf(o.challenge);o.user.id=b64uToBuf(o.user.id);
+ const cred=await navigator.credentials.create({publicKey:o});
+ const payload={id:cred.id,clientDataJSON:bufToB64u(cred.response.clientDataJSON),
+  attestationObject:bufToB64u(cred.response.attestationObject)};
+ const r=await post('/api/passkey/register-verify',{payload:JSON.stringify(payload)});
+ toast(r.message||r.error,!r.ok);}catch(e){toast('Passkey: '+e.message,true);}}
+async function totpSetup(){const r=await post('/api/2fa',{action:'setup'});
  document.getElementById('totpOut').textContent=r.ok?('Secret: '+r.secret+'\n'+r.otpauth+'\n'+r.message):r.error;}
-async function totpEnable(){const r=await api('/api/2fa',{action:'enable',code:document.getElementById('totpCode').value});
+async function totpEnable(){const r=await post('/api/2fa',{action:'enable',code:document.getElementById('totpCode').value});
  document.getElementById('totpOut').textContent=r.message||r.error;}
-async function totpDisable(){const r=await api('/api/2fa',{action:'disable',code:document.getElementById('totpCode').value});
+async function totpDisable(){const r=await post('/api/2fa',{action:'disable',code:document.getElementById('totpCode').value});
  document.getElementById('totpOut').textContent=r.message||r.error;}
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
@@ -2769,7 +2914,10 @@ class Handler(BaseHTTPRequestHandler):
     def session(self):
         c=SimpleCookie(self.headers.get("Cookie",""))
         tok=c["kirranas_session"].value if "kirranas_session" in c else ""
-        return SESSIONS.get(tok)
+        sess=SESSIONS.get(tok)
+        if sess and sess.get("exp",0)<time.time():
+            SESSIONS.pop(tok,None); return None
+        return sess
     def authed(self):
         if DEMO: return True
         return self.session() is not None
@@ -2780,7 +2928,26 @@ class Handler(BaseHTTPRequestHandler):
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
               "or your portal admin account.")
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button></form></body></html>""".encode()
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button>
+<button type=button onclick=passkeyLogin()>🔑 Sign in with passkey</button></form>
+<script>
+function b64uToBuf(s){{s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer;}}
+function bufToB64u(buf){{const u=new Uint8Array(buf);let b='';u.forEach(c=>b+=String.fromCharCode(c));return btoa(b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}}
+async function passkeyLogin(){{const user=document.querySelector('[name=username]').value;
+ if(!user){{alert('Enter your username first');return;}}
+ try{{const r=await fetch('/api/passkey/auth-options',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{username:user}})}});
+ const o=await r.json();if(!o.ok){{alert(o.error);return;}}
+ o.challenge=b64uToBuf(o.challenge);
+ o.allowCredentials=o.allowCredentials.map(c=>({{type:c.type,id:b64uToBuf(c.id)}}));
+ const cred=await navigator.credentials.get({{publicKey:o}});
+ const payload={{username:user,id:cred.id,
+  clientDataJSON:bufToB64u(cred.response.clientDataJSON),
+  authenticatorData:bufToB64u(cred.response.authenticatorData),
+  signature:bufToB64u(cred.response.signature)}};
+ const v=await fetch('/api/passkey/auth-verify',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(payload)}});
+ if(v.ok)location.href='/';else alert('Passkey verification failed');
+ }}catch(e){{alert('Passkey: '+e.message);}}}}
+</script></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
@@ -2938,7 +3105,19 @@ class Handler(BaseHTTPRequestHandler):
             if path0=="/setup" and not cfg.get("admin"):
                 if len(pw)<8: return self.login_page(True,"Password at least 8 characters")
                 cfg["admin"]={"username":user,**hash_pw(pw)}; save_json(CONFIG_PATH,cfg); audit("admin.setup",user)
+            ip=self.client_address[0]
+            fails=LOGIN_FAILS.get((user,ip),[0,0])
+            if fails[1]>time.time():
+                return self.login_page(False,"Too many failed attempts. Try again in a few minutes.")
             role, source = authenticate(user, pw)
+            if not role:
+                fails[0]+=1
+                if fails[0]>=5:
+                    fails[1]=time.time()+300; fails[0]=0
+                    audit("login.lockout",f"{user} from {ip}")
+                LOGIN_FAILS[(user,ip)]=fails
+            else:
+                LOGIN_FAILS.pop((user,ip),None)
             if role:
                 totp_rec=config().get("totp",{}).get(user)
                 if totp_rec and totp_rec.get("enabled") and not totp_valid(
@@ -2946,7 +3125,7 @@ class Handler(BaseHTTPRequestHandler):
                     audit("login.2fa-failed", user)
                     return self.login_page(False,"Enter your 6-digit authenticator code")
                 tok=secrets.token_urlsafe(32)
-                SESSIONS[tok]={"username":user,"role":role,"source":source}
+                SESSIONS[tok]={"username":user,"role":role,"source":source,"exp":time.time()+12*3600}
                 audit("login",f"{user} ({source},{role})")
                 self.send_response(302);self.send_header("Location","/");self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
             return self.login_page(False,"Invalid login")
@@ -2973,6 +3152,28 @@ class Handler(BaseHTTPRequestHandler):
             base=f"{scheme}://{self.headers.get('Host','localhost')}"
             return self.send_json({"access_token":token,"token_type":"Bearer",
                 "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base,rec.get("nonce",""),rec.get("role","user"))})
+        if path0 in ("/api/passkey/auth-options","/api/passkey/auth-verify"):
+            length=int(self.headers.get("Content-Length",0))
+            import json as _j
+            payload=_j.loads(self.rfile.read(length) or b"{}")
+            user=payload.get("username","").strip()
+            if path0.endswith("auth-options"):
+                return self.send_json(passkey_auth_options(
+                    user,self.headers.get("Host","localhost")))
+            role=passkey_auth_verify(user,payload)
+            if not role:
+                return self.send_json({"ok":False,"error":"Passkey verification failed"},401)
+            tok=secrets.token_urlsafe(32)
+            SESSIONS[tok]={"username":user,"role":role,"source":"passkey",
+                           "exp":time.time()+12*3600}
+            audit("login",f"{user} (passkey,{role})")
+            self.send_response(200)
+            self.send_header("Content-Type","application/json")
+            self.send_header("Set-Cookie",
+                f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax")
+            body=b'{"ok":true}'
+            self.send_header("Content-Length",str(len(body))); self.end_headers()
+            self.wfile.write(body); return
         if not DEMO and not self.authed():
             return self.send_json({"ok":False,"error":"login required"},401)
         if path0 == "/api/files/upload":
@@ -3004,6 +3205,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/system": return self.send_json(system_action(form))
         if path == "/api/profile": return self.send_json(update_profile(form))
         if path == "/api/profile/password": return self.send_json(change_password(form))
+        if path in ("/api/passkey/register-options","/api/passkey/register-verify"):
+            sess=self.session() or {}; user=sess.get("username","")
+            if path.endswith("register-options"):
+                return self.send_json(passkey_register_options(
+                    user,self.headers.get("Host","localhost")))
+            import json as _j
+            return self.send_json(passkey_register_verify(
+                user,_j.loads(form.get("payload",["{}"])[0])))
         if path == "/api/2fa":
             sess=self.session() or {}
             return self.send_json(totp_action(form, sess.get("username","")))
