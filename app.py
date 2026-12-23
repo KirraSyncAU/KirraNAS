@@ -2142,8 +2142,9 @@ def page(username="admin"):
         alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
         dot="🟢" if alive else "🔴"
         if alive:
-            return (f"<button class=ghost title='Running — click to open. SSO login: <username>@kirranas.local' "
-                    f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
+            path="/apps/user_oidc/login/1" if app_id=="nextcloud-onlyoffice" else "/"
+            return (f"<button class=ghost title='Running — click to open (auto-login via KirraNAS SSO)' "
+                    f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}{path}','_blank')\">"
                     f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ↗</button>")
         return (f"<button class=ghost title='Stopped — click to start' "
                 f"onclick=\"act('{app_id}','start')\">"
