@@ -200,8 +200,16 @@ is Debian; on Mint/Ubuntu the script install gives the same dashboard.
 your KirraNAS/OS account signs you into the built-in apps — KirraOffice
 (Nextcloud + OnlyOffice) today, with the same SSO wiring for other
 OIDC-capable bundles. No separate passwords per app, no subscription
-identity service. Alternative panels that cannot do OIDC (CasaOS) keep
-their own login, and KirraNAS says so plainly.
+identity service. Verified SSO bundles: KirraOffice (Nextcloud),
+KirraTeam Vault (Vaultwarden), KirraPhotos (PhotoPrism), Jellyfin
+(SSO-Auth plugin auto-installed + "Sign in with KirraNAS" button) and
+Dockhand (KirraNAS provider seeded + authentication enabled by default).
+Alternative panels that cannot consume external OIDC (CasaOS, Cosmos)
+keep their own login: KirraNAS mirrors the initial admin on uninitialised
+CasaOS, but ongoing user/password sync into an already-initialised
+CasaOS/Cosmos needs that panel's admin session, so it is a documented
+limitation, not silently claimed. We do not fork upstream apps to force
+SSO; a stale fork would be worse security than an honest limitation.
 
 ## KirraOffice and third-party apps
 

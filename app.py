@@ -517,6 +517,8 @@ def user_action(form):
             subprocess.run(["smbpasswd", "-a", "-s", name],
                            input=f"{password}\n{password}\n",
                            capture_output=True, text=True, timeout=30)
+        if result.get("ok") and password:
+            mirror_panel_login(name, password)
         if result.get("ok"):
             result["message"] = f"User {name} created on host" + \
                 (" with sudo + SMB password set." if password else ". Set a password via Edit.")
@@ -545,6 +547,7 @@ def user_action(form):
             subprocess.run(["smbpasswd", "-a", "-s", name],
                            input=f"{password}\n{password}\n",
                            capture_output=True, text=True, timeout=30)
+            mirror_panel_login(name, password)
             result["message"] = f"User {name} updated; password + SMB password set."
         elif result.get("ok"):
             result["message"] = f"User {name} updated."
@@ -1723,7 +1726,8 @@ def bundle_compose(bundle_id):
   dockhand:
     image: fnsys/dockhand:latest
     ports: ["3000:3000"]
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock","./dockhand-data:/app/data"]
+    environment: ["OIDC_AUTOLOGIN=true","NODE_EXTRA_CA_CERTS=/kirranas-ca.pem","SSL_CERT_FILE=/kirranas-ca.pem"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock","./dockhand-data:/app/data","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro"]
     restart: unless-stopped
 """
     if bundle_id=="kirraphotos":
@@ -1761,7 +1765,7 @@ def bundle_compose(bundle_id):
   jellyfin:
     image: jellyfin/jellyfin:latest
     ports: ["8096:8096"]
-    volumes: ["./config:/config","./cache:/cache","/srv:/srv","/mnt:/mnt","/home:/home"]
+    volumes: ["./config:/config","./cache:/cache","/srv:/srv","/mnt:/mnt","/home:/home","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro"]
     restart: unless-stopped
 """
     if bundle_id=="cosmos":
@@ -1893,6 +1897,160 @@ def configure_kirraoffice():
             "KirraNAS SSO (admin role maps to app admin). Checks: "
             + ", ".join(checks) + ".")
 
+
+def _http_json(url, payload=None, method=None, timeout=20):
+    import urllib.request
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method or ("POST" if data else "GET"),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = r.read().decode(errors="replace")
+        return r.status, (json.loads(body) if body.strip().startswith(("{","[")) else body)
+
+def configure_jellyfin(folder):
+    """Zero-config Jellyfin: SSO-Auth plugin + KirraNAS provider + CA trust +
+    server name/locale + startup wizard + branding login button. Idempotent."""
+    notes = []
+    try:
+        client = oidc_client_for("jellyfin"); host = lan_ip()
+        cfgdir = folder/"config"; plugdir = cfgdir/"plugins"/"SSO Authentication_4.0.0.4"
+        plugdir.mkdir(parents=True, exist_ok=True)
+        (cfgdir/"plugins"/"configurations").mkdir(parents=True, exist_ok=True)
+        if not (plugdir/"SSO-Auth.dll").exists():
+            import urllib.request, zipfile, io
+            url = ("https://github.com/9p4/jellyfin-plugin-sso/releases/download/"
+                   "v4.0.0.4/sso-authentication_4.0.0.4.zip")
+            blob = urllib.request.urlopen(url, timeout=120).read()
+            zipfile.ZipFile(io.BytesIO(blob)).extractall(plugdir)
+            notes.append("SSO-Auth plugin v4.0.0.4 installed")
+        xml = f"""<?xml version="1.0" encoding="utf-8"?>
+<PluginConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <SamlConfigs />
+  <OidConfigs>
+    <item><key><string>KirraNAS</string></key><value><PluginConfiguration>
+      <OidEndpoint>https://{host}:8768/.well-known/openid-configuration</OidEndpoint>
+      <OidClientId>{client['client_id']}</OidClientId>
+      <OidSecret>{client['client_secret']}</OidSecret>
+      <Enabled>true</Enabled><EnableAuthorization>true</EnableAuthorization>
+      <EnableAllFolders>true</EnableAllFolders>
+      <AdminRoles><string>admin</string></AdminRoles>
+      <Roles><string>users</string><string>admin</string></Roles>
+      <RoleClaim>groups</RoleClaim>
+      <OidScopes><string>openid</string><string>profile</string><string>email</string></OidScopes>
+      <DisableHttps>true</DisableHttps>
+    </PluginConfiguration></value></item>
+  </OidConfigs>
+</PluginConfiguration>
+"""
+        (cfgdir/"plugins"/"configurations"/"SSO-Auth.xml").write_text(xml)
+        # branding login button (upstream-documented disclaimer HTML + CSS)
+        branding = cfgdir/"config"/"branding.xml"
+        branding.parent.mkdir(parents=True, exist_ok=True)
+        btn = ('&lt;form action="/sso/OID/start/KirraNAS"&gt;'
+               '&lt;button class="raised block emby-button button-submit"&gt;'
+               'Sign in with KirraNAS&lt;/button&gt;&lt;/form&gt;')
+        branding.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n<BrandingOptions>\n'
+            f'  <LoginDisclaimer>{btn}</LoginDisclaimer>\n'
+            '  <CustomCss>a.raised.emby-button{padding:0.9em 1em;color:inherit !important}'
+            '.disclaimerContainer{display:block}</CustomCss>\n'
+            '  <SplashscreenEnabled>false</SplashscreenEnabled>\n</BrandingOptions>\n')
+        # server name / locale in system.xml (created on first start)
+        sysxml = cfgdir/"config"/"system.xml"
+        if sysxml.exists():
+            t = sysxml.read_text()
+            t = re.sub(r"<ServerName>.*?</ServerName>", f"<ServerName>{socket.gethostname()}</ServerName>", t)
+            t = re.sub(r"<UICulture>.*?</UICulture>", "<UICulture>en-AU</UICulture>", t)
+            t = re.sub(r"<MetadataCountryCode>.*?</MetadataCountryCode>", "<MetadataCountryCode>AU</MetadataCountryCode>", t)
+            t = re.sub(r"<PreferredMetadataLanguage>.*?</PreferredMetadataLanguage>", "<PreferredMetadataLanguage>en</PreferredMetadataLanguage>", t)
+            sysxml.write_text(t)
+        notes.append("KirraNAS SSO provider + login button configured")
+        # CA trust inside container + wizard completion (best-effort, needs running server)
+        subprocess.run(["docker","cp",str(ROOT/"ca.pem"),
+                        "jellyfin-jellyfin-1:/usr/local/share/ca-certificates/kirranas-ca.crt"],
+                       capture_output=True, timeout=60)
+        subprocess.run(["docker","exec","-u","root","jellyfin-jellyfin-1","update-ca-certificates"],
+                       capture_output=True, timeout=120)
+        try:
+            _, info = _http_json("http://127.0.0.1:8096/System/Info/Public")
+            if isinstance(info, dict) and not info.get("StartupWizardCompleted"):
+                _http_json("http://127.0.0.1:8096/Startup/Configuration",
+                           {"UICulture":"en-AU","MetadataCountryCode":"AU",
+                            "PreferredMetadataLanguage":"en"}, method="POST")
+                cfg = config(); jf = cfg.setdefault("jellyfin", {})
+                jf.setdefault("admin_password", secrets.token_hex(12))
+                if not DEMO: save_json(CONFIG_PATH, cfg)
+                _http_json("http://127.0.0.1:8096/Startup/User",
+                           {"Name":"admin","Password":jf["admin_password"]}, method="POST")
+                _http_json("http://127.0.0.1:8096/Startup/RemoteAccess",
+                           {"EnableRemoteAccess":True,"EnableAutomaticPortMapping":False}, method="POST")
+                _http_json("http://127.0.0.1:8096/Startup/Complete", {}, method="POST")
+                notes.append("startup wizard completed (admin password in KirraNAS config)")
+        except Exception as ex:
+            notes.append(f"wizard check deferred ({ex})")
+        audit("jellyfin.configure", "; ".join(notes))
+        return "Jellyfin: " + "; ".join(notes) + "."
+    except Exception as ex:
+        return f"Jellyfin auto-setup partial ({ex}); SSO start: /sso/OID/start/KirraNAS"
+
+def configure_dockhand():
+    """Seed KirraNAS OIDC provider + enable auth via Dockhand local API.
+    Only runs while auth is disabled (first install); never overwrites UI changes."""
+    try:
+        client = oidc_client_for("dockhand"); host = lan_ip()
+        _, settings = _http_json("http://127.0.0.1:3000/api/auth/settings")
+        _, providers = _http_json("http://127.0.0.1:3000/api/auth/oidc")
+        if not any(isinstance(x, dict) and x.get("name") == "KirraNAS" for x in providers):
+            _http_json("http://127.0.0.1:3000/api/auth/oidc", {
+                "name":"KirraNAS","enabled":True,"issuerUrl":f"https://{host}:8768",
+                "clientId":client["client_id"],"clientSecret":client["client_secret"],
+                "redirectUri":f"http://{host}:3000/api/auth/oidc/callback",
+                "scopes":"openid profile email groups","usernameClaim":"preferred_username",
+                "emailClaim":"email","displayNameClaim":"name"})
+        if isinstance(settings, dict) and not settings.get("authEnabled"):
+            # Dockhand refuses auth with zero users: seed fallback local admin
+            # (password only in KirraNAS config), then enable auth + OIDC default.
+            cfg = config(); dh = cfg.setdefault("dockhand", {})
+            dh.setdefault("admin_password", secrets.token_hex(12))
+            if not DEMO: save_json(CONFIG_PATH, cfg)
+            try:
+                _http_json("http://127.0.0.1:3000/api/users",
+                           {"username":"admin","password":dh["admin_password"],
+                            "email":"admin@kirranas.local","displayName":"KirraNAS Admin"})
+            except Exception:
+                pass
+            _http_json("http://127.0.0.1:3000/api/auth/settings",
+                       {"authEnabled":True,"defaultProvider":"oidc"}, method="PUT")
+        audit("dockhand.configure", "KirraNAS OIDC seeded")
+        return "Dockhand: KirraNAS OIDC provider seeded, authentication enabled, autologin on."
+    except Exception as ex:
+        return f"Dockhand auto-setup deferred ({ex})"
+
+def mirror_panel_login(username, password):
+    """Best-effort synced login for panels without external OIDC (CasaOS/Cosmos).
+    CasaOS: POST /v1/users/login then register/update is admin-only and undocumented;
+    Cosmos: own IdP, admin API requires its session. We attempt CasaOS register on
+    uninitialised instances only; otherwise record limitation honestly."""
+    results = []
+    if DEMO or not password:
+        return results
+    try:
+        _, st = _http_json("http://127.0.0.1:3868/v1/users/status", timeout=5)
+        data = st.get("data", {}) if isinstance(st, dict) else {}
+        if data and not data.get("initialized"):
+            _http_json("http://127.0.0.1:3868/v1/users/register",
+                       {"username":username,"password":password}, timeout=10)
+            results.append("CasaOS initial admin mirrored")
+        elif data:
+            results.append("CasaOS already initialised: user sync needs CasaOS admin session (documented limitation)")
+    except Exception:
+        pass
+    try:
+        audit("panel.mirror", f"{username}: " + ("; ".join(results) or "no panel reachable"))
+    except Exception:
+        pass
+    return results
+
 def install_bundle(bundle_id):
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
@@ -1935,6 +2093,13 @@ def install_bundle(bundle_id):
         msg=f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"
         if r.returncode==0 and bundle_id=="nextcloud-onlyoffice":
             msg+=" "+configure_kirraoffice()
+        if r.returncode==0 and bundle_id=="jellyfin":
+            msg+=" "+configure_jellyfin(folder)
+            subprocess.run(["docker","compose","-f",str(compose),"restart"],
+                           capture_output=True,timeout=300)
+        if r.returncode==0 and bundle_id=="dockhand":
+            import time as _t; _t.sleep(5)
+            msg+=" "+configure_dockhand()
         return {"ok":r.returncode==0,"message":msg}
     return {"ok":True,"message":f"Bundle compose written to {compose}"}
 def apply_smb_shares():
