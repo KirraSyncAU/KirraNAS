@@ -48,7 +48,7 @@ mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
 cd "$WORK"
 lb config --distribution trixie --architectures amd64 \
   --binary-images iso-hybrid --debian-installer live \
-  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false
+  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours amd64
 
 cat > config/package-lists/kirranas.list.chroot <<'EOF'
 python3

@@ -3337,7 +3337,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
  if(v.ok)location.href='/';else alert('Passkey verification failed');
  }}catch(e){{alert('Passkey: '+e.message);}}}}
 </script></body></html>""".encode()
-        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
         if path=="/logout":
@@ -3388,7 +3388,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
         if path == "/":
             sess = self.session() or {}
             body = page(sess.get("username", "admin")).encode()
-            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         elif path == "/manifest.json":
             return self.send_json({"name":"KirraNAS OS","short_name":"KirraNAS",
