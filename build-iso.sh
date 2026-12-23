@@ -48,7 +48,7 @@ mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
 cd "$WORK"
 lb config --distribution bookworm --architectures amd64 \
   --binary-images iso-hybrid --debian-installer live \
-  --archive-areas "main contrib non-free non-free-firmware"
+  --archive-areas "main contrib non-free non-free-firmware" --security false
 
 cat > config/package-lists/kirranas.list.chroot <<'EOF'
 python3
