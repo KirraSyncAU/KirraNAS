@@ -1196,8 +1196,6 @@ def bundle_compose(bundle_id):
     ports: ["8080:80"]
     environment:
       - NEXTCLOUD_TRUSTED_DOMAINS=*
-      - NEXTCLOUD_ADMIN_USER=admin
-      - NEXTCLOUD_ADMIN_PASSWORD={admin_pw}
       - ONLYOFFICE_URL=http://onlyoffice:80
     volumes: ["./nextcloud:/var/www/html"]
     depends_on: [onlyoffice]
@@ -1643,8 +1641,8 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
-<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks')"><span class=ic>💾</span>Storage</button>
-<button class=dockbtn data-win=files onclick="openModule('files','File Manager',980,680)"><span class=ic>🗂️</span>Files</button>
+<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks',1200,800,true)"><span class=ic>💾</span>Storage</button>
+<button class=dockbtn data-win=files onclick="openModule('files','File Manager',1200,800,true)"><span class=ic>🗂️</span>Files</button>
 <button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
 <button class=dockbtn data-win=store onclick="openModule('store','App Store',980,680)"><span class=ic>🛍️</span>App Store</button>
@@ -1675,12 +1673,12 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <div class=quick id=installedApps>__INSTALLED_APPS__</div>
 <div class=quick>
 <button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
-<button class=ghost onclick="openModule('files','File Manager',980,680)">🗂️ File Manager</button>
+<button class=ghost onclick="openModule('files','File Manager',1200,800,true)">🗂️ File Manager</button>
 <button class=ghost onclick="openApp('Immich',2283)">📷 Immich</button>
 <button class=ghost onclick="openApp('KirraOffice',8080)">☁️ KirraOffice</button>
 <button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':8080/','_blank')">☁️ KirraOffice ↗</button>
 <button class=ghost onclick="openApp('Jellyfin',8096)">🎬 Jellyfin</button>
-<button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
+<button class=ghost onclick="openModule('storage','Storage & Disks',1200,800,true)">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
 <button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
 <button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':3868/','_blank')">🏠 CasaOS ↗</button>
@@ -1878,7 +1876,7 @@ function toast(msg,sticky){const t=document.getElementById('toast');
  t.style.display='block';clearTimeout(t._h);
  if(!sticky)t._h=setTimeout(()=>t.style.display='none',9000);}
 async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});
-const j=await r.json();toast(j.message||j.error||JSON.stringify(j),!j.ok);if(j.ok)setTimeout(()=>location.reload(),1800);return j;}
+const j=await r.json();toast(j.message||j.error||JSON.stringify(j),!j.ok);return j;}
 function focusWin(id){const w=wins[id];if(!w)return;w.style.zIndex=++zTop;w.style.display='flex';
 document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win===id));}
@@ -1904,7 +1902,7 @@ const mv=e=>{win.style.width=Math.max(340,sw+e.clientX-sx)+'px';win.style.height
 const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
 addEventListener('mousemove',mv);addEventListener('mouseup',up);});
 renderTasks();focusWin(id);return win;}
-function openModule(id,title,w,h){const win=makeWin(id,title,w,h);const body=win.querySelector('.winbody');
+function openModule(id,title,w,h,max){const win=makeWin(id,title,w,h);if(max)win.classList.add('max');const body=win.querySelector('.winbody');
 if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wireForms(body);}focusWin(id);}
 function openLink(title,url){url=url.replaceAll('{host}',location.hostname);const id='ext-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
 const win=makeWin(id,title,1020,700);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
@@ -2246,14 +2244,26 @@ async function initFiles(root){
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
    if(confirm('Delete '+b.dataset.del+' ? This cannot be undone.')){
     await post('/api/files',{action:'delete',path:b.dataset.del});go(cur);}});
-  root.querySelectorAll('[data-ren]').forEach(b=>b.onclick=async()=>{
-   const n=prompt('New name:',b.dataset.ren.split('/').pop());
-   if(n){await post('/api/files',{action:'rename',path:b.dataset.ren,name:n});go(cur);}});
+  root.querySelectorAll('[data-ren]').forEach(b=>b.onclick=()=>{
+   const tile=b.closest('.fmitem');const old=b.dataset.ren.split('/').pop();
+   tile.innerHTML='<input value="'+esc(old)+'" style="width:90%"><div class=btnrow style="justify-content:center;margin-top:6px"><button>Save</button><button class=ghost>Cancel</button></div>';
+   const inp=tile.querySelector('input');inp.focus();inp.select();
+   tile.querySelectorAll('button')[0].onclick=async()=>{
+    if(inp.value.trim()&&inp.value.trim()!==old){
+     await post('/api/files',{action:'rename',path:b.dataset.ren,name:inp.value.trim()});}
+    go(cur);};
+   tile.querySelectorAll('button')[1].onclick=()=>go(cur);});
  }
  window.fmGo=go;
  q('#fmUp').onclick=()=>{if(parent)go(parent);};
- q('#fmMkdir').onclick=async()=>{const n=prompt('Folder name:');
-  if(n){await post('/api/files',{action:'mkdir',path:cur,name:n});go(cur);}};
+ q('#fmMkdir').onclick=()=>{
+  const bar=document.createElement('div');bar.className='btnrow';bar.style.margin='10px 0';
+  bar.innerHTML='<input placeholder="New folder name" id=fmNewName><button>Create folder</button><button class=ghost>Cancel</button>';
+  q('#fmList').prepend(bar);const inp=bar.querySelector('#fmNewName');inp.focus();
+  bar.children[1].onclick=async()=>{if(inp.value.trim()){
+   await post('/api/files',{action:'mkdir',path:cur,name:inp.value.trim()});go(cur);}};
+  bar.children[2].onclick=()=>bar.remove();
+  inp.onkeydown=e=>{if(e.key==='Enter')bar.children[1].click();};};
  q('#fmUpload').onchange=async e=>{
   const f=e.target.files[0]; if(!f)return;
   const fd=new FormData(); fd.append('file',f); fd.append('path',cur);
