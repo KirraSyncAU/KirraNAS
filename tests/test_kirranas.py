@@ -1,0 +1,143 @@
+"""KirraNAS test suite — stdlib unittest only, no dependencies.
+
+Run from the repo root:  python3 -m unittest discover -s tests -v
+"""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import app  # noqa: E402
+
+
+def form(**kw):
+    return {k: [v] for k, v in kw.items()}
+
+
+class CatalogTests(unittest.TestCase):
+    def test_catalog_loads(self):
+        self.assertGreaterEqual(len(app.CATALOG), 30)
+
+    def test_catalog_ids_unique(self):
+        ids = [a["id"] for a in app.CATALOG]
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_catalog_ports_unique(self):
+        ports = [a["port"] for a in app.CATALOG]
+        self.assertEqual(len(ports), len(set(ports)))
+
+    def test_catalog_entries_complete(self):
+        for a in app.CATALOG:
+            for key in ("id", "name", "category", "port", "image", "description"):
+                self.assertTrue(a.get(key), f"{a.get('id')} missing {key}")
+
+
+class ComposeTests(unittest.TestCase):
+    def test_compose_for_basic_app(self):
+        entry = {"id": "jellyfin", "name": "Jellyfin", "port": 8096,
+                 "container_port": 8096, "image": "jellyfin/jellyfin:latest",
+                 "volumes": ["./config:/config"]}
+        text = app.compose_for(entry)
+        self.assertIn("image: jellyfin/jellyfin:latest", text)
+        self.assertIn('"8096:8096"', text)
+        self.assertIn("restart: unless-stopped", text)
+
+    def test_compose_for_every_catalog_app(self):
+        for a in app.CATALOG:
+            text = app.compose_for(a)
+            self.assertIn(f"image: {a['image']}", text, a["id"])
+
+
+class PasswordTests(unittest.TestCase):
+    def test_hash_and_check(self):
+        rec = app.hash_pw("correct horse battery staple")
+        self.assertTrue(app.check_pw("correct horse battery staple", rec))
+        self.assertFalse(app.check_pw("wrong password", rec))
+
+    def test_salts_differ(self):
+        self.assertNotEqual(app.hash_pw("pw")["salt"], app.hash_pw("pw")["salt"])
+
+
+class PoolPlanTests(unittest.TestCase):
+    def test_valid_btrfs_mirror(self):
+        steps, display, err = app.pool_plan(
+            form(pool="tank", fs="btrfs", raid="mirror", disks="sdb,sdc"))
+        self.assertIsNone(err)
+        self.assertEqual(steps[0][:2], ["mkfs.btrfs", "-f"])
+        self.assertIn("/dev/sdb", steps[0])
+        self.assertIn("/srv/tank", display)
+
+    def test_valid_zfs_raidz1(self):
+        steps, _display, err = app.pool_plan(
+            form(pool="data", fs="zfs", raid="raidz1",
+                 disks="sdb,sdc,sdd", mountpoint="/srv/data"))
+        self.assertIsNone(err)
+        self.assertEqual(steps[0][:4], ["zpool", "create", "-f", "data"])
+        self.assertIn("raidz1", steps[0])
+
+    def test_valid_ext4_single_nvme(self):
+        steps, _display, err = app.pool_plan(
+            form(pool="fast", fs="ext4", raid="single", disks="nvme0n1"))
+        self.assertIsNone(err)
+        self.assertEqual(steps[0][0], "mkfs.ext4")
+
+    def test_injection_in_pool_name_rejected(self):
+        for bad in ("tank; rm -rf /", "tank && reboot", "$(reboot)",
+                    "tank`reboot`", "tank|nc x 1", "-rf", "a" * 40):
+            _steps, _display, err = app.pool_plan(
+                form(pool=bad, fs="btrfs", raid="single", disks="sdb"))
+            self.assertIsNotNone(err, bad)
+
+    def test_injection_in_disks_rejected(self):
+        for bad in ("sdb;reboot", "/dev/sdb", "../sdb", "sdb sdc",
+                    "sdb,$(reboot)", "sda1"):
+            _steps, _display, err = app.pool_plan(
+                form(pool="tank", fs="btrfs", raid="single", disks=bad))
+            self.assertIsNotNone(err, bad)
+
+    def test_injection_in_mountpoint_rejected(self):
+        for bad in ("/srv/tank;reboot", "relative/path", "/srv/../etc",
+                    "/srv/tank $(reboot)"):
+            _steps, _display, err = app.pool_plan(
+                form(pool="tank", fs="btrfs", raid="single", disks="sdb",
+                     mountpoint=bad))
+            self.assertIsNotNone(err, bad)
+
+    def test_unknown_fs_and_raid_rejected(self):
+        _s, _d, err = app.pool_plan(
+            form(pool="tank", fs="xfs;reboot", raid="single", disks="sdb"))
+        self.assertIsNotNone(err)
+        _s, _d, err = app.pool_plan(
+            form(pool="tank", fs="btrfs", raid="raid0;reboot", disks="sdb"))
+        self.assertIsNotNone(err)
+
+    def test_raid_disk_counts(self):
+        _s, _d, err = app.pool_plan(
+            form(pool="tank", fs="btrfs", raid="mirror", disks="sdb"))
+        self.assertIsNotNone(err)
+        _s, _d, err = app.pool_plan(
+            form(pool="tank", fs="zfs", raid="raidz1", disks="sdb,sdc"))
+        self.assertIsNotNone(err)
+
+    def test_duplicate_disks_rejected(self):
+        _s, _d, err = app.pool_plan(
+            form(pool="tank", fs="btrfs", raid="mirror", disks="sdb,sdb"))
+        self.assertIsNotNone(err)
+
+    def test_create_pool_requires_confirmation(self):
+        app.DEMO = True
+        try:
+            result = app.create_pool(form(pool="tank", fs="btrfs",
+                                          raid="single", disks="sdb"))
+            self.assertFalse(result["ok"])
+            result = app.create_pool(form(pool="tank", fs="btrfs",
+                                          raid="single", disks="sdb",
+                                          confirm="tank"))
+            self.assertTrue(result["ok"])
+            self.assertIn("DEMO simulated", result["message"])
+        finally:
+            app.DEMO = False
+
+
+if __name__ == "__main__":
+    unittest.main()
