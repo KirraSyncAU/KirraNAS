@@ -336,6 +336,129 @@ def shell_close(sid):
             pass
     return {"ok": True}
 
+
+# --- user management: host users, edit, ACLs ---
+def list_users():
+    users = []
+    if DEMO:
+        return [{"name": "admin", "uid": 0, "shell": "/bin/bash", "home": "/root",
+                 "groups": ["sudo"], "role": "admin", "source": "host", "locked": False},
+                {"name": "rasel", "uid": 1000, "shell": "/bin/bash", "home": "/home/rasel",
+                 "groups": ["sudo", "users"], "role": "admin", "source": "host", "locked": False}]
+    try:
+        import pwd
+        for pw in pwd.getpwall():
+            if pw.pw_uid != 0 and pw.pw_uid < 1000:
+                continue
+            if pw.pw_name in ("nobody",):
+                continue
+            groups = user_groups(pw.pw_name)
+            users.append({"name": pw.pw_name, "uid": pw.pw_uid, "shell": pw.pw_shell,
+                          "home": pw.pw_dir, "groups": sorted(groups),
+                          "role": host_user_role(pw.pw_name), "source": "host",
+                          "locked": pw.pw_shell.endswith(("nologin", "false"))})
+    except Exception:
+        pass
+    for u in config().get("users", []):
+        if not any(x["name"] == u.get("name") for x in users):
+            users.append({"name": u.get("name"), "uid": "", "shell": "", "home": "",
+                          "groups": [], "role": u.get("role", "user"),
+                          "source": "portal", "locked": False})
+    return users
+
+def user_action(form):
+    action = form.get("action", [""])[0]
+    name = form.get("name", [""])[0].strip()
+    if not re.match(r"^[a-z_][a-z0-9_-]*$", name or ""):
+        return {"ok": False, "error": "invalid username"}
+    if action == "create":
+        role = form.get("role", ["user"])[0]
+        password = form.get("password", [""])[0]
+        steps = [["useradd", "-m", "-s", "/bin/bash", name]]
+        if role == "admin":
+            steps.append(["usermod", "-aG", "sudo", name])
+        result = _run_steps(steps, "user.create", name)
+        if result.get("ok") and password and not DEMO:
+            subprocess.run(["chpasswd"], input=f"{name}:{password}",
+                           capture_output=True, text=True, timeout=30)
+            subprocess.run(["smbpasswd", "-a", "-s", name],
+                           input=f"{password}\n{password}\n",
+                           capture_output=True, text=True, timeout=30)
+        if result.get("ok"):
+            result["message"] = f"User {name} created on host" + \
+                (" with sudo + SMB password set." if password else ". Set a password via Edit.")
+        return result
+    if action == "edit":
+        steps = []
+        shell = form.get("shell", [""])[0].strip()
+        if shell:
+            if shell not in ("/bin/bash", "/bin/sh", "/usr/sbin/nologin", "/bin/false"):
+                return {"ok": False, "error": "shell not allowed"}
+            steps.append(["usermod", "-s", shell, name])
+        groups = form.get("groups", [""])[0].strip()
+        if groups:
+            if not re.match(r"^[a-z0-9_,-]+$", groups):
+                return {"ok": False, "error": "groups: comma-separated names"}
+            steps.append(["usermod", "-G", groups, name])
+        if form.get("lock", [""])[0] == "1":
+            steps.append(["usermod", "-L", name])
+        if form.get("unlock", [""])[0] == "1":
+            steps.append(["usermod", "-U", name])
+        result = _run_steps(steps, "user.edit", name) if steps else {"ok": True, "message": ""}
+        password = form.get("password", [""])[0]
+        if result.get("ok") and password and not DEMO:
+            subprocess.run(["chpasswd"], input=f"{name}:{password}",
+                           capture_output=True, text=True, timeout=30)
+            subprocess.run(["smbpasswd", "-a", "-s", name],
+                           input=f"{password}\n{password}\n",
+                           capture_output=True, text=True, timeout=30)
+            result["message"] = f"User {name} updated; password + SMB password set."
+        elif result.get("ok"):
+            result["message"] = f"User {name} updated."
+        return result
+    if action == "delete":
+        if name in ("root",):
+            return {"ok": False, "error": "cannot delete root"}
+        if form.get("confirm", [""])[0].strip() != name:
+            return {"ok": False, "error": f"Type {name} to confirm deletion"}
+        keep = form.get("keep_home", ["1"])[0] == "1"
+        return _run_steps([["userdel"] + ([] if keep else ["-r"]) + [name]],
+                          "user.delete", name)
+    return {"ok": False, "error": "unknown user action"}
+
+def acl_action(form):
+    """POSIX ACLs via setfacl/getfacl on a path."""
+    action = form.get("action", [""])[0]
+    path = form.get("path", [""])[0].strip()
+    if not _MOUNT_RE.match(path) or ".." in path.split("/"):
+        return {"ok": False, "error": "path must be absolute"}
+    if action == "get":
+        if DEMO:
+            return {"ok": True, "message": f"# file: {path}\nuser::rwx\ngroup::r-x\nother::---"}
+        r = subprocess.run(["getfacl", "-p", path], capture_output=True, text=True, timeout=30)
+        return {"ok": r.returncode == 0, "message": (r.stdout + r.stderr)[:3000]}
+    if action == "set":
+        who = form.get("who", [""])[0].strip()          # u:name or g:group
+        perms = form.get("perms", [""])[0].strip()      # rwx / r-x / ---
+        recursive = form.get("recursive", [""])[0] == "1"
+        default = form.get("default", [""])[0] == "1"
+        if not re.match(r"^[ug]:[a-z_][a-z0-9_-]*$", who):
+            return {"ok": False, "error": "who must be u:username or g:group"}
+        if not re.match(r"^[r-][w-][x-]$", perms):
+            return {"ok": False, "error": "perms must look like rwx, r-x or ---"}
+        spec = ("d:" if default else "") + who + ":" + perms
+        cmd = ["setfacl"] + (["-R"] if recursive else []) + ["-m", spec, path]
+        result = _run_steps([cmd], "acl.set", f"{path} {spec}")
+        if result.get("ok"):
+            result["message"] = f"ACL set: {spec} on {path}" + (" (recursive)" if recursive else "")
+        return result
+    if action == "remove":
+        who = form.get("who", [""])[0].strip()
+        if not re.match(r"^[ug]:[a-z_][a-z0-9_-]*$", who):
+            return {"ok": False, "error": "who must be u:username or g:group"}
+        return _run_steps([["setfacl", "-x", who, path]], "acl.remove", f"{path} {who}")
+    return {"ok": False, "error": "unknown ACL action"}
+
 # --- disk management (GParted-class + ZFS/btrfs/RAID) ---
 _PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)$")
 
@@ -1290,7 +1413,9 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=ghost onclick="openApp('Nextcloud',8080)">☁️ Nextcloud</button>
 <button class=ghost onclick="openApp('Jellyfin',8096)">🎬 Jellyfin</button>
 <button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
-<button class=ghost onclick="openModule('system','System Tools')">🛠️ Webmin / Cockpit</button>
+<button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
+<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
+<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+'/','_blank')">🏠 CasaOS ↗</button>
 </div>
 </main>
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
@@ -1364,9 +1489,31 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
 <p class=muted>SMB shares are written to Samba config and reloaded automatically.</p></template>
 
-<template id=tpl-users><h2>Users</h2><table><tr><th>Name</th><th>Role</th></tr>__USERS__</table>
-<form class=inline id=userForm><input name=name placeholder="Username" required>
-<select name=role><option>user</option><option>admin</option></select><button>Add user</button></form></template>
+<template id=tpl-users>
+<h2>Users</h2>
+<p class=muted>Host system users are picked up automatically — the same accounts log in to KirraNAS, SMB and SSH. Portal-only users are marked.</p>
+<table><tr><th>Name</th><th>UID</th><th>Role</th><th>Groups</th><th>Shell</th><th>Source</th><th>Actions</th></tr>
+<tbody id=userList></tbody></table>
+<h3>Create user</h3>
+<form class=inline id=userForm>
+<input name=name placeholder="Username" required>
+<input name=password type=password placeholder="Password (also SMB)">
+<select name=role><option>user</option><option>admin</option></select>
+<button>Create host user</button></form>
+<h3>ACL setup</h3>
+<p class=muted>Fine-grained folder permissions (POSIX ACLs) beyond owner/group/other.</p>
+<form class=inline id=aclForm>
+<input name=path placeholder="/srv/photos" required>
+<input name=who placeholder="u:rasel or g:family" required>
+<select name=perms><option>rwx</option><option>r-x</option><option>rw-</option><option>---</option></select>
+<label><input type=checkbox name=recursive value=1> recursive</label>
+<label><input type=checkbox name=default value=1> default (new files)</label>
+<button>Set ACL</button>
+<button type=button class=ghost id=aclView>View ACL</button>
+<button type=button class=ghost id=aclRemove>Remove entry</button></form>
+<pre id=aclOut class=muted></pre>
+<div id=userMsg></div>
+</template>
 
 <template id=tpl-store><h2>Default Apps</h2>
 <p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
@@ -1481,11 +1628,51 @@ if(q('#customAppForm'))q('#customAppForm').onsubmit=e=>{e.preventDefault();post(
 if(q('#fmList'))initFiles(root);
 if(q('#shellOut'))initShell(root);
 if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
-if(q('#userForm'))q('#userForm').onsubmit=e=>{e.preventDefault();post('/api/users',Object.fromEntries(new FormData(e.target)));};
+if(q('#userList'))initUsers(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
 
+async function initUsers(root){
+ const q=s=>root.querySelector(s);
+ const esc=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
+ async function load(){
+  const users=await(await fetch('/api/users')).json();
+  q('#userList').innerHTML=users.map(u=>
+   `<tr><td><b>${esc(u.name)}</b>${u.locked?' 🔒':''}</td><td>${esc(u.uid)}</td><td>${esc(u.role)}</td>`+
+   `<td>${esc((u.groups||[]).join(', '))}</td><td>${esc(u.shell)}</td><td>${esc(u.source)}</td><td>`+
+   `<button class=ghost data-edit="${esc(u.name)}">Edit</button> `+
+   (u.name!=='root'?`<button class=ghost style="color:#ff8fa3" data-del="${esc(u.name)}">Delete</button>`:'')+
+   `</td></tr>`).join('');
+  root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=async()=>{
+   const name=b.dataset.edit;
+   const groups=prompt('Groups for '+name+' (comma-separated, blank = unchanged):','');
+   const shell=prompt('Shell (/bin/bash, /bin/sh, /usr/sbin/nologin; blank = unchanged):','');
+   const password=prompt('New password (blank = unchanged; also sets SMB password):','')||'';
+   const lock=confirm('Lock account '+name+'? OK = lock, Cancel = leave/unlock');
+   const r=await post('/api/users',{action:'edit',name,groups:groups||'',shell:shell||'',password,lock:lock?'1':'',unlock:lock?'':'1'});
+   q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();});
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+   const name=b.dataset.del;
+   const c=prompt('Delete user '+name+'? Home folder is kept. Type the username to confirm:');
+   if(c!==name)return;
+   const r=await post('/api/users',{action:'delete',name,confirm:c,keep_home:'1'});
+   q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();});
+ }
+ q('#userForm').onsubmit=async e=>{e.preventDefault();
+  const data=Object.fromEntries(new FormData(e.target));data.action='create';
+  const r=await post('/api/users',data);
+  q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();};
+ const aclData=action=>{const d=Object.fromEntries(new FormData(q('#aclForm')));d.action=action;return d;};
+ q('#aclForm').onsubmit=async e=>{e.preventDefault();
+  const r=await post('/api/acl',aclData('set'));
+  q('#aclOut').textContent=r.message||r.error||'';};
+ q('#aclView').onclick=async()=>{const r=await post('/api/acl',aclData('get'));
+  q('#aclOut').textContent=r.message||r.error||'';};
+ q('#aclRemove').onclick=async()=>{const r=await post('/api/acl',aclData('remove'));
+  q('#aclOut').textContent=r.message||r.error||'';};
+ load();
+}
 async function initShell(root){
  const q=s=>root.querySelector(s); const out=q('#shellOut');
  let sid=null, timer=null;
@@ -1816,6 +2003,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(detect_disks())
         elif path == "/api/pools":
             self.send_json(list_pools())
+        elif path == "/api/users":
+            self.send_json(list_users())
         elif path.startswith("/api/disks/"):
             self.send_json(disk_detail(path.rsplit("/", 1)[-1]))
         elif path.startswith("/api/jobs/"):
@@ -1919,7 +2108,8 @@ class Handler(BaseHTTPRequestHandler):
             r=add_share(form)
             if r.get("ok"): r["message"]+="\n"+apply_smb_shares()
             return self.send_json(r)
-        if path == "/api/users": return self.send_json(add_user(form))
+        if path == "/api/users": return self.send_json(user_action(form))
+        if path == "/api/acl": return self.send_json(acl_action(form))
         if path == "/api/profile": return self.send_json(update_profile(form))
         if path == "/api/profile/password": return self.send_json(change_password(form))
         if path == "/api/pool": return self.send_json(start_pool_job(form))

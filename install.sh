@@ -22,6 +22,7 @@ INSTALL_DIR="${KIRRA_INSTALL_DIR:-/opt/$APP}"
 # features being unavailable.
 SERVICE_USER="${KIRRA_SERVICE_USER:-root}"
 WITH_DOCKER="1"
+WITH_PANELS="1"  # Webmin + CasaOS alternative panels by default
 DRY_RUN=0
 UNINSTALL=0
 PURGE=0
@@ -38,6 +39,7 @@ Usage:
 Options:
   --with-docker   Install Docker Engine + Compose plugin if missing
   --no-docker     Do not install Docker
+  --no-panels     Do not install Webmin + CasaOS alternative panels (default: install)
   --branch NAME   GitHub branch to install (default: main)
   --dry-run       Print what would happen, change nothing
   --uninstall     Stop/remove the systemd service (keeps $INSTALL_DIR data)
@@ -53,6 +55,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --with-docker) WITH_DOCKER=1 ;;
     --no-docker) WITH_DOCKER=0 ;;
+    --with-panels) WITH_PANELS=1 ;;
+    --no-panels) WITH_PANELS=0 ;;
     --branch) BRANCH="${2:?--branch needs a name}"; shift ;;
     --dry-run) DRY_RUN=1 ;;
     --uninstall) UNINSTALL=1 ;;
@@ -127,7 +131,7 @@ case "$PKG" in
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs libpam0g $EXTRA_PKGS ;;
+    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs acl libpam0g $EXTRA_PKGS ;;
   dnf)
     # shellcheck disable=SC2086
     run dnf install -y -q python3 ca-certificates curl tar $EXTRA_PKGS ;;
