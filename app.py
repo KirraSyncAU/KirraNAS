@@ -1693,6 +1693,27 @@ def bundle_compose(bundle_id):
     volumes: ["/var/run/docker.sock:/var/run/docker.sock","./config:/config"]
     restart: unless-stopped
 """
+    if bundle_id=="kirrateam-vault":
+        client=oidc_client_for("vaultwarden")
+        host=socket.gethostbyname(socket.gethostname())
+        return f"""services:
+  vaultwarden:
+    image: vaultwarden/server:latest
+    ports: ["8222:80"]
+    environment:
+      - DOMAIN=http://{host}:8222
+      - SIGNUPS_ALLOWED=true
+      - SSO_ENABLED=true
+      - SSO_ONLY=false
+      - SSO_AUTHORITY=https://{host}:8768
+      - SSO_CLIENT_ID={client['client_id']}
+      - SSO_CLIENT_SECRET={client['client_secret']}
+      - SSO_SCOPES=openid profile email
+    volumes: ["./data:/data"]
+    restart: unless-stopped
+# KirraTeam Vault (upstream Vaultwarden): team organizations, collections,
+# admin password reset and emergency access. KirraNAS SSO prewired.
+"""
     if bundle_id=="adguard":
         return """services:
   adguard:
@@ -1708,7 +1729,8 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffic
 {"id":"dockhand","name":"Dockhand","port":3000,"description":"Docker management alternative panel."},
 {"id":"kirraphotos","name":"KirraPhotos (PhotoPrism)","port":2342,"description":"Photo browser bundle, upstream PhotoPrism auto-configured."},
 {"id":"jellyfin","name":"Jellyfin Media","port":8096,"description":"Movies, TV and music streaming."},
-{"id":"cosmos","name":"Cosmos Cloud","port":8084,"description":"Alternative panel with app store, reverse proxy and OIDC SSO."}]
+{"id":"kirrateam-vault","name":"KirraTeam Vault (Vaultwarden)","port":8222,"description":"Team password manager: organizations, shared collections, admin reset, KirraNAS SSO."},
+{"id":"cosmos","name":"Cosmos Cloud","port":8444,"description":"Alternative panel with app store, reverse proxy and OIDC SSO."}]
 def configure_kirraoffice():
     """Auto-configure KirraOffice: install Nextcloud, wire ONLYOFFICE,
     PDF viewer and KirraNAS OIDC SSO. Idempotent."""
