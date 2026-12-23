@@ -264,6 +264,33 @@ def lan_ip():
         return socket.gethostbyname(socket.gethostname())
 
 
+
+def ensure_tls():
+    """KirraNAS CA + leaf certificate (CA-as-leaf breaks strict OIDC clients)."""
+    if DEMO or (ROOT/"ca.pem").exists():
+        return
+    ip=lan_ip(); name=socket.gethostname()
+    ext=ROOT/"leaf.ext"
+    ext.write_text(f"subjectAltName=DNS:kirranas,DNS:{name},DNS:localhost,"
+                   f"IP:127.0.0.1,IP:{ip}\n"
+                   "basicConstraints=critical,CA:FALSE\n"
+                   "keyUsage=digitalSignature,keyEncipherment\n"
+                   "extendedKeyUsage=serverAuth\n")
+    cmds=[["openssl","req","-x509","-newkey","rsa:2048","-keyout",str(ROOT/"ca-key.pem"),
+           "-out",str(ROOT/"ca.pem"),"-days","3650","-nodes","-subj","/CN=KirraNAS CA",
+           "-addext","basicConstraints=critical,CA:TRUE",
+           "-addext","keyUsage=critical,keyCertSign,cRLSign"],
+          ["openssl","req","-newkey","rsa:2048","-keyout",str(ROOT/"key.pem"),
+           "-out",str(ROOT/"leaf.csr"),"-nodes","-subj","/CN=kirranas"],
+          ["openssl","x509","-req","-in",str(ROOT/"leaf.csr"),"-CA",str(ROOT/"ca.pem"),
+           "-CAkey",str(ROOT/"ca-key.pem"),"-CAcreateserial","-out",str(ROOT/"cert.pem"),
+           "-days","825","-extfile",str(ext)]]
+    for cmd in cmds:
+        subprocess.run(cmd,capture_output=True,timeout=120)
+    for f in ("ca-key.pem","key.pem"):
+        try: (ROOT/f).chmod(0o600)
+        except Exception: pass
+
 def update_hosts():
     """Keep /etc/hosts hostname entry pointing at the current LAN IP,
     so SSO authorities never resolve to 127.0.1.1 after IP changes."""
@@ -1717,7 +1744,7 @@ def bundle_compose(bundle_id):
       - PHOTOPRISM_OIDC_USERNAME=preferred_username
       - PHOTOPRISM_SITE_URL=http://{host}:2342/
       - SSL_CERT_FILE=/kirranas-ca.pem
-    volumes: ["./storage:/photoprism/storage","/srv:/photoprism/originals","/opt/kirranas/cert.pem:/kirranas-ca.pem:ro"]
+    volumes: ["./storage:/photoprism/storage","/srv:/photoprism/originals","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro"]
     restart: unless-stopped
 """
     if bundle_id=="jellyfin":
@@ -1755,7 +1782,7 @@ def bundle_compose(bundle_id):
       - SSO_CLIENT_SECRET={client['client_secret']}
       - SSO_SCOPES=openid profile email
       - SSL_CERT_FILE=/kirranas-ca.pem
-    volumes: ["./data:/data","/opt/kirranas/cert.pem:/kirranas-ca.pem:ro"]
+    volumes: ["./data:/data","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro"]
     entrypoint: ["/bin/sh","-c","cat /kirranas-ca.pem >> /etc/ssl/certs/ca-certificates.crt && exec /vaultwarden"]
     restart: unless-stopped
   kirrateam-https:
@@ -1836,7 +1863,7 @@ def configure_kirraoffice():
     occ("config:system:set","overwriteprotocol","--value=https")
     occ("config:system:set","trusted_proxies","0","--value=172.16.0.0/12")
     # Trust KirraNAS self-signed cert inside Nextcloud for OIDC discovery.
-    subprocess.run(["docker","cp",str(ROOT/"cert.pem"),
+    subprocess.run(["docker","cp",str(ROOT/"ca.pem"),
                     container+":/usr/local/share/ca-certificates/kirranas.crt"],
                    capture_output=True,text=True,timeout=60)
     subprocess.run(["docker","exec",container,"update-ca-certificates"],
@@ -3671,6 +3698,7 @@ def main():
     args = ap.parse_args()
     DEMO = args.demo
     update_hosts()
+    ensure_tls()
     def _sampler():
         while True:
             try: overview()
