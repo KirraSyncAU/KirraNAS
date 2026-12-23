@@ -1722,8 +1722,8 @@ def create_pool(form):
     return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
 
 def system_links():
-    defaults = {"webmin": "https://{host}:10000", "cockpit": "https://{host}:9090",
-                "casaos": "http://{host}:8081"}
+    defaults = {"webmin": "https://{host}:10000", "cosmos": "http://{host}:8084",
+                "casaos": "http://{host}:3868"}
     links = dict(defaults)
     links.update(config().get("system_links", {}) or {})
     return links
@@ -2091,10 +2091,9 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>
 <div class=btnrow><button onclick="openLink('Webmin','__WEBMIN__')">Open in window</button></div>
 <p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>
-<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">C</div><div><h3>Cockpit</h3><p class=muted>Server console</p></div></div>
-<p class=desc>Storage, networking, containers and logs in a clean web console.</p>
-<div class=btnrow><button onclick="openLink('Cockpit','__COCKPIT__')">Open in window</button></div>
-<p class=muted>Install: apt install cockpit cockpit-storaged — then set URL in Settings.</p></div>
+<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Alternative panel</p></div></div>
+<p class=desc>App store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; synced login planned (Cosmos is its own identity provider).</p>
+<div class=btnrow><button onclick="openExt('__COSMOS__')">Open ↗</button></div></div>
 <div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>
 <p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>
 <div class=btnrow><button onclick="openLink('CasaOS','__CASAOS__')">Open in window</button></div>
@@ -2104,7 +2103,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <template id=tpl-settings><h2>Settings</h2>
 <form id=settingsForm>
 <p><label>Webmin URL<br><input name=webmin size=44 value="__WEBMIN__"></label></p>
-<p><label>Cockpit URL<br><input name=cockpit size=44 value="__COCKPIT__"></label></p>
+<p><label>Cosmos URL<br><input name=cosmos size=44 value="__COSMOS__"></label></p>
 <p><label>CasaOS URL<br><input name=casaos size=44 value="__CASAOS__"></label></p>
 <p class=muted>{host} is replaced with this NAS address automatically.</p>
 <button>Save settings</button></form>
@@ -2756,7 +2755,7 @@ refresh();setInterval(refresh,10000);
             "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),
-            "__WEBMIN__": e(links["webmin"]), "__COCKPIT__": e(links["cockpit"]), "__CASAOS__": e(links["casaos"])}
+            "__WEBMIN__": e(links["webmin"]), "__COSMOS__": e(links.get("cosmos","http://{host}:8084")), "__CASAOS__": e(links["casaos"])}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
     return tpl
@@ -3060,7 +3059,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
-            cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cockpit", "casaos")}
+            cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cosmos", "casaos")}
             if not DEMO: save_json(CONFIG_PATH, cfg)
             audit("settings.system_links", "")
             return self.send_json({"ok": True, "message": "Settings saved."})
