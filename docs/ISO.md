@@ -16,7 +16,7 @@ curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.s
 Build on Debian `live-build` (the official Debian live image tooling)
 rather than forking an installer:
 
-1. **Base:** Debian 12 (bookworm) amd64, minimal, non-free firmware
+1. **Base:** Debian 12 (trixie) amd64, minimal, non-free firmware
    included for common NICs/storage controllers.
 2. **Packages baked in:** python3, Docker Engine + Compose plugin,
    openssh-server (key-only, off by default until wizard enables it),

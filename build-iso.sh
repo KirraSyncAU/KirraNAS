@@ -34,7 +34,7 @@ fi
 log "Writing live-build config in $WORK"
 if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] mkdir -p $WORK/config/{package-lists,hooks/live,includes.chroot/opt/kirranas}"
-  echo "[dry-run] lb config --distribution bookworm --architectures amd64 --binary-images iso-hybrid"
+  echo "[dry-run] lb config --distribution trixie --architectures amd64 --binary-images iso-hybrid"
   echo "[dry-run] package list: python3 docker.io docker-compose openssh-server samba nfs-kernel-server smartmontools rclone ffmpeg"
   echo "[dry-run] hook: copy KirraNAS to /opt/kirranas, enable kirranas.service (port 8768)"
   echo "[dry-run] lb build  ->  $OUT"
@@ -46,7 +46,7 @@ fi
 mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
          "$WORK/config/includes.chroot/opt/kirranas"
 cd "$WORK"
-lb config --distribution bookworm --architectures amd64 \
+lb config --distribution trixie --architectures amd64 \
   --binary-images iso-hybrid --debian-installer live \
   --archive-areas "main contrib non-free non-free-firmware" --security false
 
