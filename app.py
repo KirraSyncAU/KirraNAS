@@ -459,6 +459,222 @@ def acl_action(form):
         return _run_steps([["setfacl", "-x", who, path]], "acl.remove", f"{path} {who}")
     return {"ok": False, "error": "unknown ACL action"}
 
+
+# --- full parity: network, services, tasks, logs, docker, system ---
+def network_info():
+    if DEMO:
+        return {"hostname": "kirranas", "interfaces": [
+            {"name": "eth0", "state": "UP", "ipv4": "192.168.1.50/24", "mac": "aa:bb:cc:dd:ee:ff"}],
+            "dns": ["1.1.1.1"], "gateway": "192.168.1.1"}
+    ifaces = []
+    r = subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True, timeout=20)
+    try:
+        for i in json.loads(r.stdout):
+            if i.get("ifname") == "lo":
+                continue
+            ipv4 = next((a["local"] + "/" + str(a["prefixlen"]) for a in i.get("addr_info", [])
+                         if a.get("family") == "inet"), "")
+            ifaces.append({"name": i.get("ifname"), "state": i.get("operstate"),
+                           "ipv4": ipv4, "mac": i.get("address", "")})
+    except Exception:
+        pass
+    dns = []
+    try:
+        for line in Path("/etc/resolv.conf").read_text().splitlines():
+            if line.startswith("nameserver"):
+                dns.append(line.split()[1])
+    except Exception:
+        pass
+    gw = ""
+    r = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=20)
+    m = re.search(r"default via (\S+)", r.stdout)
+    if m:
+        gw = m.group(1)
+    return {"hostname": socket.gethostname(), "interfaces": ifaces, "dns": dns, "gateway": gw}
+
+def network_action(form):
+    action = form.get("action", [""])[0]
+    if action == "hostname":
+        name = form.get("hostname", [""])[0].strip()
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9-]*$", name):
+            return {"ok": False, "error": "invalid hostname"}
+        return _run_steps([["hostnamectl", "set-hostname", name]], "network.hostname", name)
+    if action == "static":
+        iface = form.get("interface", [""])[0].strip()
+        addr = form.get("address", [""])[0].strip()   # 192.168.1.50/24
+        gw = form.get("gateway", [""])[0].strip()
+        dns = form.get("dns", [""])[0].strip()
+        if not re.match(r"^[a-z0-9]+$", iface):
+            return {"ok": False, "error": "invalid interface"}
+        if not re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", addr):
+            return {"ok": False, "error": "address must be like 192.168.1.50/24"}
+        steps = [["nmcli", "con", "mod", iface, "ipv4.method", "manual",
+                  "ipv4.addresses", addr]]
+        if gw:
+            steps[0] += ["ipv4.gateway", gw]
+        if dns:
+            steps[0] += ["ipv4.dns", dns]
+        steps.append(["nmcli", "con", "up", iface])
+        return _run_steps(steps, "network.static", f"{iface} {addr}")
+    if action == "dhcp":
+        iface = form.get("interface", [""])[0].strip()
+        if not re.match(r"^[a-z0-9]+$", iface):
+            return {"ok": False, "error": "invalid interface"}
+        return _run_steps([["nmcli", "con", "mod", iface, "ipv4.method", "auto"],
+                           ["nmcli", "con", "up", iface]], "network.dhcp", iface)
+    return {"ok": False, "error": "unknown network action"}
+
+def services_list():
+    if DEMO:
+        return [{"name": "smbd", "state": "active", "enabled": "enabled"},
+                {"name": "docker", "state": "active", "enabled": "enabled"}]
+    r = subprocess.run(["systemctl", "list-units", "--type=service", "--all",
+                        "--no-pager", "--plain", "--no-legend"],
+                       capture_output=True, text=True, timeout=30)
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 4 and parts[0].endswith(".service"):
+            out.append({"name": parts[0][:-8], "state": parts[2],
+                        "sub": parts[3], "desc": parts[4] if len(parts) > 4 else ""})
+    return sorted(out, key=lambda x: x["name"])
+
+def service_action(form):
+    name = form.get("name", [""])[0].strip()
+    action = form.get("action", [""])[0]
+    if not re.match(r"^[a-zA-Z0-9@._-]+$", name):
+        return {"ok": False, "error": "invalid service name"}
+    if action not in ("start", "stop", "restart", "enable", "disable"):
+        return {"ok": False, "error": "unknown service action"}
+    result = _run_steps([["systemctl", action, name]], f"service.{action}", name)
+    if result.get("ok"):
+        result["message"] = f"Service {name}: {action} done."
+    return result
+
+def cron_list():
+    if DEMO:
+        return [{"schedule": "0 3 * * *", "command": "/opt/kirranas/backup.sh"}]
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=20)
+    jobs = []
+    for line in r.stdout.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            parts = line.split(None, 5)
+            if len(parts) == 6:
+                jobs.append({"schedule": " ".join(parts[:5]), "command": parts[5]})
+    return jobs
+
+def cron_action(form):
+    action = form.get("action", [""])[0]
+    schedule = form.get("schedule", [""])[0].strip()
+    command = form.get("command", [""])[0].strip()
+    jobs = [] if DEMO else cron_list()
+    if action == "add":
+        if not re.match(r"^[\d\*/,-]+( [\d\*/,-]+){4}$", schedule) or not command:
+            return {"ok": False, "error": "schedule like '0 3 * * *' and a command"}
+        jobs.append({"schedule": schedule, "command": command})
+    elif action == "delete":
+        jobs = [j for j in jobs if not (j["schedule"] == schedule and j["command"] == command)]
+    elif action == "run":
+        if not command:
+            return {"ok": False, "error": "no command"}
+        audit("task.run", command)
+        if DEMO:
+            return {"ok": True, "message": f"DEMO simulated: {command}"}
+        r = subprocess.run(["bash", "-lc", command], capture_output=True, text=True, timeout=600)
+        return {"ok": r.returncode == 0,
+                "message": ((r.stdout + r.stderr).strip() or f"exit {r.returncode}")[:3000]}
+    else:
+        return {"ok": False, "error": "unknown cron action"}
+    if DEMO:
+        return {"ok": True, "message": "DEMO simulated cron update"}
+    text = "".join(f"{j['schedule']} {j['command']}\n" for j in jobs)
+    r = subprocess.run(["crontab", "-"], input=text, capture_output=True, text=True, timeout=20)
+    audit(f"cron.{action}", command)
+    return {"ok": r.returncode == 0, "message": "Cron jobs updated." if r.returncode == 0 else r.stderr}
+
+def logs_view(form):
+    unit = form.get("unit", [""])[0].strip()
+    search = form.get("search", [""])[0].strip()
+    lines = form.get("lines", ["200"])[0].strip()
+    if not lines.isdigit() or int(lines) > 2000:
+        lines = "200"
+    if DEMO:
+        return {"ok": True, "message": "DEMO log lines…"}
+    cmd = ["journalctl", "--no-pager", "-n", lines]
+    if unit:
+        if not re.match(r"^[a-zA-Z0-9@._-]+$", unit):
+            return {"ok": False, "error": "invalid unit"}
+        cmd += ["-u", unit]
+    if search:
+        cmd += ["-g", search]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    return {"ok": True, "message": r.stdout[-12000:] or "(no log lines)"}
+
+def docker_info():
+    if DEMO or not shutil.which("docker"):
+        return {"available": bool(shutil.which("docker")) and not DEMO,
+                "containers": [], "images": []}
+    def rows(args):
+        r = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        return [json.loads(l) for l in r.stdout.splitlines() if l.strip().startswith("{")]
+    containers = [{"name": c.get("Names"), "image": c.get("Image"),
+                   "status": c.get("Status"), "ports": c.get("Ports")}
+                  for c in rows(["docker", "ps", "-a", "--format", "{{json .}}"])]
+    images = [{"repo": i.get("Repository"), "tag": i.get("Tag"), "size": i.get("Size")}
+              for i in rows(["docker", "images", "--format", "{{json .}}"])]
+    return {"available": True, "containers": containers, "images": images}
+
+def docker_action(form):
+    name = form.get("name", [""])[0].strip()
+    action = form.get("action", [""])[0]
+    if not re.match(r"^[a-zA-Z0-9_.-]+$", name):
+        return {"ok": False, "error": "invalid container name"}
+    if action == "logs":
+        if DEMO:
+            return {"ok": True, "message": "DEMO container logs…"}
+        r = subprocess.run(["docker", "logs", "--tail", "200", name],
+                           capture_output=True, text=True, timeout=60)
+        return {"ok": True, "message": (r.stdout + r.stderr)[-8000:]}
+    if action not in ("start", "stop", "restart", "rm"):
+        return {"ok": False, "error": "unknown docker action"}
+    result = _run_steps([["docker", action] + (["-f"] if action == "rm" else []) + [name]],
+                        f"docker.{action}", name)
+    if result.get("ok"):
+        result["message"] = f"Container {name}: {action} done."
+    return result
+
+def system_action(form):
+    action = form.get("action", [""])[0]
+    if action == "updates-check":
+        if DEMO:
+            return {"ok": True, "message": "DEMO: 0 updates"}
+        r = subprocess.run(["bash", "-lc",
+                            "apt-get update -qq >/dev/null 2>&1; apt list --upgradable 2>/dev/null | tail -n +2 | head -50"],
+                           capture_output=True, text=True, timeout=600)
+        return {"ok": True, "message": r.stdout.strip() or "System is up to date."}
+    if action == "updates-apply":
+        return _run_steps([["bash", "-lc",
+                            "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y"]],
+                          "system.upgrade", "")
+    if action in ("reboot", "poweroff"):
+        if form.get("confirm", [""])[0].strip() != action:
+            return {"ok": False, "error": f"Type {action} to confirm"}
+        return _run_steps([["systemctl", action]], f"system.{action}", "")
+    if action == "sessions":
+        if DEMO:
+            return {"ok": True, "message": "admin tty1"}
+        r = subprocess.run(["who"], capture_output=True, text=True, timeout=20)
+        r2 = subprocess.run(["last", "-n", "15"], capture_output=True, text=True, timeout=20)
+        return {"ok": True, "message": "Logged in now:\n" + (r.stdout or "(none)") +
+                "\nRecent logins:\n" + r2.stdout}
+    if action == "firewall":
+        if DEMO:
+            return {"ok": True, "message": "DEMO firewall inactive"}
+        r = subprocess.run(["ufw", "status", "verbose"], capture_output=True, text=True, timeout=30)
+        return {"ok": True, "message": r.stdout or r.stderr or "ufw not installed"}
+    return {"ok": False, "error": "unknown system action"}
+
 # --- disk management (GParted-class + ZFS/btrfs/RAID) ---
 _PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvme\d+n\d+p\d+|mmcblk\d+p\d+)$")
 
@@ -1390,6 +1606,11 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
 <button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
 <button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
+<button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
+<button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>⚙️</span>Services</button>
+<button class=dockbtn data-win=tasks onclick="openModule('tasks','Tasks & Cron')"><span class=ic>⏰</span>Tasks</button>
+<button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
+<button class=dockbtn data-win=docker onclick="openModule('docker','Docker Manager',980,680)"><span class=ic>🐳</span>Docker</button>
 </nav>
 <main id=desktop>
 <h1>Welcome, __USER__</h1><p class=sub>Your NAS desktop — apps and management in windows, no console needed.</p>
@@ -1483,6 +1704,29 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button>Run</button><button type=button class=ghost id=shellCtrlC>Ctrl+C</button>
 <button type=button class=ghost id=shellRestart>Restart shell</button></form>
 </template>
+<template id=tpl-network><h2>Network</h2><div id=netInfo>Loading…</div>
+<h3>Hostname</h3><form class=inline id=hostForm><input name=hostname placeholder="kirranas" required><button>Set hostname</button></form>
+<h3>Static IP / DHCP</h3><form class=inline id=staticForm>
+<input name=interface placeholder="eth0" required><input name=address placeholder="192.168.1.50/24" required>
+<input name=gateway placeholder="Gateway"><input name=dns placeholder="DNS e.g. 1.1.1.1">
+<button>Apply static IP</button><button type=button class=ghost id=dhcpBtn>Use DHCP</button></form>
+<p class=muted>Changing IP may disconnect this session — reconnect at the new address:8768.</p><div id=netMsg></div></template>
+<template id=tpl-services><h2>Services</h2><p><input id=svcSearch placeholder="Filter services…"></p>
+<table><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
+<template id=tpl-tasks><h2>Tasks & Cron Jobs</h2>
+<table><tr><th>Schedule</th><th>Command</th><th></th></tr><tbody id=cronList></tbody></table>
+<h3>Add scheduled task</h3><form class=inline id=cronForm>
+<input name=schedule placeholder="0 3 * * *" required><input name=command placeholder="/opt/kirranas/backup.sh" required style="min-width:280px">
+<button>Add cron job</button></form>
+<h3>Run script/command now</h3><form class=inline id=runForm>
+<input name=command placeholder="command to run" required style="min-width:320px"><button>Run</button></form>
+<pre id=taskOut class=muted></pre></template>
+<template id=tpl-logs><h2>Log Management</h2>
+<form class=inline id=logForm><input name=unit placeholder="Service (optional, e.g. smbd)">
+<input name=search placeholder="Search text"><input name=lines value=200 style="width:80px">
+<button>View logs</button></form>
+<pre id=logOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
+<template id=tpl-docker><h2>Docker Manager</h2><div id=dockerInfo>Loading…</div><pre id=dockerOut class=muted></pre></template>
 <template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path placeholder="/srv/photos" required>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
@@ -1629,10 +1873,66 @@ if(q('#fmList'))initFiles(root);
 if(q('#shellOut'))initShell(root);
 if(q('#shareForm'))q('#shareForm').onsubmit=e=>{e.preventDefault();post('/api/shares',Object.fromEntries(new FormData(e.target)));};
 if(q('#userList'))initUsers(root);
+if(q('#netInfo'))initNetwork(root);
+if(q('#svcList'))initServices(root);
+if(q('#cronList'))initTasks(root);
+if(q('#logForm'))initLogs(root);
+if(q('#dockerInfo'))initDocker(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
 
+const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
+async function initNetwork(root){const q=s=>root.querySelector(s);
+ const n=await(await fetch('/api/network')).json();
+ q('#netInfo').innerHTML='<p>Hostname: <b>'+escHtml(n.hostname)+'</b> · Gateway: '+escHtml(n.gateway||'—')+' · DNS: '+escHtml((n.dns||[]).join(', '))+'</p>'+
+ '<table><tr><th>Interface</th><th>State</th><th>IPv4</th><th>MAC</th></tr>'+
+ n.interfaces.map(i=>`<tr><td>${escHtml(i.name)}</td><td>${escHtml(i.state)}</td><td>${escHtml(i.ipv4)}</td><td>${escHtml(i.mac)}</td></tr>`).join('')+'</table>';
+ q('#hostForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='hostname';
+  const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Done';};
+ q('#staticForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='static';
+  if(confirm('Apply static IP '+d.address+' on '+d.interface+'?')){const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Applied';}};
+ q('#dhcpBtn').onclick=async()=>{const iface=q('#staticForm').interface.value;
+  const r=await post('/api/network',{action:'dhcp',interface:iface});q('#netMsg').textContent=r.message||r.error||'DHCP applied';};}
+async function initServices(root){const q=s=>root.querySelector(s);let all=[];
+ async function load(){all=await(await fetch('/api/services')).json();render();}
+ function render(){const f=(q('#svcSearch').value||'').toLowerCase();
+  q('#svcList').innerHTML=all.filter(x=>x.name.includes(f)).slice(0,200).map(x=>
+   `<tr><td><b>${escHtml(x.name)}</b></td><td>${escHtml(x.state)}/${escHtml(x.sub||'')}</td><td class=muted>${escHtml(x.desc||'')}</td><td>`+
+   ['start','stop','restart','enable','disable'].map(a=>`<button class=ghost data-svc="${escHtml(x.name)}" data-act="${a}">${a}</button>`).join(' ')+'</td></tr>').join('');
+  root.querySelectorAll('[data-svc]').forEach(b=>b.onclick=async()=>{
+   const r=await post('/api/services',{name:b.dataset.svc,action:b.dataset.act});
+   q('#svcMsg').textContent=r.message||r.error||'';load();});}
+ q('#svcSearch').oninput=render;load();}
+async function initTasks(root){const q=s=>root.querySelector(s);
+ async function load(){const jobs=await(await fetch('/api/cron')).json();
+  q('#cronList').innerHTML=jobs.length?jobs.map(j=>
+   `<tr><td>${escHtml(j.schedule)}</td><td>${escHtml(j.command)}</td><td><button class=ghost data-del="${escHtml(j.schedule)}|${escHtml(j.command)}">Delete</button></td></tr>`).join('')
+   :'<tr><td colspan=3 class=muted>No cron jobs yet</td></tr>';
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+   const [schedule,command]=b.dataset.del.split('|');
+   await post('/api/cron',{action:'delete',schedule,command});load();});}
+ q('#cronForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='add';
+  const r=await post('/api/cron',d);q('#taskOut').textContent=r.message||r.error||'';load();};
+ q('#runForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='run';
+  q('#taskOut').textContent='Running…';const r=await post('/api/cron',d);q('#taskOut').textContent=r.message||r.error||'';};
+ load();}
+async function initLogs(root){const q=s=>root.querySelector(s);
+ q('#logForm').onsubmit=async e=>{e.preventDefault();
+  const r=await post('/api/logs',Object.fromEntries(new FormData(e.target)));
+  q('#logOut').textContent=r.message||r.error||'';};}
+async function initDocker(root){const q=s=>root.querySelector(s);
+ const d=await(await fetch('/api/docker')).json();
+ if(!d.available){q('#dockerInfo').innerHTML='<p class=muted>Docker is not installed yet. Re-run the KirraNAS installer (Docker is default) or install Docker, then reopen.</p>';return;}
+ q('#dockerInfo').innerHTML='<h3>Containers</h3><table><tr><th>Name</th><th>Image</th><th>Status</th><th>Ports</th><th>Actions</th></tr>'+
+  d.containers.map(c=>`<tr><td><b>${escHtml(c.name)}</b></td><td>${escHtml(c.image)}</td><td>${escHtml(c.status)}</td><td>${escHtml(c.ports||'')}</td><td>`+
+   ['start','stop','restart','logs','rm'].map(a=>`<button class=ghost data-c="${escHtml(c.name)}" data-a="${a}">${a}</button>`).join(' ')+'</td></tr>').join('')+
+  '</table><h3>Images</h3><table><tr><th>Repository</th><th>Tag</th><th>Size</th></tr>'+
+  d.images.map(i=>`<tr><td>${escHtml(i.repo)}</td><td>${escHtml(i.tag)}</td><td>${escHtml(i.size)}</td></tr>`).join('')+'</table>';
+ root.querySelectorAll('[data-c]').forEach(b=>b.onclick=async()=>{
+  if(b.dataset.a==='rm'&&!confirm('Remove container '+b.dataset.c+'?'))return;
+  const r=await post('/api/docker',{name:b.dataset.c,action:b.dataset.a});
+  q('#dockerOut').textContent=r.message||r.error||'';if(b.dataset.a!=='logs')initDocker(root);});}
 async function initUsers(root){
  const q=s=>root.querySelector(s);
  const esc=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
@@ -2003,6 +2303,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(detect_disks())
         elif path == "/api/pools":
             self.send_json(list_pools())
+        elif path == "/api/network":
+            self.send_json(network_info())
+        elif path == "/api/services":
+            self.send_json(services_list())
+        elif path == "/api/cron":
+            self.send_json(cron_list())
+        elif path == "/api/docker":
+            self.send_json(docker_info())
         elif path == "/api/users":
             self.send_json(list_users())
         elif path.startswith("/api/disks/"):
@@ -2110,6 +2418,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(r)
         if path == "/api/users": return self.send_json(user_action(form))
         if path == "/api/acl": return self.send_json(acl_action(form))
+        if path == "/api/network": return self.send_json(network_action(form))
+        if path == "/api/services": return self.send_json(service_action(form))
+        if path == "/api/cron": return self.send_json(cron_action(form))
+        if path == "/api/logs": return self.send_json(logs_view(form))
+        if path == "/api/docker": return self.send_json(docker_action(form))
+        if path == "/api/system": return self.send_json(system_action(form))
         if path == "/api/profile": return self.send_json(update_profile(form))
         if path == "/api/profile/password": return self.send_json(change_password(form))
         if path == "/api/pool": return self.send_json(start_pool_job(form))
