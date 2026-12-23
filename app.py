@@ -3355,7 +3355,9 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             if not username:
                 return self.send_json({"error": "invalid_token"}, 401)
             return self.send_json({"sub": username, "preferred_username": username,
-                                   "name": username})
+                                   "name": username,
+                                   "email": username+"@kirranas.local",
+                                   "email_verified": True})
         if path == "/oidc/authorize":
             from urllib.parse import parse_qs as _pq, urlencode as _ue
             q = _pq(urlparse(self.path).query)
