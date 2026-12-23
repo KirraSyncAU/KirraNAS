@@ -1,14 +1,44 @@
-# KirraNAS
+# KirraNAS OS
 
 ![KirraNAS icon](assets/icon.webp)
 
-**KirraNAS OS** — a NAS operating layer on Debian/Ubuntu: dashboard, storage,
-shares, users, shell and a one-click app store in one place.
+**The security-first, open-source NAS operating system on Debian/Ubuntu —
+one login for everything, no limitations, no subscription.**
 
-**Open source, no limitations, no subscription.** KirraNAS gives you a
-different experience: the pieces home-server users usually find missing —
-full disk management, host-user sync, ACLs, SSO, Webmin/CasaOS alternatives
-beside it — are built in, free, for everyone.
+KirraNAS is unique because identity and security are built into the NAS
+itself, not bolted on per app:
+
+- 🔐 **One KirraNAS login for all integrated apps** — KirraNAS is the
+  single sign-on provider (OIDC). Apps installed from the App Store get a
+  KirraNAS SSO client automatically; your admin role carries into the app.
+  Apps without SSO sit behind the KirraNAS gatekeeper with synced logins.
+- 🛡️ **Essential Eight aligned** — TOTP 2FA + passkeys, login lockout,
+  session expiry, automatic security updates, audit logging, SMB
+  signing/encryption, encrypted ZFS pools.
+- 🔑 **KirraVault + KirraTeam Vault** — built-in KeePass personal vault and
+  team password manager with organizations and admin recovery.
+- 🗄️ **Full storage management** — guided pool wizard, Disk Manager
+  (partitions, SMART, format, wipe), btrfs/ZFS with compression, shares
+  and ACLs, host-user sync (portal = OS = SMB users).
+- ☁️ **KirraOffice ready out of the box** — Nextcloud + OnlyOffice
+  auto-configured with SSO, PDF viewer, external storage and home folders.
+  Normal users never hit setup pain: bundles self-configure and
+  health-check before reporting ready.
+- 🔄 **KirraBackup & Sync** — rclone GUI for local, NAS and 70+ cloud
+  storages, with a step-by-step share connect wizard.
+- 🛍️ **App Store + custom Docker** (form/YAML), Docker manager, Web Shell,
+  dashboard widget wizard, themes, PWA mobile install.
+- 🌐 **Choice beside it** — Webmin, CasaOS, Dockhand and Cosmos alternative
+  panels installed alongside, credited upstream. We prewire great apps;
+  we never fork or rebrand them.
+
+Install on existing Debian/Ubuntu:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
+```
+
+Then open `https://<your-nas>:8768`.
 
 ## Web desktop
 
