@@ -2156,7 +2156,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
 <button class=ghost onclick="window.open('https://'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
 <button class=ghost onclick="window.open('http://'+location.hostname+':3868/','_blank')">🏠 CasaOS ↗</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':8084/','_blank')">🌌 Cosmos ↗</button>
+<button class=ghost onclick="window.open('https://'+location.hostname+':8444/','_blank')">🌌 Cosmos ↗</button>
 <button class=ghost onclick="window.open('http://'+location.hostname+':3000/','_blank')">🐳 Dockhand ↗</button>
 </div>
 </main>
