@@ -1719,7 +1719,7 @@ html[data-theme=light] .widget,html[data-theme=light] .win{background:rgba(255,2
 .widgets{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:14px;max-width:1180px}
 .widget{background:rgba(30,18,66,.72);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.14);border-radius:18px;padding:16px;box-shadow:0 14px 34px rgba(0,0,0,.3)}
 .widget h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.12em;color:#cbbcff}
-.big{font-size:30px;font-weight:750}.muted{color:#b9aede}.bar{background:rgba(255,255,255,.14);border-radius:6px;height:10px;min-width:110px;margin:8px 0}
+.big{font-size:30px;font-weight:750}.muted{color:#b9aede}.bar{height:8px;background:rgba(255,255,255,.12);border-radius:99px;overflow:hidden;margin:8px 0}
 .bar div{background:linear-gradient(90deg,#7c5cff,#e8b64c);height:10px;border-radius:6px;transition:width .5s}
 .quick{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
 button{background:__ACCENT__;color:#241a45;border:0;border-radius:9px;padding:8px 14px;font-weight:650;cursor:pointer}
@@ -2608,11 +2608,11 @@ function bundle(id){if(confirm('Install bundle '+id+'?'))post('/api/bundles/'+id
 function act(id,action){if(confirm(action+' '+id+'?'))post('/api/apps/'+id+'/'+action,{});}
 function fmt(n){if(n==null)return'—';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++;}return n.toFixed(1)+' '+u[i];}
 async function refresh(){try{const ov=await(await fetch('/api/overview')).json();const apps=await(await fetch('/api/apps')).json();
-document.getElementById('wCpu').textContent=(ov.cpu_pct??'—')+'%';document.getElementById('wCpuBar').style.width=(ov.cpu_pct||0)+'%';
+document.getElementById('wCpu').textContent=(ov.cpu_pct??'—')+'%';document.getElementById('wCpuBar').style.width=Math.min(ov.cpu_pct||0,100)+'%';
 const mp=ov.mem_total?Math.round(ov.mem_used/ov.mem_total*100):0;
-document.getElementById('wMem').textContent=fmt(ov.mem_used);document.getElementById('wMemBar').style.width=mp+'%';
+document.getElementById('wMem').textContent=fmt(ov.mem_used);document.getElementById('wMemBar').style.width=Math.min(mp,100)+'%';
 const v=(ov.volumes||[])[0];if(v&&v.total){document.getElementById('wStore').textContent=v.pct+'%';
-document.getElementById('wStoreBar').style.width=v.pct+'%';document.getElementById('wStoreTxt').textContent=fmt(v.used)+' / '+fmt(v.total);}
+document.getElementById('wStoreBar').style.width=Math.min(v.pct,100)+'%';document.getElementById('wStoreTxt').textContent=fmt(v.used)+' / '+fmt(v.total);}
 if(ov.net_rx!=null){document.getElementById('wNet').textContent='↓ '+fmt(ov.net_rx);
 document.getElementById('wNetTxt').textContent='↑ '+fmt(ov.net_tx)+' · since boot';}
 document.getElementById('wApps').textContent=apps.filter(a=>a.running).length+' running';
