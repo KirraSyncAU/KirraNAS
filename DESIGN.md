@@ -1,5 +1,5 @@
 # KirraNAS design (Rasel, 20 Dec 2026)
-NAS OS on Debian (like FygoOS/TrueNAS/Unraid class), web UI, app ecosystem via Docker Compose.
+KirraNAS OS on Debian/Ubuntu: web desktop, storage, shares, users, shell and Docker app ecosystem — open source, no limitations, no subscription.
 - Core: storage pools (btrfs/ZFS), disks/SMART, shares (SMB/NFS), users/groups/permissions, snapshots, network, updates, monitoring.
 - App store (one-click compose installs, do not recreate): Immich, Jellyfin, Nextcloud, OnlyOffice, plus KirraEncode/KirraBackup/KirraWatch built-in.
 - Install: Debian base + installer script v1, ISO later. Reverse proxy + SSL (Caddy/Cloudflare Tunnel), SSO later.
