@@ -162,7 +162,7 @@ def nfs_snippet(share):
     return f"{share['path']} 192.168.0.0/16({mode},sync,no_subtree_check)\n"
 
 def install_app(app_id, apps_dir=None):
-    app = next((a for a in all_apps() if a["id"] == app_id), None)
+    app = next((a for a in all_apps()+BUNDLES if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
     base = Path(apps_dir) if apps_dir else APPS_DIR
@@ -196,7 +196,7 @@ def install_app(app_id, apps_dir=None):
     return {"ok": True, "message": f"Compose written to {compose}. Docker not available here — run: docker compose -f {compose} up -d"}
 
 def app_action(app_id, action):
-    app = next((a for a in all_apps() if a["id"] == app_id), None)
+    app = next((a for a in all_apps()+BUNDLES if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
     s = state(); rec = s.setdefault("apps", {}).setdefault(app_id, {})
@@ -2139,9 +2139,13 @@ def page(username="admin"):
         icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"📦")
         alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
         dot="🟢" if alive else "🔴"
-        return (f"<button class=ghost title='{'Running' if alive else 'Stopped'}' "
-                f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
-                f"{dot} {icon} {e(name)} ↗</button>")
+        if alive:
+            return (f"<button class=ghost title='Running — click to open' "
+                    f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
+                    f"{dot} {icon} {e(name)} ↗</button>")
+        return (f"<button class=ghost title='Stopped — click to start' "
+                f"onclick=\"act('{app_id}','start')\">"
+                f"{dot} {icon} {e(name)} ▶ Start</button>")
     installed_html = ("".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
         + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
                             8443 if b["id"]=="nextcloud-onlyoffice" else b["port"], b["id"])
