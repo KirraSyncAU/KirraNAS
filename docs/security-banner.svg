@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="520" viewBox="0 0 1600 520">
+<defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#17102b"/><stop offset="1" stop-color="#7c5cff"/></linearGradient></defs>
+<rect width="1600" height="520" fill="url(#g)"/>
+<text x="80" y="150" font-family="sans-serif" font-size="92" font-weight="bold" fill="#ffffff">KirraNAS OS</text>
+<text x="82" y="225" font-family="sans-serif" font-size="44" fill="#e8b64c">One login for everything. Essential Eight aligned.</text>
+<g font-family="sans-serif" font-size="34" fill="#17102b">
+<rect x="80" y="330" width="430" height="76" rx="38" fill="#ffffff"/><text x="112" y="380">SSO + 2FA + Passkeys</text>
+<rect x="540" y="330" width="470" height="76" rx="38" fill="#ffffff"/><text x="572" y="380">KirraVault &amp; Team Vault</text>
+<rect x="1040" y="330" width="380" height="76" rx="38" fill="#ffffff"/><text x="1072" y="380">Encrypted pools</text>
+</g>
+<text x="82" y="480" font-family="sans-serif" font-size="34" fill="#ffffff">Open source · No limitations · No subscription</text>
+</svg>

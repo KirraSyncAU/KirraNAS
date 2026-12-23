@@ -7,7 +7,7 @@
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 ![No subscription](https://img.shields.io/badge/no%20limitations-no%20subscription-blue)
 
-![KirraNAS security](docs/security-banner.png)
+![KirraNAS security](docs/security-banner.svg)
 
 **The security-first, open-source NAS operating system on Debian/Ubuntu —
 one login for everything, no limitations, no subscription.**
