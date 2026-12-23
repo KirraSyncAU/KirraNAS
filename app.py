@@ -1241,7 +1241,7 @@ def bundle_compose(bundle_id):
     restart: unless-stopped
 """
     return None
-BUNDLES=[{"id":"nextcloud-onlyoffice","name":"Nextcloud + OnlyOffice","port":8080,"description":"Documents bundle, prewired."},
+BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffice)","port":8080,"description":"Documents bundle, prewired."},
 {"id":"immich","name":"Immich Photos","port":2283,"description":"Photos bundle with database + redis."},
 {"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."}]
 def install_bundle(bundle_id):
@@ -1641,7 +1641,8 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
 <button class=ghost onclick="openModule('files','File Manager',980,680)">🗂️ File Manager</button>
 <button class=ghost onclick="openApp('Immich',2283)">📷 Immich</button>
-<button class=ghost onclick="openApp('Nextcloud',8080)">☁️ Nextcloud</button>
+<button class=ghost onclick="openApp('KirraOffice',8080)">☁️ KirraOffice</button>
+<button class=ghost onclick="window.open(location.protocol+'//'+location.hostname+':8080/','_blank')">☁️ KirraOffice ↗</button>
 <button class=ghost onclick="openApp('Jellyfin',8096)">🎬 Jellyfin</button>
 <button class=ghost onclick="openModule('storage','Storage & Disks')">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
