@@ -1737,14 +1737,23 @@ def bundle_compose(bundle_id):
       - PHOTOPRISM_ADMIN_PASSWORD=kirraphotos
       - PHOTOPRISM_AUTH_MODE=password
       - PHOTOPRISM_SITE_TITLE=KirraPhotos
-      - PHOTOPRISM_OIDC_PROVIDER=https://{host}:8768
+      - PHOTOPRISM_OIDC_URI=https://{host}:8768
+      - PHOTOPRISM_OIDC_PROVIDER=KirraNAS
+      - PHOTOPRISM_OIDC_REGISTER=true
       - PHOTOPRISM_OIDC_CLIENT={client['client_id']}
       - PHOTOPRISM_OIDC_SECRET={client['client_secret']}
       - PHOTOPRISM_OIDC_SCOPES=openid profile email
       - PHOTOPRISM_OIDC_USERNAME=preferred_username
-      - PHOTOPRISM_SITE_URL=http://{host}:2342/
+      - PHOTOPRISM_SITE_URL=https://{host}:8446/
       - SSL_CERT_FILE=/kirranas-ca.pem
     volumes: ["./storage:/photoprism/storage","/srv:/photoprism/originals","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro"]
+    restart: unless-stopped
+  kirraphotos-https:
+    image: nginx:alpine
+    ports: ["8446:443"]
+    volumes: ["/opt/kirranas/cert.pem:/etc/nginx/cert.pem:ro","/opt/kirranas/key.pem:/etc/nginx/key.pem:ro"]
+    command: [\"sh\","-c",\"printf 'server{{listen 443 ssl;ssl_certificate /etc/nginx/cert.pem;ssl_certificate_key /etc/nginx/key.pem;client_max_body_size 0;location /{{proxy_pass http://photoprism:2342;proxy_set_header Host $$host;proxy_set_header X-Forwarded-Proto https;}}}}' > /etc/nginx/conf.d/default.conf && nginx -g 'daemon off;'\"]
+    depends_on: [photoprism]
     restart: unless-stopped
 """
     if bundle_id=="jellyfin":
@@ -2196,7 +2205,7 @@ def page(username="admin"):
     installed_apps = [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
     bundle_apps=[b for b in BUNDLES if st.get(b["id"],{}).get("installed")
                  or (APPS_DIR/b["id"]/"docker-compose.yml").exists()]
-    https_ports={8443,8444,8445,10000}
+    https_ports={8443,8444,8445,8446,10000}
     icons={"nextcloud":"cloud","kirraoffice":"cloud","immich":"camera",
            "dockhand":"container","kirraphotos":"image","jellyfin":"clapperboard",
            "vault":"key-round","cosmos":"orbit","casaos":"house",
@@ -2221,9 +2230,16 @@ def page(username="admin"):
         return (f"<button class=ghost title='Stopped — click to start' "
                 f"onclick=\"act('{app_id}','start')\">"
                 f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ▶ Start</button>")
-    installed_html = ("".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
+    panels=[]
+    import socket as _sock
+    for _pn,_pp,_pid in [("CasaOS",3868,"casaos"),("Webmin",10000,"webmin")]:
+        try:
+            with _sock.create_connection(("127.0.0.1",_pp),timeout=1): panels.append(_open_btn(_pn,_pp,_pid))
+        except Exception: pass
+    installed_html = ("".join(panels)
+        + "".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
         + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
-                            8443 if b["id"]=="nextcloud-onlyoffice" else b["port"], b["id"])
+                            8443 if b["id"]=="nextcloud-onlyoffice" else 8446 if b["id"]=="kirraphotos" else b["port"], b["id"])
                   for b in bundle_apps)
         ) or "<span class=muted>No apps installed yet — open the App Store.</span>"
     bundles_html = ''.join(
