@@ -253,13 +253,14 @@ def _b64url(data):
     import base64
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
-def oidc_id_token(client_id, username, base):
+def oidc_id_token(client_id, username, base, nonce=""):
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
     now = int(time.time())
     payload = _b64url(json.dumps({
         "iss": base, "sub": username, "aud": client_id,
         "iat": now, "exp": now + 3600,
-        "preferred_username": username, "name": username}).encode())
+        "preferred_username": username, "name": username,
+        "email": username + "@kirranas.local", "nonce": nonce}).encode())
     secret = next((c["client_secret"] for c in oidc_clients().values()
                    if c["client_id"] == client_id), "")
     sig = _b64url(hmac.new(secret.encode(), f"{header}.{payload}".encode(),
@@ -2601,7 +2602,8 @@ class Handler(BaseHTTPRequestHandler):
             username = (sess or {}).get("username", "admin")
             code = secrets.token_urlsafe(24)
             OIDC_CODES[code] = {"username": username, "client_id": client_id,
-                                "redirect_uri": redirect, "exp": time.time() + 300}
+                                "redirect_uri": redirect, "exp": time.time() + 300,
+                                "nonce": q.get("nonce", [""])[0]}
             sep = "&" if "?" in redirect else "?"
             loc = redirect + sep + _ue({"code": code, "state": q.get("state", [""])[0]})
             self.send_response(302); self.send_header("Location", loc); self.end_headers(); return
@@ -2740,13 +2742,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception: pass
             expected=next((c["client_secret"] for c in oidc_clients().values()
                            if c["client_id"]==client_id),None)
+            audit("oidc.token", f"client={client_id} code={'ok' if rec else 'missing'}")
             if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id or secret!=expected:
                 return self.send_json({"error":"invalid_grant"},400)
             token=secrets.token_urlsafe(32); OIDC_TOKENS[token]=rec["username"]
             scheme="https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
             base=f"{scheme}://{self.headers.get('Host','localhost')}"
             return self.send_json({"access_token":token,"token_type":"Bearer",
-                "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base)})
+                "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base,rec.get("nonce",""))})
         if not DEMO and not self.authed():
             return self.send_json({"ok":False,"error":"login required"},401)
         if path0 == "/api/files/upload":
