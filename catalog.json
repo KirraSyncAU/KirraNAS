@@ -11,7 +11,9 @@
       "port": 2283,
       "container_port": 2283,
       "volumes": [
-        "./library:/usr/src/app/upload"
+        "./library:/usr/src/app/upload",
+        "/srv:/srv",
+        "/mnt:/mnt"
       ],
       "website": "https://immich.app",
       "logo_url": "https://cdn.simpleicons.org/immich",
@@ -27,7 +29,9 @@
       "container_port": 2342,
       "volumes": [
         "./originals:/photoprism/originals",
-        "./storage:/photoprism/storage"
+        "./storage:/photoprism/storage",
+        "/srv:/srv",
+        "/mnt:/mnt"
       ],
       "website": "https://www.photoprism.app",
       "logo_url": "https://cdn.simpleicons.org/photoprism",
@@ -43,7 +47,9 @@
       "container_port": 8096,
       "volumes": [
         "./config:/config",
-        "./media:/media"
+        "./media:/media",
+        "/srv:/srv",
+        "/mnt:/mnt"
       ],
       "website": "https://jellyfin.org",
       "logo_url": "https://cdn.simpleicons.org/jellyfin",

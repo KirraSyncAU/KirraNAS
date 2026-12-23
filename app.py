@@ -1680,7 +1680,7 @@ def bundle_compose(bundle_id):
   jellyfin:
     image: jellyfin/jellyfin:latest
     ports: ["8096:8096"]
-    volumes: ["./config:/config","./cache:/cache","/srv:/media"]
+    volumes: ["./config:/config","./cache:/cache","/srv:/srv","/mnt:/mnt","/home:/home"]
     restart: unless-stopped
 """
     if bundle_id=="cosmos":
@@ -2229,8 +2229,8 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
 <button class=ghost onclick="openModule('files','File Manager',1200,800,true)">🗂️ File Manager</button>
 <button class=ghost onclick="window.open('http://'+location.hostname+':2342/','_blank')">📷 KirraPhotos ↗</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':8443/','_blank')">☁️ KirraOffice</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':8443/','_blank')">☁️ KirraOffice ↗</button>
+<button class=ghost onclick="window.open('https://'+location.hostname+':8443/apps/user_oidc/login/1','_blank')">☁️ KirraOffice</button>
+<button class=ghost onclick="window.open('https://'+location.hostname+':8443/apps/user_oidc/login/1','_blank')">☁️ KirraOffice ↗</button>
 <button class=ghost onclick="window.open('http://'+location.hostname+':8096/','_blank')">🎬 Jellyfin ↗</button>
 <button class=ghost onclick="openModule('storage','Storage & Disks',1200,800,true)">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
@@ -2448,6 +2448,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 
 <template id=tpl-settings><h2>Settings</h2>
 <form id=settingsForm>
+<p><label>KirraNAS portal port (default 8768 — changing restarts the portal, reconnect at the new port)<br><input name=kirranas_port type=number min=1024 max=65535 value="8768"></label></p>
 <p><label>Webmin URL<br><input name=webmin size=44 value="__WEBMIN__"></label></p>
 <p><label>Cosmos URL<br><input name=cosmos size=44 value="__COSMOS__"></label></p>
 <p><label>CasaOS URL<br><input name=casaos size=44 value="__CASAOS__"></label></p>
@@ -3527,9 +3528,26 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
             cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cosmos", "casaos")}
+            new_port=form.get("kirranas_port",["8768"])[0].strip()
+            msg="Settings saved."
+            if new_port.isdigit() and 1024<=int(new_port)<=65535 and int(new_port)!=8768:
+                cfg["portal_port"]=int(new_port)
+                if not DEMO:
+                    unit=Path("/etc/systemd/system/kirranas.service")
+                    if unit.exists():
+                        text=re.sub(r"--port \d+",f"--port {new_port}",unit.read_text())
+                        unit.write_text(text)
+                        subprocess.run(["systemctl","daemon-reload"],timeout=30)
+                        threading.Timer(2,lambda: subprocess.run(
+                            ["systemctl","restart","kirranas"],timeout=60)).start()
+                msg=(f"Settings saved. Portal restarting on port {new_port} — "
+                     f"reconnect at https://<this-nas>:{new_port}/ "
+                     "Note: SSO issuer URLs in apps use the portal port; "
+                     "re-run bundle setup if you change it permanently.")
+                audit("settings.portal_port",new_port)
             if not DEMO: save_json(CONFIG_PATH, cfg)
             audit("settings.system_links", "")
-            return self.send_json({"ok": True, "message": "Settings saved."})
+            return self.send_json({"ok": True, "message": msg})
         return self.send_json({"ok": False, "error": "not found"}, 404)
 
 def main():
