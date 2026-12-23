@@ -2378,7 +2378,10 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <option value=copy>Copy (add/update only)</option><option value=move>Move</option>
 <option value=check>Check (verify)</option></select></p>
 <div class=btnrow><button id=bkRun>▶ Run now</button>
-<input id=bkSched placeholder="Schedule e.g. 0 2 * * * (daily 2am)" style=flex:1>
+<select id=bkFreq onchange="bkCron()"><option value=daily>Daily</option><option value=weekly>Weekly</option><option value=monthly>Monthly</option><option value=hourly>Hourly</option><option value=custom>Custom cron</option></select>
+<span id=bkDays><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=0> Sun</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=1> Mon</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=2> Tue</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=3> Wed</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=4> Thu</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=5> Fri</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=6> Sat</label></span>
+<input id=bkTime type=time value="02:00" onchange="bkCron()">
+<input id=bkSched placeholder="0 2 * * *" style=flex:1>
 <button class=ghost id=bkAddSched>⏰ Schedule</button></div>
 <pre id=bkOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre>
 </template>
@@ -2560,6 +2563,14 @@ async function shareMount(type,share){
   host:q('#swHost').value,username:(q('#swUser')||{}).value||'',
   password:(q('#swPass')||{}).value||'',path:(q('#swPath')||{}).value||''});
  document.getElementById('swShares').innerHTML='<p>'+(r.message||r.error)+'</p>';}
+function bkCron(){const f=q('#bkFreq').value,t=(q('#bkTime').value||'02:00').split(':');
+ const days=[...document.querySelectorAll('.bkDay:checked')].map(x=>x.value).join(',')||'*';
+ let c='0 2 * * *';
+ if(f=='daily')c=`${+t[1]} ${+t[0]} * * *`;
+ if(f=='weekly')c=`${+t[1]} ${+t[0]} * * ${days}`;
+ if(f=='monthly')c=`${+t[1]} ${+t[0]} 1 * *`;
+ if(f=='hourly')c=`${+t[1]} * * * *`;
+ if(f!='custom')q('#bkSched').value=c;}
 async function vaultAct(action){const r=await post('/api/vault',{action:action,password:q('#vaultPw').value});
  document.getElementById('vaultOut').textContent=r.entries?r.entries.join('\n'):(r.message||r.error||'');}
 async function vaultAdd(){const r=await post('/api/vault',{action:'add',password:q('#vaultPw').value,
