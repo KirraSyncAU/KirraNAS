@@ -172,7 +172,7 @@ def install_app(app_id, apps_dir=None):
     sso_note=""
     if app.get("sso"):
         client=oidc_client_for(app_id)
-        host=socket.gethostbyname(socket.gethostname())
+        host=lan_ip()
         issuer=f"https://{host}:8768"
         tmpl=SSO_ENV_TEMPLATES.get(app_id,{})
         env=[f"{k}={v.format(issuer=issuer,client_id=client['client_id'],client_secret=client['client_secret'])}"
@@ -252,6 +252,16 @@ def oidc_clients():
         if not DEMO:
             save_json(CONFIG_PATH, cfg)
     return clients
+
+
+def lan_ip():
+    """Primary LAN IP (not 127.0.1.1 from /etc/hosts)."""
+    try:
+        sk=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        sk.connect(("8.8.8.8",80)); ip=sk.getsockname()[0]; sk.close()
+        return ip
+    except Exception:
+        return socket.gethostbyname(socket.gethostname())
 
 def oidc_client_for(app_id):
     """Create/return a KirraNAS SSO client for any installed app."""
@@ -1695,7 +1705,7 @@ def bundle_compose(bundle_id):
 """
     if bundle_id=="kirrateam-vault":
         client=oidc_client_for("vaultwarden")
-        host=socket.gethostbyname(socket.gethostname())
+        host=lan_ip()
         return f"""services:
   vaultwarden:
     image: vaultwarden/server:latest
@@ -1755,7 +1765,7 @@ def configure_kirraoffice():
         _t.sleep(5)
     occ("maintenance:install","--database=sqlite","--admin-user=admin",
         "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
-    host=socket.gethostbyname(socket.gethostname())
+    host=lan_ip()
     occ("config:system:set","trusted_domains","1","--value="+host)
     occ("config:system:set","trusted_domains","2","--value=nextcloud")
     occ("config:system:set","allow_local_remote_servers","--value=true","--type=boolean")
