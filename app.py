@@ -1430,6 +1430,76 @@ def _is_admin_user(username):
     except Exception:
         return username=="admin"
 
+
+def share_connect(form):
+    """Step-by-step network share wizard backend: test/list, then mount."""
+    action=form.get("action",[""])[0]; typ=form.get("type",["smb"])[0]
+    host=form.get("host",[""])[0].strip()
+    user=form.get("username",[""])[0].strip()
+    pw=form.get("password",[""])[0]
+    if not re.match(r"^[A-Za-z0-9._:/-]+$",host):
+        return {"ok":False,"error":"Enter a valid server IP or hostname."}
+    if action=="test":
+        if typ=="smb":
+            if DEMO: return {"ok":True,"shares":["Documents","Media","Backups"]}
+            env=dict(os.environ); env["PASSWD"]=pw
+            r=subprocess.run(["smbclient","-L",host,"-U",user,"-g"],
+                             capture_output=True,text=True,timeout=30,env=env)
+            shares=[l.split("|")[1] for l in r.stdout.splitlines()
+                    if l.startswith("Disk|")]
+            if r.returncode!=0 or not shares:
+                return {"ok":False,"error":"Could not list shares: "+
+                        (r.stderr or r.stdout).strip()[:300]}
+            audit("share.test",f"smb {host}")
+            return {"ok":True,"shares":shares}
+        if typ=="nfs":
+            if DEMO: return {"ok":True,"shares":["/volume1/data"]}
+            r=subprocess.run(["showmount","-e",host],capture_output=True,
+                             text=True,timeout=30)
+            shares=[l.split()[0] for l in r.stdout.splitlines()[1:] if l.strip()]
+            if not shares:
+                return {"ok":False,"error":"No NFS exports found: "+
+                        (r.stderr or r.stdout).strip()[:300]}
+            return {"ok":True,"shares":shares}
+        # sftp/webdav via rclone test
+        return {"ok":True,"shares":["/"],
+                "message":"Use Add remote for full rclone sign-in."}
+    if action=="mount":
+        share=form.get("share",[""])[0].strip()
+        if not re.match(r"^[A-Za-z0-9 ._/-]+$",share):
+            return {"ok":False,"error":"Invalid share name."}
+        name=re.sub(r"[^A-Za-z0-9_-]","-",share.strip("/").split("/")[-1] or host)
+        mount=f"/mnt/{name}"
+        if DEMO:
+            return {"ok":True,"message":f"DEMO: would mount at {mount}"}
+        Path(mount).mkdir(parents=True,exist_ok=True)
+        if typ=="smb":
+            cred=Path(f"/root/.kirra-{name}-creds")
+            cred.write_text(f"username={user}\npassword={pw}\n")
+            cred.chmod(0o600)
+            cmd=["mount","-t","cifs",f"//{host}/{share}",mount,
+                 "-o",f"credentials={cred},iocharset=utf8,vers=3.0"]
+            fstab_line=f"//{host}/{share} {mount} cifs credentials={cred},_netdev,nofail,iocharset=utf8,vers=3.0 0 0\n"
+        elif typ=="nfs":
+            cmd=["mount","-t","nfs",f"{host}:{share}",mount]
+            fstab_line=f"{host}:{share} {mount} nfs _netdev,nofail 0 0\n"
+        else:
+            return {"ok":False,"error":"Mount via rclone remote for this type."}
+        r=subprocess.run(cmd,capture_output=True,text=True,timeout=60)
+        if r.returncode!=0:
+            return {"ok":False,"error":"Mount failed: "+
+                    (r.stderr or r.stdout).strip()[:300]}
+        try:
+            fstab=Path("/etc/fstab"); text=fstab.read_text()
+            if mount not in text:
+                with fstab.open("a") as fh: fh.write(fstab_line)
+        except Exception:
+            pass
+        audit("share.mount",f"{typ} {host}/{share} -> {mount}")
+        return {"ok":True,"message":f"✅ Connected: {share} mounted at {mount} "
+                "(survives reboot, visible in File Manager)."}
+    return {"ok":False,"error":"unknown action"}
+
 def change_password(form):
     if DEMO: return {"ok": True, "message": "Demo: password not changed."}
     cfg = config(); rec = cfg.get("admin")
@@ -1456,7 +1526,7 @@ def bundle_compose(bundle_id):
     environment:
       - NEXTCLOUD_TRUSTED_DOMAINS=*
       - ONLYOFFICE_URL=http://onlyoffice:80
-    volumes: ["./nextcloud:/var/www/html"]
+    volumes: ["./nextcloud:/var/www/html","/home:/mnt/home","/srv:/mnt/srv"]
     depends_on: [onlyoffice]
     restart: unless-stopped
   onlyoffice:
@@ -1573,6 +1643,16 @@ def configure_kirraoffice():
     occ("config:app:set","onlyoffice","jwt_secret","--value="+nc.get("onlyoffice_secret",""))
     occ("app:enable","files_pdfviewer")
     occ("app:enable","files_external")
+    # Each host user gets their real home folder inside KirraOffice.
+    try:
+        import pwd as _pwd
+        for entry in _pwd.getpwall():
+            if entry.pw_uid>=1000 and entry.pw_dir.startswith("/home/"):
+                occ("files_external:create","Home ("+entry.pw_name+")",
+                    "local","null::null","-c","datadir=/mnt"+entry.pw_dir,
+                    "--applicable-user="+entry.pw_name)
+    except Exception:
+        pass
     occ("app:install","twofactor_totp")
     occ("app:enable","twofactor_totp")
     occ("app:install","user_oidc")
@@ -1992,7 +2072,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
-<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks',1200,800,true)"><span class=ic>💾</span>Storage</button>
+<button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks',1200,800,true)"><span class=ic>🗄️</span>Storage</button>
 <button class=dockbtn data-win=files onclick="openModule('files','File Manager',1200,800,true)"><span class=ic>🗂️</span>Files</button>
 <button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
@@ -2002,9 +2082,9 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
 <button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
 <button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
-<button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>⚙️</span>Services</button>
+<button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>🧩</span>Services</button>
 <button class=dockbtn data-win=tasks onclick="openModule('tasks','Scheduler — Tasks & Cron')"><span class=ic>⏰</span>Scheduler</button>
-<button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>💾</span>KirraBackup</button>
+<button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
 <button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
 <button class=dockbtn data-win=docker onclick="openModule('docker','Docker Manager',980,680)"><span class=ic>🐳</span>Docker</button>
 </nav>
@@ -2118,7 +2198,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <p class=muted>Changing IP may disconnect this session — reconnect at the new address:8768.</p><div id=netMsg></div></template>
 <template id=tpl-services><h2>Services</h2><p><input id=svcSearch placeholder="Filter services…"></p>
 <table><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
-<template id=tpl-backup><h2>💾 KirraBackup & Sync</h2>
+<template id=tpl-backup><h2>🔄 KirraBackup & Sync</h2>
 <p class=muted>Powered by <b>rclone</b> — sync to local folders, NAS shares and 70+ cloud storages (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP and more).</p>
 <h3>Cloud remotes</h3><div id=bkRemotes class=muted>Loading…</div>
 <div class=btnrow><input id=bkRemoteName placeholder="Remote name e.g. gdrive" style=flex:1>
@@ -2127,6 +2207,13 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <option>dropbox</option><option>box</option><option>pcloud</option></select>
 <button class=ghost id=bkAddRemote>➕ Add remote</button></div>
 <p class=muted>Adding a remote opens rclone config in the Shell for sign-in; then it appears here and can be used as source/destination like <code>gdrive:Backups</code>.</p>
+<h3>Connect a network share</h3>
+<p class=muted>Step by step: choose type, enter details, test, pick the share, connect — it mounts under /mnt and appears in File Manager and sync jobs.</p>
+<div class=btnrow><button class=ghost onclick="shareWizard('smb')">🪟 SMB / Windows share</button>
+<button class=ghost onclick="shareWizard('nfs')">🐧 NFS share</button>
+<button class=ghost onclick="shareWizard('sftp')">🔐 SFTP server</button>
+<button class=ghost onclick="shareWizard('webdav')">🌐 WebDAV</button></div>
+<div id=shareWiz></div>
 <h3>Sync job</h3>
 <p class=muted>Folder-to-folder and share-to-share sync with rsync. Pick source and destination, run now or schedule it. Works with local pools and mounted NAS shares (/mnt/nas3, /mnt/hub4, /mnt/hub6).</p>
 <div class=btnrow><input id=bkSrc placeholder="Source folder" style=flex:1>
@@ -2278,6 +2365,30 @@ async function passkeyRegister(){try{
   attestationObject:bufToB64u(cred.response.attestationObject)};
  const r=await post('/api/passkey/register-verify',{payload:JSON.stringify(payload)});
  toast(r.message||r.error,!r.ok);}catch(e){toast('Passkey: '+e.message,true);}}
+function shareWizard(type){
+ const box=document.getElementById('shareWiz');
+ const fields={smb:'<input id=swHost placeholder="Server IP e.g. 192.168.11.3"><input id=swUser placeholder="Username"><input id=swPass type=password placeholder="Password">',
+  nfs:'<input id=swHost placeholder="Server IP"><input id=swPath placeholder="Export path e.g. /volume1/data">',
+  sftp:'<input id=swHost placeholder="Server IP/host"><input id=swUser placeholder="Username"><input id=swPass type=password placeholder="Password">',
+  webdav:'<input id=swHost placeholder="URL https://…"><input id=swUser placeholder="Username"><input id=swPass type=password placeholder="Password">'}[type];
+ box.innerHTML='<div class=appcard><h3>'+type.toUpperCase()+' connection</h3>'
+  +'<div class=btnrow>'+fields+'</div>'
+  +'<div class=btnrow><button onclick="shareTest(\''+type+'\')">1️⃣ Test connection</button></div>'
+  +'<div id=swShares></div></div>';}
+async function shareTest(type){
+ const data={action:'test',type:type,host:q('#swHost').value,
+  username:(q('#swUser')||{}).value||'',password:(q('#swPass')||{}).value||'',
+  path:(q('#swPath')||{}).value||''};
+ const r=await post('/api/shares/connect',data);
+ const box=document.getElementById('swShares');
+ if(!r.ok){box.innerHTML='<p class=muted>'+(r.error||'Failed')+'</p>';return;}
+ box.innerHTML='<p>✅ Connected. Choose a share to mount:</p>'+(r.shares||[]).map(sh=>
+  '<div class=btnrow><span style=flex:1>📁 '+sh+'</span><button onclick="shareMount(\''+type+'\',\''+sh+'\')">2️⃣ Connect / Mount</button></div>').join('');}
+async function shareMount(type,share){
+ const r=await post('/api/shares/connect',{action:'mount',type:type,share:share,
+  host:q('#swHost').value,username:(q('#swUser')||{}).value||'',
+  password:(q('#swPass')||{}).value||'',path:(q('#swPath')||{}).value||''});
+ document.getElementById('swShares').innerHTML='<p>'+(r.message||r.error)+'</p>';}
 async function totpSetup(){const r=await post('/api/2fa',{action:'setup'});
  document.getElementById('totpOut').textContent=r.ok?('Secret: '+r.secret+'\n'+r.otpauth+'\n'+r.message):r.error;}
 async function totpEnable(){const r=await post('/api/2fa',{action:'enable',code:document.getElementById('totpCode').value});
@@ -3191,6 +3302,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             if action == "install": return self.send_json(install_app(app_id))
             if action in ("start", "stop"): return self.send_json(app_action(app_id, action))
         if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(install_bundle(parts[2]))
+        if path == "/api/shares/connect": return self.send_json(share_connect(form))
         if path == "/api/shares":
             r=add_share(form)
             if r.get("ok"): r["message"]+="\n"+apply_smb_shares()
