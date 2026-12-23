@@ -2124,13 +2124,27 @@ def page(username="admin"):
     bundle_apps=[b for b in BUNDLES if st.get(b["id"],{}).get("installed")
                  or (APPS_DIR/b["id"]/"docker-compose.yml").exists()]
     https_ports={8443,8444,8445,10000}
-    def _open_btn(name,port):
+    icons={"nextcloud":"☁️","kirraoffice":"☁️","immich":"📷","dockhand":"🐳",
+           "kirraphotos":"🖼️","jellyfin":"🎬","vault":"🔐","cosmos":"🌌",
+           "casaos":"🏠","webmin":"🌐","nginx":"🌍","adguard":"🛡️"}
+    running_names=set()
+    try:
+        r=subprocess.run(["docker","ps","--format","{{.Names}}"],
+                         capture_output=True,text=True,timeout=15)
+        running_names=set(r.stdout.split())
+    except Exception:
+        pass
+    def _open_btn(name,port,app_id=""):
         scheme="https" if port in https_ports else "http"
-        return (f"<button class=ghost onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
-                f"🟢 {e(name)} ↗</button>")
-    installed_html = ("".join(_open_btn(a["name"],a["port"]) for a in installed_apps)
+        icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"📦")
+        alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
+        dot="🟢" if alive else "🔴"
+        return (f"<button class=ghost title='{'Running' if alive else 'Stopped'}' "
+                f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
+                f"{dot} {icon} {e(name)} ↗</button>")
+    installed_html = ("".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
         + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
-                            8443 if b["id"]=="nextcloud-onlyoffice" else b["port"])
+                            8443 if b["id"]=="nextcloud-onlyoffice" else b["port"], b["id"])
                   for b in bundle_apps)
         ) or "<span class=muted>No apps installed yet — open the App Store.</span>"
     bundles_html = ''.join(
@@ -2265,16 +2279,8 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <div class=quick>
 <button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
 <button class=ghost onclick="openModule('files','File Manager',1200,800,true)">🗂️ File Manager</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':2342/','_blank')">📷 KirraPhotos ↗</button>
-<button class=ghost onclick="window.open('https://'+location.hostname+':8443/apps/user_oidc/login/1','_blank')">☁️ KirraOffice</button>
-<button class=ghost onclick="window.open('https://'+location.hostname+':8443/apps/user_oidc/login/1','_blank')">☁️ KirraOffice ↗</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':8096/','_blank')">🎬 Jellyfin ↗</button>
 <button class=ghost onclick="openModule('storage','Storage & Disks',1200,800,true)">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
-<button class=ghost onclick="window.open('https://'+location.hostname+':10000/','_blank')">🌐 Webmin ↗</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':3868/','_blank')">🏠 CasaOS ↗</button>
-<button class=ghost onclick="window.open('https://'+location.hostname+':8444/','_blank')">🌌 Cosmos ↗</button>
-<button class=ghost onclick="window.open('http://'+location.hostname+':3000/','_blank')">🐳 Dockhand ↗</button>
 </div>
 </main>
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
