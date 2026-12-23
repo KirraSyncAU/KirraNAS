@@ -279,14 +279,14 @@ def oidc_jwks():
     except Exception:
         return {"keys": []}
 
-def oidc_id_token(client_id, username, base, nonce=""):
+def oidc_id_token(client_id, username, base, nonce="", role="user"):
     now = int(time.time())
     payload = _b64url(json.dumps({
         "iss": base, "sub": username, "aud": client_id,
         "iat": now, "exp": now + 3600,
         "preferred_username": username, "name": username,
         "email": username + "@kirranas.local", "nonce": nonce,
-        "groups": ["admin"]}).encode())
+        "groups": ["admin"] if role == "admin" else ["users"]}).encode())
     try:
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.asymmetric import padding
@@ -1398,7 +1398,8 @@ def configure_kirraoffice():
         occ("user_oidc:provider","KirraNAS","--clientid=kirranas-nextcloud",
             "--clientsecret="+oidc,
             "--discoveryuri=https://"+host+":8768/.well-known/openid-configuration",
-            "--scope=openid profile email","--unique-uid=0")
+            "--scope=openid profile email","--unique-uid=0",
+            "--mapping-groups=groups","--group-provisioning=1")
     audit("kirraoffice.configure","nextcloud+onlyoffice+oidc")
     return "KirraOffice auto-configured: ONLYOFFICE documents, PDF viewer, KirraNAS SSO."
 
@@ -2713,7 +2714,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(302); self.send_header("Location", "/login"); self.end_headers(); return
             username = (sess or {}).get("username", "admin")
             code = secrets.token_urlsafe(24)
-            OIDC_CODES[code] = {"username": username, "client_id": client_id,
+            OIDC_CODES[code] = {"username": username,
+                                "role": (sess or {}).get("role", "admin"),
+                                "client_id": client_id,
                                 "redirect_uri": redirect, "exp": time.time() + 300,
                                 "nonce": q.get("nonce", [""])[0]}
             sep = "&" if "?" in redirect else "?"
@@ -2861,7 +2864,7 @@ class Handler(BaseHTTPRequestHandler):
             scheme="https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
             base=f"{scheme}://{self.headers.get('Host','localhost')}"
             return self.send_json({"access_token":token,"token_type":"Bearer",
-                "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base,rec.get("nonce",""))})
+                "expires_in":3600,"id_token":oidc_id_token(client_id,rec["username"],base,rec.get("nonce",""),rec.get("role","user"))})
         if not DEMO and not self.authed():
             return self.send_json({"ok":False,"error":"login required"},401)
         if path0 == "/api/files/upload":
