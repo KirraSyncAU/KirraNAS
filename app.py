@@ -1770,14 +1770,14 @@ def configure_kirraoffice():
         import pwd as _pwd
         for entry in _pwd.getpwall():
             if entry.pw_uid>=1000 and entry.pw_dir.startswith("/home/"):
-        # All pools/shares visible to everyone as KirraNAS Storage.
-        occ("files_external:create","KirraNAS Storage (Pools & Shares)",
-            "local","null::null","-c","datadir=/mnt/srv")
                 occ("files_external:create","Home ("+entry.pw_name+")",
                     "local","null::null","-c","datadir=/mnt"+entry.pw_dir,
                     "--applicable-user="+entry.pw_name)
     except Exception:
         pass
+    # All pools/shares visible to everyone as KirraNAS Storage.
+    occ("files_external:create","KirraNAS Storage (Pools & Shares)",
+        "local","null::null","-c","datadir=/mnt/srv")
     occ("app:install","twofactor_totp")
     occ("app:enable","twofactor_totp")
     occ("app:install","user_oidc")
@@ -1843,6 +1843,11 @@ def install_bundle(bundle_id):
             "  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
             "  proxy_connect_timeout 300s; proxy_read_timeout 300s;\n }\n}\n")
     audit("bundle.install",bundle_id)
+    st=state(); meta=next((b for b in BUNDLES if b["id"]==bundle_id),{})
+    st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,
+        "name":meta.get("name",bundle_id),"port":meta.get("port"),
+        "compose":str(compose),"bundle":True}
+    save_state(st)
     if shutil.which("docker") and not DEMO:
         r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=1800)
         msg=f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"
@@ -2116,10 +2121,18 @@ def page(username="admin"):
                  f"<p class=muted>{'✅ ' if rec.get('installed') else ''}{status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
     installed_apps = [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
-    installed_html = "".join(
-        f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">"
-        f"{'🟢' if st[a['id']].get('running') else '⚪'} {e(a['name'])}</button>"
-        for a in installed_apps) or "<span class=muted>No apps installed yet — open the App Store.</span>"
+    bundle_apps=[b for b in BUNDLES if st.get(b["id"],{}).get("installed")
+                 or (APPS_DIR/b["id"]/"docker-compose.yml").exists()]
+    https_ports={8443,8444,8445,10000}
+    def _open_btn(name,port):
+        scheme="https" if port in https_ports else "http"
+        return (f"<button class=ghost onclick=\"window.open('{scheme}://'+location.hostname+':{port}/','_blank')\">"
+                f"🟢 {e(name)} ↗</button>")
+    installed_html = ("".join(_open_btn(a["name"],a["port"]) for a in installed_apps)
+        + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
+                            8443 if b["id"]=="nextcloud-onlyoffice" else b["port"])
+                  for b in bundle_apps)
+        ) or "<span class=muted>No apps installed yet — open the App Store.</span>"
     bundles_html = ''.join(
         f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
