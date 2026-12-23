@@ -382,7 +382,7 @@ def oidc_id_token(client_id, username, base, nonce="", role="user"):
         "iss": base, "sub": username, "aud": client_id,
         "iat": now, "exp": now + 3600,
         "preferred_username": username, "name": username,
-        "email": username + "@kirranas.local", "nonce": nonce,
+        "email": username + "@kirranas.local", "email_verified": True, "nonce": nonce,
         "groups": ["admin"] if role == "admin" else ["users"]}).encode())
     try:
         from cryptography.hazmat.primitives import hashes
