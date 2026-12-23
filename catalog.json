@@ -14,7 +14,8 @@
         "./library:/usr/src/app/upload"
       ],
       "website": "https://immich.app",
-      "logo_url": "https://cdn.simpleicons.org/immich"
+      "logo_url": "https://cdn.simpleicons.org/immich",
+      "sso": true
     },
     {
       "id": "photoprism",
@@ -29,7 +30,8 @@
         "./storage:/photoprism/storage"
       ],
       "website": "https://www.photoprism.app",
-      "logo_url": "https://cdn.simpleicons.org/photoprism"
+      "logo_url": "https://cdn.simpleicons.org/photoprism",
+      "sso": true
     },
     {
       "id": "jellyfin",
@@ -44,7 +46,8 @@
         "./media:/media"
       ],
       "website": "https://jellyfin.org",
-      "logo_url": "https://cdn.simpleicons.org/jellyfin"
+      "logo_url": "https://cdn.simpleicons.org/jellyfin",
+      "sso": true
     },
     {
       "id": "plex",
@@ -59,7 +62,8 @@
         "./media:/media"
       ],
       "website": "https://www.plex.tv",
-      "logo_url": "https://cdn.simpleicons.org/plex"
+      "logo_url": "https://cdn.simpleicons.org/plex",
+      "sso": false
     },
     {
       "id": "emby",
@@ -74,7 +78,8 @@
         "./media:/media"
       ],
       "website": "https://emby.media",
-      "logo_url": "https://cdn.simpleicons.org/emby"
+      "logo_url": "https://cdn.simpleicons.org/emby",
+      "sso": false
     },
     {
       "id": "metube",
@@ -88,7 +93,8 @@
         "./downloads:/downloads"
       ],
       "website": "https://github.com/alexta69/metube",
-      "logo_url": "https://cdn.simpleicons.org/youtube"
+      "logo_url": "https://cdn.simpleicons.org/youtube",
+      "sso": false
     },
     {
       "id": "nextcloud",
@@ -102,7 +108,8 @@
         "./data:/var/www/html"
       ],
       "website": "https://nextcloud.com",
-      "logo_url": "https://cdn.simpleicons.org/nextcloud"
+      "logo_url": "https://cdn.simpleicons.org/nextcloud",
+      "sso": true
     },
     {
       "id": "onlyoffice",
@@ -116,7 +123,8 @@
         "./data:/var/www/onlyoffice/Data"
       ],
       "website": "https://www.onlyoffice.com",
-      "logo_url": "https://cdn.simpleicons.org/onlyoffice"
+      "logo_url": "https://cdn.simpleicons.org/onlyoffice",
+      "sso": false
     },
     {
       "id": "filebrowser",
@@ -131,7 +139,8 @@
         "./database:/database"
       ],
       "website": "https://filebrowser.org",
-      "logo_url": "https://cdn.simpleicons.org/files"
+      "logo_url": "https://cdn.simpleicons.org/files",
+      "sso": false
     },
     {
       "id": "paperless",
@@ -146,7 +155,8 @@
         "./media:/usr/src/paperless/media"
       ],
       "website": "https://docs.paperless-ngx.com",
-      "logo_url": "https://cdn.simpleicons.org/paperlessngx"
+      "logo_url": "https://cdn.simpleicons.org/paperlessngx",
+      "sso": false
     },
     {
       "id": "syncthing",
@@ -165,7 +175,8 @@
         "21027:21027/udp"
       ],
       "website": "https://syncthing.net",
-      "logo_url": "https://cdn.simpleicons.org/syncthing"
+      "logo_url": "https://cdn.simpleicons.org/syncthing",
+      "sso": false
     },
     {
       "id": "adguard",
@@ -186,7 +197,8 @@
       ],
       "note": "DNS uses port 53; first-run setup on port 3000.",
       "website": "https://adguard.com/en/adguard-home/overview.html",
-      "logo_url": "https://cdn.simpleicons.org/adguard"
+      "logo_url": "https://cdn.simpleicons.org/adguard",
+      "sso": false
     },
     {
       "id": "pihole",
@@ -205,7 +217,8 @@
       ],
       "note": "DNS uses port 53 \u2014 choose AdGuard or Pi-hole, not both on one host.",
       "website": "https://pi-hole.net",
-      "logo_url": "https://cdn.simpleicons.org/pihole"
+      "logo_url": "https://cdn.simpleicons.org/pihole",
+      "sso": false
     },
     {
       "id": "vaultwarden",
@@ -219,7 +232,8 @@
         "./data:/data"
       ],
       "website": "https://github.com/dani-garcia/vaultwarden",
-      "logo_url": "https://cdn.simpleicons.org/bitwarden"
+      "logo_url": "https://cdn.simpleicons.org/bitwarden",
+      "sso": true
     },
     {
       "id": "tailscale",
@@ -237,7 +251,8 @@
       ],
       "note": "No web UI; authenticate with the login link in the container log.",
       "website": "https://tailscale.com",
-      "logo_url": "https://cdn.simpleicons.org/tailscale"
+      "logo_url": "https://cdn.simpleicons.org/tailscale",
+      "sso": false
     },
     {
       "id": "wazuh",
@@ -257,7 +272,8 @@
       ],
       "note": "Full stack needs indexer+dashboard services; KirraWatch/KirraGate one-click install generates the complete bundle.",
       "website": "https://wazuh.com",
-      "logo_url": "https://cdn.simpleicons.org/wazuh"
+      "logo_url": "https://cdn.simpleicons.org/wazuh",
+      "sso": false
     },
     {
       "id": "homeassistant",
@@ -271,7 +287,8 @@
         "./config:/config"
       ],
       "website": "https://www.home-assistant.io",
-      "logo_url": "https://cdn.simpleicons.org/homeassistant"
+      "logo_url": "https://cdn.simpleicons.org/homeassistant",
+      "sso": false
     },
     {
       "id": "qbittorrent",
@@ -289,7 +306,8 @@
         "WEBUI_PORT=8080"
       ],
       "website": "https://www.qbittorrent.org",
-      "logo_url": "https://cdn.simpleicons.org/qbittorrent"
+      "logo_url": "https://cdn.simpleicons.org/qbittorrent",
+      "sso": false
     },
     {
       "id": "sonarr",
@@ -305,7 +323,8 @@
         "./downloads:/downloads"
       ],
       "website": "https://sonarr.tv",
-      "logo_url": "https://cdn.simpleicons.org/sonarr"
+      "logo_url": "https://cdn.simpleicons.org/sonarr",
+      "sso": false
     },
     {
       "id": "radarr",
@@ -321,7 +340,8 @@
         "./downloads:/downloads"
       ],
       "website": "https://radarr.video",
-      "logo_url": "https://cdn.simpleicons.org/radarr"
+      "logo_url": "https://cdn.simpleicons.org/radarr",
+      "sso": false
     },
     {
       "id": "prowlarr",
@@ -335,7 +355,8 @@
         "./config:/config"
       ],
       "website": "https://prowlarr.com",
-      "logo_url": "https://cdn.simpleicons.org/prowlarr"
+      "logo_url": "https://cdn.simpleicons.org/prowlarr",
+      "sso": false
     },
     {
       "id": "gitea",
@@ -352,7 +373,8 @@
         "2222:22/tcp"
       ],
       "website": "https://about.gitea.com",
-      "logo_url": "https://cdn.simpleicons.org/gitea"
+      "logo_url": "https://cdn.simpleicons.org/gitea",
+      "sso": true
     },
     {
       "id": "wordpress",
@@ -367,7 +389,8 @@
       ],
       "note": "Needs a database \u2014 install MariaDB and set WORDPRESS_DB_HOST.",
       "website": "https://wordpress.org",
-      "logo_url": "https://cdn.simpleicons.org/wordpress"
+      "logo_url": "https://cdn.simpleicons.org/wordpress",
+      "sso": false
     },
     {
       "id": "uptimekuma",
@@ -381,7 +404,8 @@
         "./data:/app/data"
       ],
       "website": "https://uptime.kuma.pet",
-      "logo_url": "https://cdn.simpleicons.org/uptimekuma"
+      "logo_url": "https://cdn.simpleicons.org/uptimekuma",
+      "sso": false
     },
     {
       "id": "grafana",
@@ -395,7 +419,8 @@
         "./data:/var/lib/grafana"
       ],
       "website": "https://grafana.com",
-      "logo_url": "https://cdn.simpleicons.org/grafana"
+      "logo_url": "https://cdn.simpleicons.org/grafana",
+      "sso": true
     },
     {
       "id": "portainer",
@@ -411,7 +436,8 @@
       ],
       "note": "Mounts the Docker socket \u2014 admin-only access.",
       "website": "https://www.portainer.io",
-      "logo_url": "https://cdn.simpleicons.org/portainer"
+      "logo_url": "https://cdn.simpleicons.org/portainer",
+      "sso": false
     },
     {
       "id": "mariadb",
@@ -428,7 +454,8 @@
         "MARIADB_ROOT_PASSWORD=CHANGE-ME"
       ],
       "website": "https://mariadb.org",
-      "logo_url": "https://cdn.simpleicons.org/mariadb"
+      "logo_url": "https://cdn.simpleicons.org/mariadb",
+      "sso": false
     },
     {
       "id": "postgresql",
@@ -445,7 +472,8 @@
         "POSTGRES_PASSWORD=CHANGE-ME"
       ],
       "website": "https://www.postgresql.org",
-      "logo_url": "https://cdn.simpleicons.org/postgresql"
+      "logo_url": "https://cdn.simpleicons.org/postgresql",
+      "sso": false
     },
     {
       "id": "redis",
@@ -459,7 +487,8 @@
         "./data:/data"
       ],
       "website": "https://redis.io",
-      "logo_url": "https://cdn.simpleicons.org/redis"
+      "logo_url": "https://cdn.simpleicons.org/redis",
+      "sso": false
     },
     {
       "id": "ollama",
@@ -473,7 +502,8 @@
         "./data:/root/.ollama"
       ],
       "website": "https://ollama.com",
-      "logo_url": "https://cdn.simpleicons.org/ollama"
+      "logo_url": "https://cdn.simpleicons.org/ollama",
+      "sso": false
     },
     {
       "id": "openwebui",
@@ -487,7 +517,8 @@
         "./data:/app/backend/data"
       ],
       "website": "https://openwebui.com",
-      "logo_url": "https://cdn.simpleicons.org/openai"
+      "logo_url": "https://cdn.simpleicons.org/openai",
+      "sso": false
     },
     {
       "id": "anythingllm",
@@ -501,7 +532,8 @@
         "./storage:/app/server/storage"
       ],
       "website": "https://anythingllm.com",
-      "logo_url": "https://cdn.simpleicons.org/anythingllm"
+      "logo_url": "https://cdn.simpleicons.org/anythingllm",
+      "sso": false
     },
     {
       "id": "kirraencode",
@@ -515,7 +547,8 @@
       "builtin": true,
       "command": "python3 app.py",
       "website": "https://github.com/raslmahmud/kirraencode",
-      "logo_url": ""
+      "logo_url": "",
+      "sso": false
     },
     {
       "id": "kirrabackup",
@@ -529,7 +562,8 @@
       "builtin": true,
       "command": "python3 app.py",
       "website": "https://github.com/KirraSyncAU/kirrabackup",
-      "logo_url": ""
+      "logo_url": "",
+      "sso": false
     },
     {
       "id": "kirrawatch",
@@ -547,7 +581,8 @@
         "5514:5514/tcp"
       ],
       "website": "https://github.com/KirraSyncAU/KirraWatch",
-      "logo_url": ""
+      "logo_url": "",
+      "sso": false
     }
   ]
 }

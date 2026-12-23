@@ -4,7 +4,7 @@
 # live-build installed. --dry-run prints the config/steps only.
 set -euo pipefail
 
-VERSION="${KIRRANAS_VERSION:-0.2.1}"
+VERSION="${KIRRANAS_VERSION:-0.3.0}"
 OUT="kirranas-${VERSION}-amd64.iso"
 WORK="${KIRRANAS_ISO_WORK:-$PWD/iso-build}"
 DRY_RUN=0
