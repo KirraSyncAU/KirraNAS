@@ -620,3 +620,26 @@ class RcloneRemoteTests(unittest.TestCase):
             self.assertFalse(app.backup_browse("gdrive:../etc")["ok"])
         finally:
             app.DEMO = orig
+
+class TestNvrPlayback(unittest.TestCase):
+    def test_recordings_list_cleanup_and_player(self):
+        import tempfile, os, time
+        src=(Path(__file__).resolve().parent.parent/"app.py").read_text()
+        for need in ("nvrPlayer","nvrPbCam","nvrPbDate","/api/nvr/recordings","nvrPlay"):
+            self.assertIn(need,src)
+        orig_demo,orig_cfg=app.DEMO,app.config
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/"Pargola"; folder.mkdir()
+            empty=folder/"2026-12-24_15-10-14.mp4"; empty.write_bytes(b"")
+            old=time.time()-3600; os.utime(empty,(old,old))
+            good=folder/"2026-12-24_15-20-00.mp4"; good.write_bytes(b"x"*5000)
+            app.DEMO=False
+            app.config=lambda: {"nvr":{"storage_path":d,"cameras":[]}}
+            try:
+                r=app.nvr_recordings()
+                self.assertEqual([x["file"] for x in r["recordings"]],["2026-12-24_15-20-00.mp4"])
+                self.assertFalse(empty.exists())
+                self.assertIsNotNone(app.nvr_recording_file("Pargola","2026-12-24_15-20-00.mp4"))
+                self.assertIsNone(app.nvr_recording_file("..","config.json"))
+            finally:
+                app.DEMO,app.config=orig_demo,orig_cfg
