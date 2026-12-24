@@ -51,9 +51,45 @@ Then open `https://<your-nas>:8768`.
 
 Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, CasaOS, Cosmos links), taskbar, rich App Store cards.
 
-## Screenshot
+## Screenshots
 
-![KirraNAS dashboard (demo data)](docs/screenshot-desktop.png)
+All screenshots use demo/sample data.
+
+![KirraNAS web desktop — live widgets and Installed Apps with status dots](docs/screenshot-desktop.svg)
+
+*Web desktop: live CPU/memory/storage/network widgets, Installed Apps with real status dots — one KirraNAS login opens every integrated app.*
+
+![KirraNAS login](docs/screenshot-login.svg)
+
+*One login for everything: host/PAM users, TOTP 2FA, passkeys, lockout — Essential Eight aligned.*
+
+![Storage wizard and Disk Manager](docs/screenshot-storage.svg)
+
+*Guided storage: drag disks into a pool, btrfs/ZFS/RAID with compression, Disk Manager with SMART, partitions and formatting in one place.*
+
+![File Manager](docs/screenshot-files.svg)
+
+*File Manager: drag-and-drop upload, viewer/editor for documents, images, PDF and media.*
+
+![App Store with single sign-on](docs/screenshot-appstore.svg)
+
+*App Store + zero-config bundles: KirraOffice (Nextcloud + OnlyOffice), KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand — SSO prewired, admin role carried through, no per-app passwords.*
+
+![KirraBackup and Sync](docs/screenshot-backup.svg)
+
+*KirraBackup & Sync: rclone GUI with visual scheduling, cloud remotes and network-share connect wizard.*
+
+![KirraVault](docs/screenshot-vault.svg)
+
+*KirraVault: per-user KeePass vault behind your KirraNAS login; KirraTeam Vault (Vaultwarden) for teams with SSO.*
+
+![Settings and About](docs/screenshot-settings.svg)
+
+*Settings/About: portal port, alternative panels, version and Essential Eight security positioning.*
+
+![Dashboard Installed Apps](docs/screenshot-dashboard.svg)
+
+*Installed Apps at a glance: green = running, red = stopped with one-click Start.*
 
 **We do not recreate great apps.** Immich, Jellyfin, Nextcloud and OnlyOffice
 are installed and managed via Docker Compose. KirraEncode, KirraBackup and
