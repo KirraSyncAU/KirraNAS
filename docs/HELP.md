@@ -429,7 +429,7 @@ Everything else — including SSO identity for other machines — works the same
 - **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).
 - **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.
 - **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.
-- **SSO broke after IP/domain/port change:** Settings → Remote Access shows the new issuer; re-run bundle setup/update app OIDC issuer; keep NAS address stable (DHCP reservation).
+- **SSO broke after IP/domain/port change / invalid_client:** open the app from Installed Apps and choose **Continue with KirraNAS** — KirraNAS re-registers the app login and updates its redirect address automatically. If it persists, reinstall the bundle from the App Store (data kept). Keep the NAS address stable (DHCP reservation) where possible.
 
 
 ### Troubleshooting: disks, pools, shares

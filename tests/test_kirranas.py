@@ -705,3 +705,102 @@ class SharePermissionTests(unittest.TestCase):
         for need in ("editShare", "Edit permissions", "/api/shares",
                      "NFS clients", "Apply folder ACLs", "Guest access"):
             self.assertIn(need, src)
+
+
+class OidcHealTests(unittest.TestCase):
+    """Rasel 25 Dec 2026: KirraNVR on fresh Mint VM dead-ended at
+    {"error":"invalid_client"} — client registration missing/mismatched.
+    Bundle install, gate and authorize must self-heal registration and
+    redirect URI (host change), adopting the compose secret."""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        td = Path(self._td.name)
+        self._orig = (app.CONFIG_PATH, app.APPS_DIR, app.DEMO, app.lan_ip)
+        app.CONFIG_PATH = td / "config.json"      # fresh install: no file
+        app.APPS_DIR = td / "apps"
+        app.APPS_DIR.mkdir()
+        app.DEMO = False
+        app.lan_ip = lambda: "192.168.11.50"
+
+    def tearDown(self):
+        app.CONFIG_PATH, app.APPS_DIR, app.DEMO, app.lan_ip = self._orig
+        self._td.cleanup()
+
+    def _saved_clients(self):
+        import json as _json
+        return _json.loads(app.CONFIG_PATH.read_text())["oidc_clients"]
+
+    def test_fresh_config_bundle_compose_registers_client(self):
+        compose = app.bundle_compose("kirranvr")
+        self.assertIn("KIRRANVR_OIDC_CLIENT_ID=kirranas-kirranvr", compose)
+        clients = self._saved_clients()
+        self.assertIn("kirranvr", clients)
+        self.assertEqual(clients["kirranvr"]["redirect_uris"],
+                         ["http://192.168.11.50:8770/oidc/callback"])
+        # secret in compose is the registered secret, and stable
+        self.assertIn(clients["kirranvr"]["client_secret"], compose)
+        again = app.ensure_oidc_client("kirranvr")
+        self.assertEqual(again["client_secret"],
+                         clients["kirranvr"]["client_secret"])
+
+    def test_oidc_clients_never_wipes_existing(self):
+        import json as _json
+        app.CONFIG_PATH.write_text(_json.dumps({"oidc_clients": {
+            "kirranvr": {"client_id": "kirranas-kirranvr",
+                         "client_secret": "keepme"}}}))
+        clients = app.oidc_clients()  # seeds nextcloud/immich
+        self.assertEqual(clients["kirranvr"]["client_secret"], "keepme")
+        self.assertEqual(self._saved_clients()["kirranvr"]["client_secret"],
+                         "keepme")
+
+    def test_heal_adopts_compose_secret(self):
+        folder = app.APPS_DIR / "kirranvr"; folder.mkdir(parents=True)
+        (folder / "docker-compose.yml").write_text(
+            "services:\n  kirranvr:\n    environment:\n"
+            "      - KIRRANVR_OIDC_CLIENT_ID=kirranas-kirranvr\n"
+            "      - KIRRANVR_OIDC_CLIENT_SECRET=compose-secret-123\n")
+        # config lost the client entirely (fresh/restored config)
+        entry, err = app.oidc_authorize_client(
+            "kirranas-kirranvr",
+            "http://192.168.11.50:8770/oidc/callback", "192.168.11.50")
+        self.assertIsNone(err)
+        self.assertEqual(entry["client_secret"], "compose-secret-123")
+        self.assertEqual(self._saved_clients()["kirranvr"]["client_secret"],
+                         "compose-secret-123")
+
+    def test_gate_heal_updates_redirect_on_host_change(self):
+        app.ensure_oidc_client(
+            "kirranvr",
+            redirect_uri="http://192.168.11.50:8770/oidc/callback")
+        app.gate_oidc_heal(app.gate_app("kirranvr"), "192.168.11.99")
+        self.assertEqual(self._saved_clients()["kirranvr"]["redirect_uris"],
+                         ["http://192.168.11.99:8770/oidc/callback"])
+
+    def test_authorize_rejects_unknown_and_foreign(self):
+        entry, err = app.oidc_authorize_client(
+            "kirranas-nope", "http://192.168.11.50:8770/oidc/callback",
+            "192.168.11.50")
+        self.assertIsNone(entry); self.assertEqual(err, "invalid_client")
+        app.ensure_oidc_client(
+            "kirranvr",
+            redirect_uri="http://192.168.11.50:8770/oidc/callback")
+        entry, err = app.oidc_authorize_client(
+            "kirranas-kirranvr", "https://evil.example/oidc/callback",
+            "192.168.11.50")
+        self.assertIsNone(entry); self.assertEqual(err, "invalid_client")
+        # same NAS, new address: accepted and registration updated
+        entry, err = app.oidc_authorize_client(
+            "kirranas-kirranvr",
+            "http://192.168.11.99:8770/oidc/callback", "192.168.11.99")
+        self.assertIsNone(err)
+        self.assertEqual(entry["redirect_uris"],
+                         ["http://192.168.11.99:8770/oidc/callback"])
+
+    def test_save_json_atomic_no_tmp_left(self):
+        import json as _json
+        target = app.CONFIG_PATH
+        app.save_json(target, {"a": 1})
+        self.assertEqual(_json.loads(target.read_text()), {"a": 1})
+        self.assertEqual(list(target.parent.glob("*.tmp*")), [])
