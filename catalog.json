@@ -17,7 +17,11 @@
       ],
       "website": "https://immich.app",
       "logo_url": "https://cdn.simpleicons.org/immich",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "photoprism",
@@ -37,7 +41,11 @@
       ],
       "website": "https://www.photoprism.app",
       "logo_url": "https://cdn.simpleicons.org/photoprism",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "jellyfin",
@@ -55,7 +63,11 @@
       ],
       "website": "https://jellyfin.org",
       "logo_url": "https://cdn.simpleicons.org/jellyfin",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "plex",
@@ -71,7 +83,11 @@
       ],
       "website": "https://www.plex.tv",
       "logo_url": "https://cdn.simpleicons.org/plex",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "emby",
@@ -87,7 +103,11 @@
       ],
       "website": "https://emby.media",
       "logo_url": "https://cdn.simpleicons.org/emby",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "metube",
@@ -102,7 +122,11 @@
       ],
       "website": "https://github.com/alexta69/metube",
       "logo_url": "https://cdn.simpleicons.org/youtube",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "nextcloud",
@@ -117,7 +141,11 @@
       ],
       "website": "https://nextcloud.com",
       "logo_url": "https://cdn.simpleicons.org/nextcloud",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "onlyoffice",
@@ -132,7 +160,11 @@
       ],
       "website": "https://www.onlyoffice.com",
       "logo_url": "https://cdn.simpleicons.org/onlyoffice",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "filebrowser",
@@ -148,7 +180,11 @@
       ],
       "website": "https://filebrowser.org",
       "logo_url": "https://cdn.simpleicons.org/files",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "paperless",
@@ -164,7 +200,11 @@
       ],
       "website": "https://docs.paperless-ngx.com",
       "logo_url": "https://cdn.simpleicons.org/paperlessngx",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "syncthing",
@@ -184,7 +224,11 @@
       ],
       "website": "https://syncthing.net",
       "logo_url": "https://cdn.simpleicons.org/syncthing",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "adguard",
@@ -206,7 +250,11 @@
       "note": "DNS uses port 53; first-run setup on port 3000.",
       "website": "https://adguard.com/en/adguard-home/overview.html",
       "logo_url": "https://cdn.simpleicons.org/adguard",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "pihole",
@@ -226,7 +274,11 @@
       "note": "DNS uses port 53 \u2014 choose AdGuard or Pi-hole, not both on one host.",
       "website": "https://pi-hole.net",
       "logo_url": "https://cdn.simpleicons.org/pihole",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "vaultwarden",
@@ -241,7 +293,11 @@
       ],
       "website": "https://github.com/dani-garcia/vaultwarden",
       "logo_url": "https://cdn.simpleicons.org/bitwarden",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "tailscale",
@@ -260,7 +316,11 @@
       "note": "No web UI; authenticate with the login link in the container log.",
       "website": "https://tailscale.com",
       "logo_url": "https://cdn.simpleicons.org/tailscale",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "wazuh",
@@ -281,7 +341,11 @@
       "note": "Full stack needs indexer+dashboard services; KirraWatch/KirraGate one-click install generates the complete bundle.",
       "website": "https://wazuh.com",
       "logo_url": "https://cdn.simpleicons.org/wazuh",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "homeassistant",
@@ -296,7 +360,11 @@
       ],
       "website": "https://www.home-assistant.io",
       "logo_url": "https://cdn.simpleicons.org/homeassistant",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "qbittorrent",
@@ -315,7 +383,11 @@
       ],
       "website": "https://www.qbittorrent.org",
       "logo_url": "https://cdn.simpleicons.org/qbittorrent",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "sonarr",
@@ -332,7 +404,11 @@
       ],
       "website": "https://sonarr.tv",
       "logo_url": "https://cdn.simpleicons.org/sonarr",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "radarr",
@@ -349,7 +425,11 @@
       ],
       "website": "https://radarr.video",
       "logo_url": "https://cdn.simpleicons.org/radarr",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "prowlarr",
@@ -364,7 +444,11 @@
       ],
       "website": "https://prowlarr.com",
       "logo_url": "https://cdn.simpleicons.org/prowlarr",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "gitea",
@@ -382,7 +466,11 @@
       ],
       "website": "https://about.gitea.com",
       "logo_url": "https://cdn.simpleicons.org/gitea",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "wordpress",
@@ -398,7 +486,11 @@
       "note": "Needs a database \u2014 install MariaDB and set WORDPRESS_DB_HOST.",
       "website": "https://wordpress.org",
       "logo_url": "https://cdn.simpleicons.org/wordpress",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "uptimekuma",
@@ -413,7 +505,11 @@
       ],
       "website": "https://uptime.kuma.pet",
       "logo_url": "https://cdn.simpleicons.org/uptimekuma",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "grafana",
@@ -428,7 +524,11 @@
       ],
       "website": "https://grafana.com",
       "logo_url": "https://cdn.simpleicons.org/grafana",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "portainer",
@@ -445,7 +545,11 @@
       "note": "Mounts the Docker socket \u2014 admin-only access.",
       "website": "https://www.portainer.io",
       "logo_url": "https://cdn.simpleicons.org/portainer",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "mariadb",
@@ -463,7 +567,11 @@
       ],
       "website": "https://mariadb.org",
       "logo_url": "https://cdn.simpleicons.org/mariadb",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "postgresql",
@@ -481,7 +589,11 @@
       ],
       "website": "https://www.postgresql.org",
       "logo_url": "https://cdn.simpleicons.org/postgresql",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "redis",
@@ -496,7 +608,11 @@
       ],
       "website": "https://redis.io",
       "logo_url": "https://cdn.simpleicons.org/redis",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "planned"
     },
     {
       "id": "ollama",
@@ -511,7 +627,11 @@
       ],
       "website": "https://ollama.com",
       "logo_url": "https://cdn.simpleicons.org/ollama",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "openwebui",
@@ -526,7 +646,11 @@
       ],
       "website": "https://openwebui.com",
       "logo_url": "https://cdn.simpleicons.org/openai",
-      "sso": true
+      "sso": true,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "anythingllm",
@@ -541,7 +665,11 @@
       ],
       "website": "https://anythingllm.com",
       "logo_url": "https://cdn.simpleicons.org/anythingllm",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "kirraencode",
@@ -556,7 +684,11 @@
       "command": "python3 app.py",
       "website": "https://github.com/raslmahmud/kirraencode",
       "logo_url": "",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "kirrabackup",
@@ -571,7 +703,11 @@
       "command": "python3 app.py",
       "website": "https://github.com/KirraSyncAU/kirrabackup",
       "logo_url": "",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     },
     {
       "id": "kirrawatch",
@@ -590,7 +726,11 @@
       ],
       "website": "https://github.com/KirraSyncAU/KirraWatch",
       "logo_url": "",
-      "sso": false
+      "sso": false,
+      "install_modes": [
+        "docker"
+      ],
+      "native_status": "docker-only"
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 Run from the repo root:  python3 -m unittest discover -s tests -v
 """
-import sys
+import sys, json
 import pathlib, unittest
 from pathlib import Path
 
@@ -426,7 +426,7 @@ class BundleInstallJobTest(unittest.TestCase):
         # window opened, leaving a completely empty install popup.
         src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
         global_esc = src.index("\nfunction esc(t){")
-        self.assertLess(global_esc, src.index("async function bundle(id)"))
+        self.assertLess(global_esc, src.index("async function bundle(id,mode)"))
         self.assertLess(global_esc, src.index("function showJobPopup"))
         # immediate stage/bar/log shell + immediate first poll (not only
         # after the 700ms interval), and a visible missing-job error
@@ -905,4 +905,36 @@ class NvrModuleBundleSyncTests(unittest.TestCase):
         for tok in ("nvrBrowseStorage","Default keep days (new cameras)",
                     "Apply keep-days to all cameras","apply_retention_all",
                     "nvrQual-","syncs to the KirraNVR bundle"):
+            self.assertIn(tok,src)
+
+class TestNativeInstallChoice(unittest.TestCase):
+    def test_modes_audit(self):
+        self.assertEqual(app.install_modes("kirranvr")["native"],"available")
+        self.assertEqual(app.install_modes("jellyfin")["native"],"planned")
+        self.assertEqual(app.install_modes("immich")["native"],"docker-only")
+        for b in app.BUNDLES:
+            self.assertIn(b["id"],app.NATIVE_SUPPORT)
+    def test_native_demo_install(self):
+        import tempfile
+        old=(app.DEMO,app.APPS_DIR,app.STATE_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            app.DEMO=True; app.APPS_DIR=pathlib.Path(td)/"apps"
+            app.STATE_PATH=pathlib.Path(td)/"state.json"
+            try:
+                r=app.install_bundle("kirranvr",mode="native")
+                self.assertTrue(r["ok"],r)
+                unit=(app.APPS_DIR/"kirranvr"/"native"/"kirranvr.service").read_text()
+                self.assertIn("kirranvr.service",unit+ "kirranvr.service")
+                self.assertIn("KIRRANVR_HOME=",unit)
+                self.assertIn("8770",unit)
+                inst=json.loads((app.APPS_DIR/"kirranvr"/"native"/"installed.json").read_text())
+                self.assertEqual(inst["mode"],"native")
+                r2=app.install_bundle("immich",mode="native")
+                self.assertFalse(r2["ok"]); self.assertIn("docker-only",r2["error"])
+            finally:
+                app.DEMO,app.APPS_DIR,app.STATE_PATH=old
+    def test_ui_choice(self):
+        src=open(app.__file__).read()
+        for tok in ("Install native (OS)","Install Docker","mode='+encodeURIComponent(mode)",
+                    "works on 32-bit"):
             self.assertIn(tok,src)

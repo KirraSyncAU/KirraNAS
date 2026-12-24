@@ -398,8 +398,14 @@ Status is readable by all users; changes are admin only. Full guide: docs/REMOTE
 
 On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:
 - **Available:** users, Directory & Domain (Active Directory — Samba AD DC runs natively on 32-bit, no Docker needed), disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.
-- **Hidden:** App Store, bundles, Docker, alternative panels.
+- **Native apps available:** KirraNVR installs directly on the OS (systemd, no Docker) — App Store card shows **Install native (OS)**.
+- **Hidden:** Docker bundles and alternative panels.
 Everything else — including SSO identity for other machines — works the same. Perfect second life for an old PC.
+
+### Docker or Native install?
+Apps that can run directly on the OS offer a choice on their App Store card:
+- **🐳 Install Docker** — isolated container, easy update/remove (64-bit).
+- **🖥️ Install native (OS)** — systemd service on the OS itself; lighter, no Docker, works on 32-bit. KirraNVR is native-ready; Jellyfin/AdGuard/Vaultwarden/PhotoPrism/Duplicati/UrBackup native is planned (card says so); Immich/Dockhand/Cosmos are Docker-only. Data/config is kept if you switch modes.
 
 
 ## Troubleshooting

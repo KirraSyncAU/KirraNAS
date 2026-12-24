@@ -25,8 +25,8 @@ MACHINE = platform.machine().lower()
 NAS_ONLY = (os.environ.get("KIRRANAS_NAS_ONLY") == "1"
             or MACHINE in ("i386", "i486", "i586", "i686", "armv6l", "armv7l")
             or struct.calcsize("P") * 8 == 32)
-NAS_ONLY_MSG = ("32-bit NAS-only mode: Docker, the App Store, bundles and "
-                "alternative panels are unavailable on this architecture. "
+NAS_ONLY_MSG = ("32-bit NAS-only mode: Docker and Docker bundles are unavailable "
+                "on this architecture; native-OS apps (e.g. KirraNVR) can still install. "
                 "Users, disks, pools, shares, File Manager, network, "
                 "services, scheduler, logs, shell, backup and Directory & Domain "
                 "(Active Directory) remain available.")
@@ -3744,6 +3744,31 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffic
 # Bundles shown on the Desktop even before install (installable card), because
 # their in-portal module exists first — KirraNVR cameras can be added in the
 # dock module before the bundle (live view/recording engine) is installed.
+
+# Install choice (Rasel 25 Dec 2026): every app that can run directly on
+# the OS should offer Native (systemd) beside Docker — lighter, and the
+# only option on 32-bit. Audit: kirranvr native now (Python+ffmpeg);
+# others native-capable upstream but not yet wired = "planned" (shown
+# honestly, Docker offered); immich/dockhand/cosmos are Docker-only.
+NATIVE_SUPPORT={
+ "kirranvr":{"status":"available","note":"Python + ffmpeg systemd service; works on 32-bit, no Docker needed."},
+ "jellyfin":{"status":"planned","note":"Upstream apt packages exist; native install planned."},
+ "adguard":{"status":"planned","note":"Upstream single binary; native install planned."},
+ "kirrateam-vault":{"status":"planned","note":"Upstream Vaultwarden binary; native install planned."},
+ "kirraphotos":{"status":"planned","note":"Upstream PhotoPrism binary; native install planned."},
+ "duplicati":{"status":"planned","note":"Upstream packages exist; native install planned."},
+ "urbackup":{"status":"planned","note":"Upstream apt packages exist; native install planned."},
+ "nextcloud-onlyoffice":{"status":"planned","note":"Needs PHP/web-server stack natively; planned."},
+ "immich":{"status":"docker-only","note":"Multi-service (DB/redis/ML); Docker only."},
+ "dockhand":{"status":"docker-only","note":"Manages Docker itself; Docker only."},
+ "cosmos":{"status":"docker-only","note":"Manages Docker itself; Docker only."}}
+def install_modes(bundle_id):
+    """{'docker':bool,'native':'available|planned|docker-only','note':str}"""
+    n=NATIVE_SUPPORT.get(bundle_id,{"status":"docker-only","note":"Docker install."})
+    return {"docker":True,"native":n["status"],"note":n["note"]}
+def native_available(bundle_id):
+    return NATIVE_SUPPORT.get(bundle_id,{}).get("status")=="available"
+
 DASHBOARD_ALWAYS_BUNDLES={"kirranvr"}
 
 def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=None):
@@ -3764,11 +3789,11 @@ def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=
         compose = base / b["id"] / "docker-compose.yml"
         running = bool(rec.get("running")) or any(b["id"].split("-")[0] in n for n in names) \
             or bool(check_port(b["port"]))
-        installed = bool(rec.get("installed")) or compose.exists() or running
+        installed = bool(rec.get("installed")) or compose.exists() or running or (base/b["id"]/"native"/"installed.json").exists()
         configured = cameras if b["id"] == "kirranvr" else False
         if installed or configured or b["id"] in DASHBOARD_ALWAYS_BUNDLES:
             out.append(dict(b, _installed=installed, _running=running and installed,
-                            _configured=configured))
+                            _configured=configured, _mode=rec.get("mode","docker")))
     return out
 
 # --- KirraNAS gatekeeper landing (/gate/<app>) ---
@@ -4294,7 +4319,102 @@ def mirror_panel_login(username, password):
         pass
     return results
 
-def install_bundle(bundle_id, job_id=None):
+
+def _kirranvr_native_unit(home, host, client):
+    return f"""[Unit]
+Description=KirraNVR cameras (native, KirraNAS)
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/python3 /opt/kirranvr/app.py --port 8770
+WorkingDirectory=/opt/kirranvr
+Environment=KIRRANVR_HOME={home}
+Environment=KIRRANVR_OIDC_ISSUER=https://{host}:8768
+Environment=KIRRANVR_OIDC_CLIENT_ID={client['client_id']}
+Environment=KIRRANVR_OIDC_CLIENT_SECRET={client['client_secret']}
+Environment=KIRRANVR_OIDC_CA_FILE=/opt/kirranas/ca.pem
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+"""
+
+def install_bundle_native(bundle_id, job_id=None):
+    """Native-OS (systemd) install — no Docker, works on 32-bit.
+    KirraNVR first (Rasel 25 Dec 2026). Data home is shared with the
+    Docker bundle (apps/kirranvr/data) so switching modes keeps
+    cameras/recordings config."""
+    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None)
+    if not meta: return {"ok":False,"error":"unknown bundle"}
+    if not native_available(bundle_id):
+        m=install_modes(bundle_id)
+        return {"ok":False,"error":f"{meta['name']} native install is {m['native']}. {m['note']} Use Docker install."}
+    log=[]
+    def upd(pct,stage,line=None):
+        if line: log.append(line[-300:])
+        if job_id: _job_update(job_id,pct=pct,stage=stage,log=list(log[-40:]))
+    host=lan_ip(); folder=APPS_DIR/bundle_id; home=folder/"data"
+    home.mkdir(parents=True,exist_ok=True)
+    client=oidc_client_for("kirranvr",redirect_uri=f"http://{host}:8770/oidc/callback")
+    unit=_kirranvr_native_unit(home,host,client)
+    native_dir=folder/"native"; native_dir.mkdir(parents=True,exist_ok=True)
+    (native_dir/"kirranvr.service").write_text(unit)
+    if bundle_id=="kirranvr" and not DEMO:
+        _nvr=config().get("nvr",{})
+        if _nvr.get("cameras") or _nvr.get("storage_path"):
+            sync_nvr_to_bundle(_nvr,create=True)
+    if DEMO:
+        (native_dir/"installed.json").write_text(json.dumps(
+            {"mode":"native","demo":True,"port":8770,"home":str(home)}))
+        st=state(); st.setdefault("apps",{})[bundle_id]={
+            "installed":True,"running":True,"name":meta["name"],"port":8770,
+            "bundle":True,"mode":"native"}
+        save_state(st); upd(100,"Done","DEMO native install simulated")
+        return {"ok":True,"message":"✅ KirraNVR native (systemd) install simulated in demo — unit written, no Docker. On a real NAS: apt python3/ffmpeg, /opt/kirranvr/app.py, kirranvr.service enabled.","log":log}
+    # Real install
+    upd(15,"Installing native packages (python3, ffmpeg)…")
+    if shutil.which("apt-get"):
+        r=subprocess.run("apt-get update -qq && apt-get install -y -qq python3 ffmpeg avahi-utils libpam0g",
+                         shell=True,capture_output=True,text=True,timeout=900)
+        log += (r.stdout+r.stderr).splitlines()[-10:]
+        if r.returncode!=0:
+            return {"ok":False,"message":"Native package install failed — check internet/DNS, then Retry. Log below.","log":log}
+    upd(45,"Downloading KirraNVR…")
+    Path("/opt/kirranvr").mkdir(parents=True,exist_ok=True)
+    r=subprocess.run(["curl","-fsSL","https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/app.py",
+                      "-o","/opt/kirranvr/app.py"],capture_output=True,text=True,timeout=300)
+    if r.returncode!=0:
+        return {"ok":False,"message":"Could not download KirraNVR from GitHub — check internet/DNS, then Retry.","log":log+[r.stderr[-300:]]}
+    # free port 8770 from Docker bundle if running
+    compose=folder/"docker-compose.yml"
+    if compose.exists() and shutil.which("docker"):
+        upd(60,"Stopping Docker KirraNVR (same port/data)…")
+        subprocess.run(["docker","compose","-f",str(compose),"down"],
+                       capture_output=True,text=True,timeout=300)
+    Path("/etc/pam.d/kirranvr").write_text("auth required pam_unix.so\naccount required pam_unix.so\n")
+    Path("/etc/systemd/system/kirranvr.service").write_text(unit)
+    upd(75,"Enabling kirranvr.service…")
+    r=subprocess.run("systemctl daemon-reload && systemctl enable --now kirranvr",
+                     shell=True,capture_output=True,text=True,timeout=300)
+    log += (r.stdout+r.stderr).splitlines()[-10:]
+    if r.returncode!=0:
+        return {"ok":False,"message":"kirranvr.service failed to start — see log; journalctl -u kirranvr for detail.","log":log}
+    upd(92,"Waiting for KirraNVR on port 8770…")
+    deadline=time.time()+60
+    while time.time()<deadline and not _port_open(8770): time.sleep(2)
+    (native_dir/"installed.json").write_text(json.dumps(
+        {"mode":"native","port":8770,"home":str(home)}))
+    st=state(); st.setdefault("apps",{})[bundle_id]={
+        "installed":True,"running":_port_open(8770),"name":meta["name"],
+        "port":8770,"bundle":True,"mode":"native"}
+    save_state(st)
+    msg=("✅ KirraNVR installed natively (systemd kirranvr.service, no Docker) "
+         +("and answering on port 8770." if _port_open(8770) else "— service enabled, port 8770 not answering yet, give it a minute.")
+         +" Cameras/config shared with the Docker bundle data folder.")
+    upd(100,"Done",msg)
+    return {"ok":True,"message":msg,"log":log}
+
+def install_bundle(bundle_id, job_id=None, mode="docker"):
+    if mode=="native": return install_bundle_native(bundle_id, job_id=job_id)
     if NAS_ONLY: return nas_only_error()
     if job_id:
         _job_update(job_id,pct=10,stage="Preparing compose file and KirraNAS SSO…",
@@ -4371,7 +4491,7 @@ def install_bundle(bundle_id, job_id=None):
     upd(15,"Writing compose file…",f"Compose written to {compose}")
     if not (shutil.which("docker") and not DEMO):
         st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
-            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True}
+            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True,"mode":"docker"}
         save_state(st)
         return {"ok":True,"message":f"Bundle compose written to {compose} (demo/no-docker mode — start it where Docker runs)."}
     upd(25,"Pulling/building images and starting containers… (first install can take minutes)",
@@ -4406,7 +4526,7 @@ def install_bundle(bundle_id, job_id=None):
                      ("error","failed","denied","no such","port is already","bind","pull access","manifest"))),
                     log[-1] if log else f"docker compose exited {rc}")
         st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
-            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True}
+            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True,"mode":"docker"}
         save_state(st)
         return {"ok":False,"message":f"{name} did not install. Reason: {reason}\n\nCommon causes: port already used, image pull/build failed (internet/DNS), missing volume folder, or config error. Full output + container logs below.","log":log+["— container logs —"]+tail}
     msg=f"Bundle {bundle_id} started"
@@ -4435,7 +4555,7 @@ def install_bundle(bundle_id, job_id=None):
             tail=(r.stdout+r.stderr).splitlines()[-30:]
         except Exception: pass
         st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
-            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True}
+            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True,"mode":"docker"}
         save_state(st)
         return {"ok":False,"message":f"{name} containers exited immediately ({'; '.join(c['name']+': '+c['status'] for c in containers)}). Container logs below show why.","log":log+["— container logs —"]+tail}
     # health: wait briefly for the bundle port where one is declared
@@ -4447,7 +4567,7 @@ def install_bundle(bundle_id, job_id=None):
         if _port_open(port): msg+=f" — answering on port {port}."
         else: msg+=f" — containers running; port {port} not answering yet, give it a minute."
     st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,
-        "name":name,"port":port,"compose":str(compose),"bundle":True}
+        "name":name,"port":port,"compose":str(compose),"bundle":True,"mode":"docker"}
     save_state(st)
     if bundle_id=="kirraphotos":
         r=start_photos_index()  # auto-index on install; then @every 3h schedule
@@ -4609,23 +4729,29 @@ def start_photos_index(role="admin"):
     threading.Thread(target=run,daemon=True).start()
     return {"ok":True,"job":job_id,"message":"Scanning photos…"}
 
-def start_bundle_install(bundle_id):
-    """Bundle install as background job: progress popup + bottom task bar."""
-    if NAS_ONLY: return nas_only_error()
+def start_bundle_install(bundle_id, mode="docker"):
+    """Bundle install as background job: progress popup + bottom task bar.
+    mode: "docker" (default) or "native" (systemd, no Docker, 32-bit OK
+    where native_available)."""
+    if mode not in ("docker","native"): mode="docker"
+    if NAS_ONLY and mode!="native": return nas_only_error()
     meta=next((b for b in BUNDLES if b["id"]==bundle_id),None)
-    if not meta or not bundle_compose(bundle_id):
+    if not meta or (mode=="docker" and not bundle_compose(bundle_id)):
         return {"ok":False,"error":"unknown bundle"}
+    if mode=="native" and not native_available(bundle_id):
+        m=install_modes(bundle_id)
+        return {"ok":False,"error":f"{meta['name']} native install is {m['native']}. {m['note']}"}
     name=meta["name"]
     job_id=secrets.token_hex(6)
     JOBS[job_id]={"id":job_id,"kind":"bundle.install","name":name,"app_id":bundle_id,
                   "action":"install","pct":5,"stage":f"Installing {name} — preparing…",
                   "done":False,"ok":None,"message":"",
-                  "log":[f"Install requested for {name} — preparing compose file and SSO…"],
+                  "log":[f"Install requested for {name} ({mode}) — preparing…"],
                   "containers":[],
-                  "started":time.time(),"label":f"Install {name}"}
+                  "started":time.time(),"label":f"Install {name} ({mode})"}
     def run():
         try:
-            r=install_bundle(bundle_id,job_id=job_id)
+            r=install_bundle(bundle_id,job_id=job_id,mode=mode)
         except Exception as ex:
             r={"ok":False,"message":f"{name} install failed: {ex}","log":[]}
         _job_update(job_id,pct=100,done=True,ok=bool(r.get("ok")),
@@ -5722,16 +5848,19 @@ def page(username="admin"):
         running_names=set(r.stdout.split())
     except Exception:
         pass
-    bundle_apps=[] if NAS_ONLY else dashboard_bundle_apps(st, cfg, running_names=running_names)
+    bundle_apps=dashboard_bundle_apps(st, cfg, running_names=running_names)
+    if NAS_ONLY: bundle_apps=[b for b in bundle_apps if native_available(b["id"])]
     def _bundle_btn(b):
         port=8445 if b["id"]=="kirrateam-vault" else 8443 if b["id"]=="nextcloud-onlyoffice" else 8446 if b["id"]=="kirraphotos" else b["port"]
         if b.get("_installed"):
             # No Scan button on dashboard (Rasel 25 Dec): auto-index on
             # install + every 3h; manual Scan lives in App Store card.
             return _open_btn(b["name"], port, b["id"], alive=b.get("_running"))
-        note="cameras added — install bundle for live view + recording" if b.get("_configured") else "not installed yet"
-        return (f"<button class=ghost title='{note} — click to install the bundle' "
-                f"onclick=\"bundle('{b['id']}')\">🟠 {app_icon_svg(b['id'],b['name'],size=16)} {e(b['name'])} ▶ Install bundle</button>"
+        note="cameras added — install for live view + recording" if b.get("_configured") else "not installed yet"
+        _mode="native" if NAS_ONLY else "docker"
+        _lbl="Install native (no Docker)" if NAS_ONLY else "Install bundle"
+        return (f"<button class=ghost title='{note} — click to install ({_mode})' "
+                f"onclick=\"bundle('{b['id']}','{_mode}')\">🟠 {app_icon_svg(b['id'],b['name'],size=16)} {e(b['name'])} ▶ {_lbl}</button>"
                 f"<button class=ghost title='Opens sign-in choice in a new tab (install bundle first)' "
                 f"onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button>")
     def _open_btn(name,port,app_id="",alive=None):
@@ -5765,11 +5894,18 @@ def page(username="admin"):
               "KirraPhotos watches both automatically — there is no add-folder step inside "
               "PhotoPrism. New photos index automatically on install and every 3 hours; click <b>Scan / Index photos</b> here to index right now.</p>"
               ) if b['id']=="kirraphotos" else ""
+        _m=install_modes(b['id'])
+        _native_btn=(f"<button class=ghost title='Install directly on the OS as a systemd service — lighter, no Docker, works on 32-bit' onclick=\"bundle('{b['id']}','native')\">🖥️ Install native (OS)</button>"
+                     if _m['native']=="available" else "")
+        _mode_note=(f"<p class=muted>🐳 <b>Docker</b>: isolated container, easy update/remove. "
+                    +("🖥️ <b>Native</b>: systemd service on the OS, lighter, works on 32-bit. " if _m['native']=="available" else f"🖥️ Native: {_m['native']} — {_m['note']} ")
+                    +"Your choice; data/config is kept if you switch.</p>")
+        _docker_btn="" if NAS_ONLY else f"<button onclick=\"bundle('{b['id']}','docker')\">🐳 Install Docker</button>"
         return (f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>{app_icon_svg(b['id'],b['name'],size=24)}</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
-        f"<p class=desc>{b['description']}</p>{scan}<div class=btnrow><button onclick=bundle('{b['id']}')>Install bundle</button>"
+        f"<p class=desc>{b['description']}</p>{_mode_note}{scan}<div class=btnrow>{_docker_btn}{_native_btn}"
         f"<button class=ghost title='Opens sign-in choice in a new tab' onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button></div></div>")
-    bundles_html = '' if NAS_ONLY else ''.join(_bundle_card(b) for b in BUNDLES)
+    bundles_html = ''.join(_bundle_card(b) for b in BUNDLES if not NAS_ONLY or native_available(b['id']))
     disks_html = ''.join(f"<tr><td>{e(str(d['name']))}</td><td>{e(str(d['model']))}</td><td>{e(str(d['size']))}</td><td>{e(str(d['serial']))}</td><td>{e(str(d['health']))}</td></tr>" for d in detect_disks())
     cats = sorted({a.get("category", "") for a in CATALOG})
     cat_opts = "".join(f"<option>{e(c)}</option>" for c in cats)
@@ -7593,12 +7729,12 @@ async function scanPhotos(){
  if(!r.job){body.querySelector('#aaBar').style.width='100%';
   body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p>';return;}
  pollTaskLog();showJobPopup(r.job,'Scanning photos',()=>scanPhotos());}
-async function bundle(id){if(!await kirraConfirm('Install bundle '+id+'?','Downloads and auto-configures '+id+' with KirraNAS single sign-on, then health-checks it. Progress shows in a window and the bottom task bar.','Install bundle',false,'📦'))return;
+async function bundle(id,mode){mode=mode||'docker';const modeTxt=mode==='native'?'Native OS install: systemd service directly on this machine, no Docker (works on 32-bit).':'Docker install: isolated container, easy update/remove.';if(!await kirraConfirm('Install '+id+' ('+mode+')?',modeTxt+' Downloads and auto-configures '+id+' with KirraNAS single sign-on, then health-checks it. Progress shows in a window and the bottom task bar.','Install '+mode,false,'📦'))return;
  const {win,body}=jobShell('Installing '+id,'Sending install request for '+id+'…');
  let r;
- try{const resp=await fetch('/api/bundles/'+id+'/install',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
+ try{const resp=await fetch('/api/bundles/'+id+'/install',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:'mode='+encodeURIComponent(mode)});r=await resp.json();}
  catch(e){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
-  body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p><button onclick="bundle(\''+id+'\')">↻ Retry</button>';return;}
+  body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p><button onclick="bundle(\''+id+'\',\''+mode+'\')">↻ Retry</button>';return;}
  if(!r.job){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
   body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p><button onclick="bundle(\''+id+'\')">↻ Retry</button>';return;}
  pollTaskLog();showJobPopup(r.job,'Installing '+id,()=>bundle(id));}
@@ -8340,7 +8476,7 @@ management, and NAS mounts are not visible to those users.</p>
             app_id, action = parts[2], parts[3]
             if action == "install": return self.send_json(install_app(app_id))
             if action in ("start", "stop", "restart"): return self.send_json(app_action(app_id, action))
-        if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(start_bundle_install(parts[2]))
+        if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(start_bundle_install(parts[2], (form.get("mode") or ["docker"])[0]))
         if path == "/api/photos/index":
             sess=self.session() or {}
             return self.send_json(start_photos_index("admin" if DEMO else sess.get("role","user")))
