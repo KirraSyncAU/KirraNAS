@@ -822,6 +822,119 @@ class OidcHealTests(unittest.TestCase):
         self.assertEqual(_json.loads(target.read_text()), {"a": 1})
         self.assertEqual(list(target.parent.glob("*.tmp*")), [])
 
+class HostChangeRepairTests(unittest.TestCase):
+    """Rasel 25 Dec 2026: changing the Mint VM IP broke KirraNVR and
+    the landing/gate flow — redirects pointed at the old IP baked
+    into compose env at install time. Startup + gate must rewrite
+    stored hosts to the current address and recreate affected apps."""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        td = Path(self._td.name)
+        self._orig = (app.CONFIG_PATH, app.APPS_DIR, app.DEMO,
+                      app.lan_ip, app.ROOT)
+        app.CONFIG_PATH = td / "config.json"
+        app.APPS_DIR = td / "apps"; app.APPS_DIR.mkdir()
+        app.ROOT = td
+        app.DEMO = False
+        app.lan_ip = lambda: "192.168.11.99"  # new address
+        old = "192.168.11.50"
+        def put(rel, text):
+            p = app.APPS_DIR / rel; p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text); return p
+        put("kirranvr/docker-compose.yml",
+            "services:\n  kirranvr:\n    environment:\n"
+            f"      - KIRRANVR_OIDC_ISSUER=https://{old}:8768\n"
+            "      - CAMERA=rtsp://192.168.22.6:554/stream1\n")
+        put("kirraphotos/docker-compose.yml",
+            f"      - PHOTOPRISM_OIDC_URI=https://{old}:8768\n"
+            f"      - PHOTOPRISM_SITE_URL=https://{old}:8446/\n")
+        put("kirrateam-vault/docker-compose.yml",
+            f"      - DOMAIN=https://{old}:8445\n"
+            f"      - SSO_AUTHORITY=https://{old}:8768\n")
+        put("grafana/docker-compose.yml",
+            f'      - "GF_AUTH_GENERIC_OAUTH_AUTH_URL=https://{old}:8768/oidc/authorize"\n')
+        put("kirranvr/native/kirranvr.service",
+            f"Environment=KIRRANVR_OIDC_ISSUER=https://{old}:8768\n")
+        put("jellyfin/config/plugins/configurations/SSO-Auth.xml",
+            f"<OidEndpoint>https://{old}:8768/.well-known/openid-configuration</OidEndpoint>\n")
+        app.CONFIG_PATH.write_text(json.dumps({
+            "last_known_host": old,
+            "oidc_clients": {"kirranvr": {
+                "client_id": "kirranas-kirranvr", "client_secret": "keepme",
+                "redirect_uris": [f"http://{old}:8770/oidc/callback"]}},
+            "system_links": {"casaos": f"https://{old}:8447",
+                             "webmin": "https://{host}:10000"}}))
+
+    def tearDown(self):
+        (app.CONFIG_PATH, app.APPS_DIR, app.DEMO,
+         app.lan_ip, app.ROOT) = self._orig
+        self._td.cleanup()
+
+    def test_repair_rewrites_stored_old_ip_everywhere(self):
+        rep = app.repair_host_change("192.168.11.99", restart=False,
+                                     unit_paths=[])
+        self.assertEqual(rep["old_hosts"], ["192.168.11.50"])
+        self.assertEqual(rep["new_host"], "192.168.11.99")
+        for rel in ("kirranvr/docker-compose.yml",
+                    "kirraphotos/docker-compose.yml",
+                    "kirrateam-vault/docker-compose.yml",
+                    "grafana/docker-compose.yml",
+                    "kirranvr/native/kirranvr.service",
+                    "jellyfin/config/plugins/configurations/SSO-Auth.xml"):
+            text = (app.APPS_DIR / rel).read_text()
+            self.assertNotIn("192.168.11.50", text, rel)
+            self.assertIn("192.168.11.99", text, rel)
+        # camera IP in the same file is not a NAS address: untouched
+        self.assertIn("rtsp://192.168.22.6:554",
+                      (app.APPS_DIR / "kirranvr/docker-compose.yml").read_text())
+        cfg = json.loads(app.CONFIG_PATH.read_text())
+        self.assertEqual(cfg["last_known_host"], "192.168.11.99")
+        self.assertEqual(cfg["oidc_clients"]["kirranvr"]["redirect_uris"],
+                         ["http://192.168.11.99:8770/oidc/callback"])
+        self.assertEqual(cfg["oidc_clients"]["kirranvr"]["client_secret"],
+                         "keepme")
+        self.assertEqual(cfg["system_links"]["casaos"],
+                         "https://192.168.11.99:8447")
+        self.assertEqual(cfg["system_links"]["webmin"],
+                         "https://{host}:10000")
+        # gate/landing now points at the new address
+        self.assertEqual(
+            app.gate_url(app.gate_app("kirranvr"), "192.168.11.99", "sso"),
+            "http://192.168.11.99:8770/oidc/login")
+        # idempotent: second run changes nothing
+        rep2 = app.repair_host_change("192.168.11.99", restart=False,
+                                      unit_paths=[])
+        self.assertEqual(rep2["old_hosts"], [])
+        self.assertEqual(rep2["changed_files"], [])
+
+    def test_repair_uses_lan_ip_when_request_host_is_name(self):
+        rep = app.repair_host_change("kirranas.local", restart=False,
+                                     unit_paths=[])
+        self.assertEqual(rep["new_host"], "192.168.11.99")
+        self.assertIn("https://192.168.11.99:8768",
+                      (app.APPS_DIR / "kirranvr/docker-compose.yml").read_text())
+
+    def test_cert_reissued_when_ip_changes(self):
+        app.lan_ip = lambda: "192.168.11.50"
+        app.ensure_tls()
+        self.assertTrue(app._tls_pair_ok())
+        ca_before = (app.ROOT / "ca.pem").read_bytes()
+        app.lan_ip = lambda: "192.168.11.99"
+        self.assertFalse(app._cert_covers_current_ip())
+        app.ensure_tls()
+        self.assertTrue(app._tls_pair_ok())
+        self.assertTrue(app._cert_covers_current_ip())
+        # same CA, so apps' trust anchor does not change
+        self.assertEqual((app.ROOT / "ca.pem").read_bytes(), ca_before)
+
+    def test_startup_and_gate_wire_repair(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        self.assertIn("repair_host_change_async()", src)
+        self.assertIn("repair_host_change(host, app_id=app_id)", src)
+
+
 class KirraNVRDaySummaryTests(unittest.TestCase):
     def test_coverage_gaps(self):
         cov=app.nvr_day_coverage([{"time":"08:00:00"},{"time":"08:10:00"},{"time":"09:00:00"}])

@@ -310,6 +310,7 @@ Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in 
 Open **Network** to see interfaces, IP, MAC, DNS and gateway.
 - **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.
 - **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.
+- **After an IP change** KirraNAS repairs itself: on startup and when you open an app it rewrites the old address stored in app sign-in URLs (KirraNVR, KirraPhotos, KirraTeam Vault, catalog SSO apps, native services), recreates those apps, updates SSO redirect registrations and re-issues its certificate for the new IP. No reinstall needed — open the app from Installed Apps and choose **Continue with KirraNAS**. The first open after a change may take a few seconds while the app restarts.
 - Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.
 
 
