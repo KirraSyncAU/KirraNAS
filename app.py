@@ -364,6 +364,86 @@ def _unit_state(unit):
         out["status"] = str(ex)
     return out
 
+
+CASAOS_GATEWAY_INI = "/etc/casaos/gateway.ini"
+
+def casaos_gateway_port(text=None, path=None):
+    """Port CasaOS gateway is configured for: `port=` under [gateway] in
+    /etc/casaos/gateway.ini (default 80). NOT HttpPort — an earlier
+    KirraNAS installer wrote HttpPort=3868, which CasaOS ignores, so the
+    gateway stayed on port 80 while the portal waited on 3868 (Rasel's
+    Mint VM, 25 Dec 2026: services active, 3868 silent)."""
+    if text is None:
+        try: text = pathlib.Path(path or CASAOS_GATEWAY_INI).read_text()
+        except Exception: return None
+    section = ""
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("[") and t.endswith("]"):
+            section = t[1:-1].strip().lower(); continue
+        if section == "gateway" and "=" in t:
+            k, v = t.split("=", 1)
+            if k.strip().lower() == "port":
+                try: return int(v.strip())
+                except ValueError: return None
+    return None
+
+def fix_casaos_gateway_ini(text, port=3868):
+    """Return gateway.ini text with [gateway] port=<port>, stray HttpPort
+    lines removed (wrong key CasaOS ignores), other settings kept."""
+    out, section, done = [], "", False
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("[") and t.endswith("]"):
+            if section == "gateway" and not done:
+                out.append(f"port={port}"); done = True
+            section = t[1:-1].strip().lower(); out.append(line); continue
+        if "=" in t and t.split("=", 1)[0].strip().lower() == "httpport":
+            continue  # wrong key from old installer — CasaOS ignores it
+        if section == "gateway" and "=" in t and t.split("=", 1)[0].strip().lower() == "port":
+            if not done: out.append(f"port={port}"); done = True
+            continue
+        out.append(line)
+    if section == "gateway" and not done:
+        out.append(f"port={port}"); done = True
+    if not done:
+        out += ["", "[gateway]", f"port={port}"]
+    return "\n".join(out) + "\n"
+
+def repair_casaos_gateway(log):
+    """Self-heal before start/restart: correct gateway port + PIDFile
+    legacy-path warning. Returns True if anything changed (restart needed)."""
+    changed = False
+    ini = pathlib.Path(CASAOS_GATEWAY_INI)
+    if ini.exists():
+        try:
+            old = ini.read_text(); new = fix_casaos_gateway_ini(old)
+            if new != old:
+                ini.write_text(new); changed = True
+                log.append(f"Repaired {CASAOS_GATEWAY_INI}: set [gateway] port=3868 "
+                           f"(was {casaos_gateway_port(old) or 'unset/default 80'}; "
+                           "removed ignored HttpPort line if present).")
+        except Exception as ex:
+            log.append(f"Could not repair {CASAOS_GATEWAY_INI}: {ex}")
+    # PIDFile=/var/run/... legacy warning in journal: harmless (systemd
+    # rewrites to /run/...), but silence it with a drop-in.
+    try:
+        r = subprocess.run(["systemctl", "show", "casaos-gateway", "-p", "PIDFile"],
+                           capture_output=True, text=True, timeout=15)
+        if "/var/run/" in r.stdout:
+            drop = pathlib.Path("/etc/systemd/system/casaos-gateway.service.d")
+            drop.mkdir(parents=True, exist_ok=True)
+            conf = drop / "kirranas-pidfile.conf"
+            want = "[Service]\nPIDFile=\nPIDFile=/run/casaos/gateway.pid\n"
+            if not conf.exists() or conf.read_text() != want:
+                conf.write_text(want); changed = True
+                subprocess.run(["systemctl", "daemon-reload"], timeout=30)
+                log.append("Fixed casaos-gateway PIDFile legacy /var/run path "
+                           "(warning was harmless; drop-in now uses /run).")
+    except Exception:
+        pass
+    return changed
+
 def panel_status(app_id):
     """Installed/running for systemd panels: unit exists + port answering.
     (Docker container names must never decide panel status.)"""
@@ -373,8 +453,19 @@ def panel_status(app_id):
         x["load"] not in ("not-found", "error") for x in services)
     main = services[-1] if app_id == "casaos" else services[0]
     running = DEMO or (_port_open(panel["port"]) and main["state"] == "running")
-    return {"installed": installed, "running": running, "services": services,
-            "port": panel["port"], "name": panel["name"]}
+    out = {"installed": installed, "running": running, "services": services,
+           "port": panel["port"], "name": panel["name"]}
+    if app_id == "casaos" and not DEMO:
+        actual = casaos_gateway_port()
+        out["actual_port"] = actual
+        out["needs_repair"] = bool(installed and actual != panel["port"])
+        if out["needs_repair"]:
+            out["repair_hint"] = (f"CasaOS gateway is configured for port "
+                f"{actual or '80 (default)'} in /etc/casaos/gateway.ini, not "
+                f"{panel['port']} — press Start/Restart and KirraNAS repairs "
+                "it automatically (sets [gateway] port=3868, restarts "
+                "gateway last).")
+    return out
 
 def _panel_action(app_id, action):
     """Start/stop/restart a systemd panel as a progress job for the popup."""
@@ -410,6 +501,13 @@ def _panel_action(app_id, action):
                  f"Re-run the KirraNAS installer without --no-panels, then try again.", log)
             return
         units = [x["name"] for x in st["services"] if x["load"] not in ("not-found", "error")]
+        if app_id == "casaos" and action != "stop":
+            _job_update(job_id, pct=35, stage="Checking CasaOS gateway port…", log=list(log))
+            if repair_casaos_gateway(log):
+                _job_update(job_id, log=list(log))
+            actual = casaos_gateway_port()
+            log.append(f"CasaOS gateway configured port: {actual} "
+                       f"(portal expects {panel['port']}; HTTPS proxy 8447 fronts it).")
         if action == "stop":
             cmd = ["systemctl", "stop"] + list(reversed(units))
         elif action == "restart":
@@ -422,11 +520,17 @@ def _panel_action(app_id, action):
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
             log += [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
             if action == "restart" and r.returncode == 0:
-                cmd2 = ["systemctl", "restart"] + units
-                log.append("$ " + " ".join(cmd2))
-                _job_update(job_id, pct=65, stage="Restarting service…", log=list(log))
-                r = subprocess.run(cmd2, capture_output=True, text=True, timeout=180)
-                log += [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+                # Dependency order, gateway LAST (it reads gateway.ini and
+                # routes to the others): restart one by one for CasaOS.
+                seq = units if app_id == "casaos" else [None]
+                for i, unit in enumerate(seq):
+                    cmd2 = ["systemctl", "restart"] + ([unit] if unit else units)
+                    log.append("$ " + " ".join(cmd2))
+                    _job_update(job_id, pct=55 + int(20 * (i + 1) / len(seq)),
+                                stage=f"Restarting {unit or panel['name']}…", log=list(log))
+                    r = subprocess.run(cmd2, capture_output=True, text=True, timeout=180)
+                    log += [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+                    if r.returncode != 0: break
         except Exception as ex:
             fail(f"Could not run systemctl: {ex}", log); return
         if r.returncode != 0:
@@ -441,7 +545,7 @@ def _panel_action(app_id, action):
                  f"Service log below shows why.", log + ["— journal —"] + tail)
             return
         _job_update(job_id, pct=80, stage=f"Waiting for port {panel['port']}…", log=list(log))
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             now = panel_status(app_id)
             _job_update(job_id, containers=now["services"])
@@ -459,8 +563,23 @@ def _panel_action(app_id, action):
                 tail = jr.stdout.splitlines()[-30:]
             except Exception:
                 pass
-            fail(f"{panel['name']} service started but port {panel['port']} is not answering yet. "
-                 f"Wait a minute and Retry; journal below.", log + ["— journal —"] + tail)
+            hint = ""
+            if app_id == "casaos":
+                actual = casaos_gateway_port()
+                listening = ""
+                try:
+                    ss = subprocess.run(["ss", "-tlnp"], capture_output=True, text=True, timeout=15)
+                    listening = "\n".join(x for x in ss.stdout.splitlines()
+                                          if "casaos" in x) or "(no casaos listener found)"
+                except Exception:
+                    listening = "(ss unavailable)"
+                hint = (f" Gateway configured port in /etc/casaos/gateway.ini: "
+                        f"{actual}. Listening: {listening}. The PIDFile "
+                        "/var/run warning is harmless. If the configured port "
+                        "is not 3868, re-run the KirraNAS curl installer "
+                        "(repairs it), then Restart CasaOS here.")
+            fail(f"{panel['name']} service started but port {panel['port']} is not answering "
+                 f"after 120s.{hint} Journal below.", log + ["— journal —"] + tail)
             return
         _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
                     containers=now["services"], log=list(log),

@@ -267,6 +267,21 @@ class AppActionJobTests(unittest.TestCase):
         rows = app.services_list()
         self.assertTrue(rows)
         self.assertTrue(all(x["health"] in ("green", "amber", "red") for x in rows))
+    def test_casaos_gateway_port_repair(self):
+        # Rasel Mint VM 25 Dec: services active, 3868 silent — installer had
+        # written HttpPort (ignored); real key is port= under [gateway].
+        ini = "[common]\nruntimepath=/var/run/casaos\n\n[gateway]\nport=80\nHttpPort = 3868\n"
+        self.assertEqual(app.casaos_gateway_port(ini), 80)
+        fixed = app.fix_casaos_gateway_ini(ini)
+        self.assertEqual(app.casaos_gateway_port(fixed), 3868)
+        self.assertNotIn("HttpPort", fixed)
+        self.assertIn("runtimepath=/var/run/casaos", fixed)
+        # missing port / missing section both repaired
+        self.assertEqual(app.casaos_gateway_port(
+            app.fix_casaos_gateway_ini("[gateway]\nlogpath=/var/log/casaos\n")), 3868)
+        self.assertEqual(app.casaos_gateway_port(
+            app.fix_casaos_gateway_ini("[common]\nruntimepath=/var/run/casaos\n")), 3868)
+        self.assertIsNone(app.casaos_gateway_port("[gateway]\nport=\n"))
     def test_panel_start_stop_progress_job(self):
         app.DEMO = True
         import time
@@ -470,7 +485,8 @@ class TlsTests(unittest.TestCase):
         self.assertIn("webmin-setup-repo.sh", install)
         self.assertIn("apt-get install -y --install-recommends webmin", install)
         self.assertIn("https://get.casaos.io", install)
-        self.assertIn("HttpPort = 3868", install)
+        self.assertIn("port=3868", install)
+        self.assertNotIn("HttpPort = 3868", install)  # wrong key CasaOS ignores
         self.assertIn("systemctl enable --now webmin", install)
         self.assertNotIn("not installed (skipped)", install)
 

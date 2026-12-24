@@ -225,6 +225,18 @@ UNIT
 systemctl enable kirranas || true
 # Alternative panels are systemd services: enable at boot when present in image
 for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable "$u" 2>/dev/null || true; done
+# CasaOS gateway port: `port=` under [gateway] in /etc/casaos/gateway.ini
+# (default 80; HttpPort is a wrong key CasaOS ignores — Mint VM 25 Dec 2026)
+if [ -f /etc/casaos/gateway.ini ]; then
+  sed -i '/^[[:space:]]*HttpPort[[:space:]]*=/Id' /etc/casaos/gateway.ini || true
+  if grep -q '^[[:space:]]*port[[:space:]]*=' /etc/casaos/gateway.ini; then
+    sed -i 's/^[[:space:]]*port[[:space:]]*=.*/port=3868/' /etc/casaos/gateway.ini || true
+  elif grep -q '^\[gateway\]' /etc/casaos/gateway.ini; then
+    sed -i '/^\[gateway\]/a port=3868' /etc/casaos/gateway.ini || true
+  else
+    printf '\n[gateway]\nport=3868\n' >> /etc/casaos/gateway.ini || true
+  fi
+fi
 systemctl enable docker 2>/dev/null || true
 install -m 0755 /opt/kirranas/scripts/kirranas-install.sh /usr/local/sbin/kirranas-install || true
 cat > /etc/systemd/system/kirranas-installer.service <<'INST'

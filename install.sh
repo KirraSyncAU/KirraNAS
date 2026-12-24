@@ -371,19 +371,33 @@ install_casaos() {
       PANEL_CASAOS="FAILED (services missing) — re-run installer to retry"; return 0
     fi
   fi
-  # CasaOS itself serves HTTP on 3868 (its default-style port, not 80).
-  # KirraNAS fronts it with an HTTPS reverse proxy on 8447 (KirraNAS cert);
-  # the gate links https://<host>:8447 and HTTP 3868 stays LAN fallback.
+  # CasaOS gateway port lives in /etc/casaos/gateway.ini as `port=` under
+  # [gateway] (default 80). An earlier KirraNAS installer wrote the wrong
+  # key HttpPort=3868, which CasaOS ignores — gateway stayed on 80 while
+  # the portal waited on 3868 (Mint VM, 25 Dec 2026). Set the real key,
+  # drop stray HttpPort lines. KirraNAS fronts it HTTPS 8447; HTTP 3868
+  # stays LAN fallback.
   if [ "$DRY_RUN" = 0 ] && [ -f /etc/casaos/gateway.ini ]; then
-    if grep -q '^HttpPort' /etc/casaos/gateway.ini; then
-      sed -i 's/^HttpPort.*/HttpPort = 3868/' /etc/casaos/gateway.ini || true
+    sed -i '/^[[:space:]]*HttpPort[[:space:]]*=/Id' /etc/casaos/gateway.ini || true
+    if grep -q '^[[:space:]]*port[[:space:]]*=' /etc/casaos/gateway.ini; then
+      sed -i 's/^[[:space:]]*port[[:space:]]*=.*/port=3868/' /etc/casaos/gateway.ini || true
+    elif grep -q '^\[gateway\]' /etc/casaos/gateway.ini; then
+      sed -i '/^\[gateway\]/a port=3868' /etc/casaos/gateway.ini || true
     else
-      printf '\nHttpPort = 3868\n' >> /etc/casaos/gateway.ini || true
+      printf '\n[gateway]\nport=3868\n' >> /etc/casaos/gateway.ini || true
     fi
+    echo "  CasaOS gateway.ini: $(grep -E '^[[:space:]]*port[[:space:]]*=' /etc/casaos/gateway.ini | head -1)"
+  fi
+  # Silence harmless PIDFile=/var/run legacy warning with a drop-in.
+  if [ "$DRY_RUN" = 0 ] && systemctl show casaos-gateway -p PIDFile 2>/dev/null | grep -q '/var/run/'; then
+    mkdir -p /etc/systemd/system/casaos-gateway.service.d
+    printf '[Service]\nPIDFile=\nPIDFile=/run/casaos/gateway.pid\n' \
+      > /etc/systemd/system/casaos-gateway.service.d/kirranas-pidfile.conf
+    systemctl daemon-reload || true
   fi
   panel_progress 4 "CasaOS: enabling at boot and starting (port 3868)"
   if [ "$DRY_RUN" = 1 ]; then
-    echo "[dry-run] set CasaOS gateway HttpPort=3868; systemctl enable --now casaos-* units (gateway last)"
+    echo "[dry-run] set CasaOS gateway [gateway] port=3868 in /etc/casaos/gateway.ini; systemctl enable --now casaos-* units (gateway last)"
     PANEL_CASAOS="would install + enable (https://<host>:8447 via KirraNAS proxy; http://<host>:3868 LAN fallback)"
   else
     systemctl daemon-reload || true
@@ -395,9 +409,22 @@ install_casaos() {
         echo "  $unit: not present after CasaOS install (check CasaOS installer output above)"
       fi
     done
-    # Gateway reads gateway.ini at start; restart so 3868 takes effect.
+    # Gateway reads gateway.ini at start; restart LAST so 3868 takes effect,
+    # then verify it actually answers (small VMs can take a while).
     systemctl restart casaos-gateway 2>/dev/null || true
-    PANEL_CASAOS="$(systemctl is-enabled casaos-gateway 2>/dev/null || echo unknown), $(systemctl is-active casaos-gateway 2>/dev/null || echo unknown) — https://<host>:8447 via KirraNAS proxy; http://<host>:3868 LAN fallback"
+    casa_ok=""
+    for i in $(seq 1 30); do
+      if curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:3868/ 2>/dev/null \
+         || curl -s -o /dev/null --max-time 2 http://127.0.0.1:3868/; then casa_ok=1; break; fi
+      sleep 2
+    done
+    if [ -n "$casa_ok" ]; then
+      echo "  CasaOS answering on http://127.0.0.1:3868"
+      PANEL_CASAOS="$(systemctl is-enabled casaos-gateway 2>/dev/null || echo unknown), $(systemctl is-active casaos-gateway 2>/dev/null || echo unknown), port 3868 answering — https://<host>:8447 via KirraNAS proxy; http://<host>:3868 LAN fallback"
+    else
+      echo "  WARNING: CasaOS gateway not answering on 3868 yet. Check: grep port /etc/casaos/gateway.ini; ss -tlnp | grep casaos; journalctl -u casaos-gateway -n 30" >&2
+      PANEL_CASAOS="installed but port 3868 NOT answering yet — in KirraNAS press Restart on CasaOS (auto-repairs gateway port), or check journalctl -u casaos-gateway"
+    fi
   fi
 }
 
