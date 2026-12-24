@@ -3965,14 +3965,14 @@ __STORE_BTN__
 <template id=tpl-nvr><h2>📹 KirraNVR — Cameras <button class=ghost title='Help: how this works' onclick="openHelp('kirranvr')">❓</button></h2>
 <p class=muted>Auto-discover cameras, one-click add with brand suggestions, record to your pool/share. No RTSP path hunting, no YAML. Live view + recording engine: install/open the <b>KirraNVR bundle</b> (App Store) — it opens through the gate with <b>Continue with KirraNAS</b>.</p>
 <h3>➕ Add a camera — the easy way</h3>
-<p class=muted>Step 1 Discover (ONVIF + mDNS + network scan) → Step 2 pick a suggestion → Step 3 camera username/password → Test → Add.</p>
-<div class=btnrow><input id=nvrCidr placeholder="Network e.g. 192.168.11.0/24"><button id=nvrDiscover>🔍 Discover cameras</button><span id=nvrMsg class=muted></span></div>
+<div class=btnrow><span class=card style=padding:6px>1 · Discover</span><span class=card style=padding:6px>2 · Choose camera</span><span class=card style=padding:6px>3 · Username & test</span><span class=card style=padding:6px>4 · Done 🎉</span></div>
+<div class=btnrow><input id=nvrCidr placeholder="Network e.g. 192.168.11.0/24"><button id=nvrDiscover>🔍 Discover cameras</button><input id=nvrBrandSearch placeholder="Search brand e.g. Hikvision, Reolink, Tapo…"><span id=nvrMsg class=muted></span></div>
 <div id=nvrFound></div>
 <details><summary>Manual add (paste an RTSP URL)</summary>
 <div class=btnrow><input id=nvrMName placeholder="Name e.g. Driveway"><input id=nvrMUrl placeholder="rtsp://192.168.1.50:554/stream1" style=flex:1>
 <input id=nvrMUser placeholder=Username><input id=nvrMPass type=password placeholder=Password>
 <button id=nvrMAdd>Add</button><button class=ghost id=nvrMTest>Test stream</button></div><div id=nvrMMsg class=muted></div></details>
-<h3>⚙️ Recording & storage</h3>
+<h3>🎞️ Playback timeline</h3><div style="position:relative;height:34px;background:#120b26;border-radius:10px"><div style="position:absolute;left:38%;top:12px;width:8%;height:10px;background:#e8b64c;border-radius:5px"></div><div style="position:absolute;left:75%;top:12px;width:8%;height:10px;background:#e8b64c;border-radius:5px"></div></div><p class=muted>00:00 ——— 06:00 ——— 12:00 ——— 18:00 ——— 24:00 · gold = recordings (full timeline in KirraNVR bundle)</p><h3>🔔 Alerts</h3><div id=nvrAlerts class=muted>No alerts yet — motion/person AI phase 2; offline alerts via webhook/email below.</div><h3>⚙️ Settings — Recording & storage</h3>
 <div class=btnrow><label>Record to</label><input id=nvrStorage style=flex:1 placeholder="/srv/kirranvr">
 <label>Keep days</label><input id=nvrRetention type=number min=1 max=365 value=14 style=width:80px>
 <button id=nvrSaveSettings>Save</button></div>
@@ -4315,7 +4315,7 @@ if(q('#nvrDiscover')){let nvrDevs=[];
    '<label><input type=checkbox id=nvrPer-'+c.id+' '+(c.detect.person?'checked':'')+'> person AI</label>'+
    '<label><input type=checkbox id=nvrVeh-'+c.id+' '+(c.detect.vehicle?'checked':'')+'> vehicle AI</label>'+
    '<button onclick="nvrSaveCam(\''+c.id+'\')">Save schedule</button>'+
-   '<button class=ghost onclick="nvrDelCam(\''+c.id+'\')">Remove</button></div>'+
+   '<button class=ghost onclick="nvrDelCam(\''+c.id+'\')">Remove</button><span class=muted>PTZ: ◀ ▲ ▼ ▶ ⌂ (ONVIF PTZ phase 2, full controls in bundle)</span></div>'+
    '<div class=btnrow>'+[...Array(24).keys()].map(h=>'<button class=ghost style="padding:4px 7px;'+(c.schedule_hours.includes(h)?'background:#e8b64c;color:#17102b;font-weight:700':'')+'" onclick="this.dataset.on=this.dataset.on?\'\':1;this.style.background=this.dataset.on?\'#e8b64c\':\'\'" data-h='+h+' data-on='+(c.schedule_hours.includes(h)?1:'')+'>'+h+'</button>').join('')+'</div>'+
    '<div class=muted>Schedule hours (schedule mode only)</div></div>').join(''):'No cameras yet — press Discover above.';};
  window.nvrSaveCam=async id=>{const hours=[...document.querySelectorAll('#nvrCams [data-h]')].filter(e=>e.dataset.on).map(e=>e.dataset.h).join(',');
@@ -4327,7 +4327,7 @@ if(q('#nvrDiscover')){let nvrDevs=[];
   const r=await post('/api/nvr',{action:'discover',cidr:q('#nvrCidr').value});nvrDevs=r.devices||[];
   q('#nvrMsg').textContent=r.message||r.error||'';
   q('#nvrFound').innerHTML=nvrDevs.map((d,di)=>'<div class=card><b>📷 '+escHtml(d.name||d.hostname||d.ip)+'</b> <span class=muted>'+escHtml(d.ip)+' · '+escHtml(d.source)+' · ports '+d.ports.join(', ')+'</span>'+
-   d.suggestions.map((sg,si)=>'<div class=btnrow><b style="color:#7ee787">'+sg.confidence+'%</b><b>'+escHtml(sg.brand)+'</b><span class=muted>'+escHtml(sg.why)+'</span>'+
+   d.suggestions.map((sg,si)=>({sg,si})).filter(x=>{const q=(q('#nvrBrandSearch').value||'').toLowerCase();return !q||x.sg.brand.toLowerCase().includes(q);}).map(({sg,si})=>'<div class=btnrow><b style="color:#7ee787">'+sg.confidence+'%</b><b>'+escHtml(sg.brand)+'</b><span class=muted>'+escHtml(sg.why)+'</span>'+
     '<input id=nvrNm-'+di+'-'+si+' value="'+escHtml(sg.name_suggestion)+'"><input id=nvrUn-'+di+'-'+si+' placeholder="Camera username">'+
     '<input id=nvrPw-'+di+'-'+si+' type=password placeholder="Camera password">'+
     '<button onclick="nvrAddSugg('+di+','+si+')">➕ Add this camera</button>'+
