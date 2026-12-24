@@ -3789,6 +3789,10 @@ def mirror_panel_login(username, password):
 
 def install_bundle(bundle_id, job_id=None):
     if NAS_ONLY: return nas_only_error()
+    if job_id:
+        _job_update(job_id,pct=10,stage="Preparing compose file and KirraNAS SSO…",
+                    log=(JOBS.get(job_id,{}).get("log") or [])+
+                        ["Preparing compose file and KirraNAS SSO…"])
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
     folder=APPS_DIR/bundle_id; folder.mkdir(parents=True,exist_ok=True)
@@ -3823,11 +3827,18 @@ def install_bundle(bundle_id, job_id=None):
     audit("bundle.install",bundle_id)
     st=state(); meta=next((b for b in BUNDLES if b["id"]==bundle_id),{})
     name=meta.get("name",bundle_id)
-    log=[]
+    log=list(JOBS.get(job_id,{}).get("log") or []) if job_id else []
+    _cont_cache={"at":0,"rows":[]}
     def upd(pct,stage,line=None):
         if line: log.append(line[-300:])
-        if job_id: _job_update(job_id,pct=pct,stage=stage,log=list(log[-40:]),
-                               containers=_app_containers(bundle_id,compose))
+        if job_id:
+            # throttle `docker compose ps`: it can take seconds and must
+            # not stall live log lines during a long image build/pull
+            if time.time()-_cont_cache["at"]>5:
+                _cont_cache["at"]=time.time()
+                _cont_cache["rows"]=_app_containers(bundle_id,compose)
+            _job_update(job_id,pct=pct,stage=stage,log=list(log[-40:]),
+                        containers=_cont_cache["rows"])
     upd(15,"Writing compose file…",f"Compose written to {compose}")
     if not (shutil.which("docker") and not DEMO):
         st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
@@ -3839,7 +3850,8 @@ def install_bundle(bundle_id, job_id=None):
     rc=1
     try:
         proc=subprocess.Popen(["docker","compose","-f",str(compose),"up","-d"],
-                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                              text=True,bufsize=1)
         deadline=time.time()+1800
         for line in proc.stdout:
             line=line.rstrip()
@@ -4073,8 +4085,10 @@ def start_bundle_install(bundle_id):
     name=meta["name"]
     job_id=secrets.token_hex(6)
     JOBS[job_id]={"id":job_id,"kind":"bundle.install","name":name,"app_id":bundle_id,
-                  "action":"install","pct":5,"stage":f"Installing {name}…",
-                  "done":False,"ok":None,"message":"","log":[],"containers":[],
+                  "action":"install","pct":5,"stage":f"Installing {name} — preparing…",
+                  "done":False,"ok":None,"message":"",
+                  "log":[f"Install requested for {name} — preparing compose file and SSO…"],
+                  "containers":[],
                   "started":time.time(),"label":f"Install {name}"}
     def run():
         try:
@@ -5533,6 +5547,14 @@ async function totpDisable(){const r=await post('/api/2fa',{action:'disable',cod
  document.getElementById('totpOut').textContent=r.message||r.error;}
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
+function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function jobShell(title,logText){const win=makeWin('app-action','⏳ '+title,580,540);focusWin('app-action');
+ win.querySelector('.titlebar b').textContent='⏳ '+title;win.dataset.title=title;
+ const body=win.querySelector('.winbody');body.classList.remove('iframewrap');body.style.padding='';
+ body.innerHTML='<h3>'+esc(title)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
+ +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
+ +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">'+esc(logText)+'</pre><div id=aaMsg></div>';
+ body.scrollTop=0;return {win,body};}
 function toast(msg,sticky){const t=document.getElementById('toast');
  t.innerHTML='';const span=document.createElement('span');span.textContent=msg;t.appendChild(span);
  const x=document.createElement('button');x.textContent='✕';x.style.cssText='float:right;background:none;border:none;color:#fff;cursor:pointer;font-size:16px';
@@ -6537,12 +6559,7 @@ function openThemePicker(){
 document.addEventListener('DOMContentLoaded',()=>{applyWidgets();applyTheme();});
 async function scanPhotos(){
  if(!await kirraConfirm('Scan / Index photos?','KirraPhotos already watches your pools (/srv) and home folders (~/Photos and ~/Pictures) — there is no add-folder step inside PhotoPrism. This scan indexes new photos so they appear in the library. Originals stay in place.','🔍 Scan photos',false,'🖼️'))return;
- const win=makeWin('app-action','⏳ Scanning photos',580,540);focusWin('app-action');
- win.querySelector('.titlebar b').textContent='⏳ Scanning photos';win.dataset.title='Scanning photos';
- const body=win.querySelector('.winbody');
- body.innerHTML='<h3>Scanning KirraPhotos…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
- +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
- +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Sending scan request…</pre><div id=aaMsg></div>';
+ const {win,body}=jobShell('Scanning photos','Sending scan request…');
  let r;
  try{const resp=await fetch('/api/photos/index',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
  catch(e){body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p>';return;}
@@ -6550,12 +6567,7 @@ async function scanPhotos(){
   body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p>';return;}
  pollTaskLog();showJobPopup(r.job,'Scanning photos',()=>scanPhotos());}
 async function bundle(id){if(!await kirraConfirm('Install bundle '+id+'?','Downloads and auto-configures '+id+' with KirraNAS single sign-on, then health-checks it. Progress shows in a window and the bottom task bar.','Install bundle',false,'📦'))return;
- const win=makeWin('app-action','⏳ Installing '+id,580,540);focusWin('app-action');
- win.querySelector('.titlebar b').textContent='⏳ Installing '+id;win.dataset.title='Installing '+id;
- const body=win.querySelector('.winbody');
- body.innerHTML='<h3>Installing '+esc(id)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
- +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
- +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Sending install request for '+esc(id)+'…</pre><div id=aaMsg></div>';
+ const {win,body}=jobShell('Installing '+id,'Sending install request for '+id+'…');
  let r;
  try{const resp=await fetch('/api/bundles/'+id+'/install',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
  catch(e){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
@@ -6570,30 +6582,52 @@ async function pollJobDone(jobId,cb){const t=setInterval(async()=>{
  try{const j=await(await fetch('/api/jobs/'+jobId)).json();
   if(j.done){clearInterval(t);if(cb)cb(j);}}catch(e){clearInterval(t);}},900);}
 function showJobPopup(jobId,title,retry){
- const win=makeWin('app-action','⏳ '+title,580,540);focusWin('app-action');
- win.querySelector('.titlebar b').textContent='⏳ '+title;win.dataset.title=title;
- const body=win.querySelector('.winbody');
- body.innerHTML='<h3>'+esc(title)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
- +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
- +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Waiting for status…</pre><div id=aaMsg></div>';
- const timer=setInterval(async()=>{
-  let j;try{j=await(await fetch('/api/jobs/'+jobId)).json();}catch(e){return;}
-  const bar=body.querySelector('#aaBar');if(!bar){clearInterval(timer);return;}
+ const {win,body}=jobShell(title,'Waiting for status…');
+ const fail=msg=>{if(win._jobTimer){clearInterval(win._jobTimer);win._jobTimer=null;}
+  win.querySelector('.titlebar b').textContent='❌ '+title;
+  const bar=body.querySelector('#aaBar');if(bar)bar.style.width='100%';
+  const st=body.querySelector('#aaStage');if(st)st.textContent='Failed — see reason below';
+  const lg=body.querySelector('#aaLog');if(lg)lg.textContent+='\n❌ '+msg;
+  body.querySelector('#aaMsg').innerHTML='<div style="border:1px solid #ff8fa3;border-radius:12px;padding:12px;margin:10px 0"><p style="white-space:pre-wrap">❌ '+esc(msg)+'</p>'
+   +(retry?'<button id=aaRetry>↻ Retry</button> ':'')+'<button class=ghost onclick="location.reload()">Refresh dashboard</button></div>';
+  const rb=body.querySelector('#aaRetry');if(rb&&retry)rb.onclick=retry;};
+ if(!jobId){fail('KirraNAS did not return a job id, so there is no install progress to show. Nothing may have started — Retry, or check the bottom task bar.');return;}
+ if(win._jobTimer)clearInterval(win._jobTimer);
+ const t0=Date.now();let fails=0;
+ const tickJob=async()=>{
+  let resp,j;
+  try{resp=await fetch('/api/jobs/'+encodeURIComponent(jobId));j=await resp.json();}
+  catch(e){fails++;
+   const st=body.querySelector('#aaStage');
+   if(st)st.textContent='⚠️ Cannot reach KirraNAS — retrying… ('+fails+')';
+   const lg=body.querySelector('#aaLog');
+   if(lg&&fails===1)lg.textContent+='\n⚠️ Status check failed ('+e.message+') — retrying every second…';
+   return;}
+  const bar=body.querySelector('#aaBar');
+  if(!bar){clearInterval(win._jobTimer);win._jobTimer=null;return;}
+  if(!resp.ok||!j||j.error||!j.id){
+   fail('Install job not found on KirraNAS ('+((j&&j.error)||('HTTP '+resp.status))+'). '
+    +'The portal may have restarted, which clears job history — check Installed Apps / the task bar, then Retry if the app is not installed.');
+   return;}
+  fails=0;
   bar.style.width=(j.pct||0)+'%';
-  body.querySelector('#aaStage').textContent=(j.stage||'')+' '+(j.pct||0)+'%';
+  const secs=Math.round((Date.now()-t0)/1000);
+  body.querySelector('#aaStage').textContent=(j.stage||'Working…')+' '+(j.pct||0)+'%'
+   +(j.done?'':' · '+secs+'s elapsed — first install downloads/builds images and can take minutes');
   body.querySelector('#aaLog').textContent=(j.log||[]).join('\n')||'Working…';
   body.querySelector('#aaLog').scrollTop=1e9;
   if(j.containers&&j.containers.length)body.querySelector('#aaContainers').innerHTML='<p>'+j.containers.map(c=>{
    const ic=c.health==='green'||c.state==='running'?'🟢':c.health==='amber'?'🟠':'🔴';
    return ic+' '+esc(c.name)+' — '+esc(c.status||c.state||'')+(c.pid?' · PID '+c.pid:'')+(c.memory?' · '+esc(c.memory):'');}).join('<br>')+'</p>';
-  if(j.done){clearInterval(timer);pollTaskLog();
+  if(j.done){clearInterval(win._jobTimer);win._jobTimer=null;pollTaskLog();
    win.querySelector('.titlebar b').textContent=(j.ok?'✅ ':'❌ ')+title;
    body.querySelector('#aaMsg').innerHTML='<div style="border:1px solid '+(j.ok?'#3ddc97':'#ff8fa3')+';border-radius:12px;padding:12px;margin:10px 0"><p style="white-space:pre-wrap">'+esc(j.message||'')+'</p>'
    +(j.ok?'<button onclick="location.reload()">↻ Refresh dashboard (status dot)</button>'
          :(retry?'<button id=aaRetry>↻ Retry</button> ':'')+'<button class=ghost onclick="location.reload()">Refresh dashboard</button>')+'</div>';
    const rb=body.querySelector('#aaRetry');if(rb&&retry)rb.onclick=retry;
    body.querySelector('#aaMsg').scrollIntoView({behavior:'smooth',block:'center'});}
- },700);}
+ };
+ tickJob();win._jobTimer=setInterval(tickJob,700);}
 let jobPanelOpen=false;
 function toggleJobPanel(){jobPanelOpen=!jobPanelOpen;
  document.getElementById('jobPanel').style.display=jobPanelOpen?'block':'none';
@@ -6620,12 +6654,7 @@ async function pollTaskLog(){
 setInterval(pollTaskLog,2500);document.addEventListener('DOMContentLoaded',pollTaskLog);
 async function act(id,action){
  const verb={start:'Starting',stop:'Stopping',restart:'Restarting'}[action]||action;
- const win=makeWin('app-action','⏳ '+verb+' '+id,580,540);focusWin('app-action');
- win.querySelector('.titlebar b').textContent='⏳ '+verb+' '+id;win.dataset.title=verb+' '+id;
- const body=win.querySelector('.winbody');
- body.innerHTML='<h3>'+verb+' '+esc(id)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
- +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
- +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Sending '+esc(action)+' request for '+esc(id)+'…</pre><div id=aaMsg></div>';
+ const {win,body}=jobShell(verb+' '+id,'Sending '+action+' request for '+id+'…');
  let r;
  try{const resp=await fetch('/api/apps/'+id+'/'+action,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
  catch(e){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';

@@ -401,6 +401,23 @@ class BundleInstallJobTest(unittest.TestCase):
     def test_unknown_bundle_no_job(self):
         r = app.start_bundle_install("nope")
         self.assertFalse(r["ok"]); self.assertNotIn("job", r)
+    def test_install_popup_renders_immediately(self):
+        # Regression (Rasel, Mint/Hyper-V): bundle() used esc() which was
+        # only defined inside other functions -> ReferenceError after the
+        # window opened, leaving a completely empty install popup.
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        global_esc = src.index("\nfunction esc(t){")
+        self.assertLess(global_esc, src.index("async function bundle(id)"))
+        self.assertLess(global_esc, src.index("function showJobPopup"))
+        # immediate stage/bar/log shell + immediate first poll (not only
+        # after the 700ms interval), and a visible missing-job error
+        self.assertIn("function jobShell(title,logText)", src)
+        self.assertIn("jobShell('Installing '+id", src)
+        self.assertIn("tickJob();win._jobTimer=setInterval(tickJob,700)", src)
+        self.assertIn("Install job not found on KirraNAS", src)
+        self.assertIn("did not return a job id", src)
+        # backend job carries stage+log from the very first poll
+        self.assertIn("Install requested for {name}", src)
 
 
 class TlsTests(unittest.TestCase):
