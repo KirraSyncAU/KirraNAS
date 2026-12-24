@@ -1,5 +1,29 @@
 # KirraNAS OS changelog
 
+## 0.3.2 — gatekeeper, remote access, help (24 Dec 2026)
+- Gatekeeper landing page for every app: Continue with KirraNAS
+  (OIDC SSO, NAS home/pools/shares visible) or Continue with app
+  login (app-only account, NAS mounts not visible)
+- Vaultwarden redirect fix (redirect Content-Length/Connection,
+  no-store cache headers — no more manual cache clear)
+- Nextcloud 504 fix (proxy timeouts 300s, APCu memcache)
+- CasaOS is the default/recommended alternative panel; Cosmos
+  advanced/optional
+- Remote Access wizard + docs/REMOTE-ACCESS.md: Tailscale,
+  Cloudflare Tunnel, real SSL (Let's Encrypt DNS-01 / BYO cert),
+  DDNS/port-forward warning, SSO issuer change guidance;
+  admin-gated actions, readable by all users
+- In-portal Help: 31 searchable topics with screenshots,
+  contextual help buttons, docs/HELP.md mirror
+- Zero-config KirraNAS SSO extended: Grafana, Gitea,
+  Paperless-ngx, Open WebUI (plus Nextcloud, Vaultwarden,
+  PhotoPrism, Jellyfin, Dockhand)
+- Professional KirraSyncAU credit, new banner, refreshed
+  feature screenshots in README
+- build-iso.sh: UEFI host tools (xorriso, grub-efi, isolinux,
+  mtools, dosfstools) now required — fails loudly instead of
+  silently shipping BIOS-only
+
 ## 0.3.0 — first public release (24 Dec 2026)
 - Web desktop: dashboard widget wizard, themes, PWA mobile install
 - Storage wizard + Disk Manager (partitions, SMART, format, wipe,

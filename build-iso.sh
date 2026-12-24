@@ -4,7 +4,7 @@
 # live-build installed. --dry-run prints the config/steps only.
 set -euo pipefail
 
-VERSION="${KIRRANAS_VERSION:-0.3.1}"
+VERSION="${KIRRANAS_VERSION:-0.3.2}"
 ARCH="${KIRRANAS_ARCH:-amd64}"          # amd64 | i386
 UEFI="${KIRRANAS_UEFI:-1}"              # 1 = add GRUB EFI boot (amd64)
 INSTALLER="${KIRRANAS_INSTALLER:-1}"    # 1 = install-to-disk option
@@ -64,6 +64,19 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo ./build-iso.sh" >&2; exit 1; }
+if [ "$UEFI" = 1 ] && [ "$ARCH" = amd64 ]; then
+  missing=""
+  for tool in xorriso grub-mkstandalone mkfs.vfat mmd mcopy; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  [ -f /usr/lib/ISOLINUX/isohdpfx.bin ] || missing="$missing isolinux(isohdpfx.bin)"
+  if [ -n "$missing" ]; then
+    echo "ERROR: UEFI build needs host tools, missing:$missing" >&2
+    echo "Install: sudo apt-get install -y xorriso grub-efi-amd64-bin isolinux mtools dosfstools" >&2
+    echo "Or rebuild BIOS-only explicitly with --no-uefi." >&2
+    exit 1
+  fi
+fi
 
 mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
          "$WORK/config/includes.chroot/opt/kirranas" \
@@ -249,9 +262,18 @@ done
 
 if [ "$UEFI" = 1 ] && [ "$ARCH" = amd64 ]; then
   log "Adding GRUB EFI boot (hybrid BIOS+UEFI)"
-  command -v xorriso >/dev/null && command -v grub-mkstandalone >/dev/null || {
-    echo "xorriso/grub-efi-amd64-bin missing on build host; ISO left BIOS-only" >&2; }
-  if command -v xorriso >/dev/null && command -v grub-mkstandalone >/dev/null; then
+  # Host tools are required for UEFI; never silently ship BIOS-only.
+  missing=""
+  for tool in xorriso grub-mkstandalone mkfs.vfat mmd mcopy; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+  done
+  [ -f /usr/lib/ISOLINUX/isohdpfx.bin ] || missing="$missing isolinux(isohdpfx.bin)"
+  if [ -n "$missing" ]; then
+    echo "ERROR: missing build-host tools:$missing" >&2
+    echo "Install: sudo apt-get install -y xorriso grub-efi-amd64-bin isolinux mtools dosfstools" >&2
+    exit 1
+  fi
+  if true; then
     EFIWORK="$(mktemp -d)"
     xorriso -osirrox on -indev "$REPO_DIR/$OUT" -extract / "$EFIWORK/iso" >/dev/null 2>&1
     KERNEL="$(cd "$EFIWORK/iso" && ls live/vmlinuz-* 2>/dev/null | head -1)"
