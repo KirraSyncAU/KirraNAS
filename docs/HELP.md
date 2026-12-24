@@ -444,3 +444,13 @@ Everything else — including SSO identity for other machines — works the same
 - **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.
 - **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.
 - **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.
+
+
+## KirraNVR cameras
+
+KirraNVR finds and records your cameras — no RTSP path hunting, no YAML.
+
+1. Open **KirraNVR** in the dock → **Discover cameras** (ONVIF + mDNS + network scan).
+2. Pick a suggestion (brand + confidence), enter camera username/password, **Test**, then **Add this camera**.
+3. Recording: pool/share folder, retention days, per camera always/schedule (tap hours)/motion/off. Install/open the KirraNVR bundle for live view + recording engine; **Continue with KirraNAS** SSO.
+- Motion/person/vehicle AI: phase 2 (local). Only record cameras you own; camera VLAN with no internet recommended; never port-forward cameras.

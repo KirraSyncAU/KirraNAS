@@ -272,3 +272,24 @@ class AppActionJobTests(unittest.TestCase):
             self.assertTrue(job["ok"], job)
             self.assertTrue(job["log"])  # popup never empty
             self.assertTrue(job["containers"])  # systemd services listed
+
+class KirraNVRTests(unittest.TestCase):
+    def test_suggest_hikvision(self):
+        s = app.nvr_suggest(app.NVR_DEMO[0])
+        self.assertEqual(s[0]["brand"], "Hikvision")
+        self.assertIn("Streaming/Channels/101", s[0]["main_rtsp"])
+    def test_demo_discover(self):
+        old = app.DEMO; app.DEMO = True
+        try:
+            r = app.nvr_discover()
+            self.assertEqual(len(r["devices"]), 3)
+            self.assertTrue(all(d["suggestions"] for d in r["devices"]))
+        finally:
+            app.DEMO = old
+    def test_bundle_and_gate(self):
+        self.assertTrue(any(b["id"]=="kirranvr" and b["port"]==8770 for b in app.BUNDLES))
+        self.assertEqual(app.gate_app("kirranvr")["sso_path"], "/oidc/login")
+        compose = app.bundle_compose("kirranvr")
+        self.assertIn("KirraNVR", compose); self.assertIn("network_mode: host", compose)
+    def test_help_topic(self):
+        self.assertTrue(any(t[0]=="kirranvr" for t in app.HELP_TOPICS))
