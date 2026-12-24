@@ -32,6 +32,7 @@ itself, not bolted on per app:
   Normal users never hit setup pain: bundles self-configure and
   health-check before reporting ready.
 - 🔄 **KirraBackup & Sync (rclone + Duplicati + UrBackup, [design](docs/KIRRABACKUP.md), [KirraBackup repo](https://github.com/KirraSyncAU/kirrabackup))** — rclone GUI for local, NAS and 70+ cloud
+- 🏢 **Directory & Domain (Active Directory, [guide](docs/DIRECTORY.md))** — KirraNAS as Samba AD DC (DNS/Kerberos/LDAP/GPO), managed in the web portal: provision wizard, domain users/groups/OUs/computers, password policy, DNS records, Windows/Linux join instructions. RSAT compatible.
 - 📹 **KirraNVR (cameras, [KirraNVR repo](https://github.com/KirraSyncAU/KirraNVR))** — auto-discover ONVIF/RTSP cameras (ONVIF + mDNS + network scan), one-click add with brand/model/stream suggestions, live view grid, recording to pool/share with schedule + retention, Continue with KirraNAS SSO. Motion/person/vehicle AI roadmap (local, phase 2).
   storages, with a step-by-step share connect wizard.
 - 🛍️ **App Store + custom Docker** (form/YAML), Docker manager, Web Shell,

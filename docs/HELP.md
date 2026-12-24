@@ -52,6 +52,17 @@ KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/passwor
 - Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.
 
 
+### Directory & Domain (Active Directory)
+
+KirraNAS can be your Active Directory domain controller (Samba AD DC: DNS, Kerberos, LDAP, Group Policy), managed in the portal — no Windows Server needed. RSAT also works.
+
+1. Open **Directory** (admin only). Domain/realm and hostname cannot be renamed later; use a subdomain you control (ad.example.com, not .local), static/reserved IP, client DNS pointing to this NAS.
+2. Wizard: domain, NetBIOS name, DNS forwarder, strong Administrator password, type the domain to confirm. Existing smb.conf is backed up; local SMB users/shares do not become AD objects automatically.
+3. Manage domain users, groups + members, OUs, computers, password policy and DNS records in the portal.
+4. Join Windows: DNS = NAS IP, join ad.example.com as Administrator. Linux: realmd/SSSD (workstations) or Winbind (Samba file servers). GPOs are authored in RSAT GPMC; Samba delivers via SYSVOL.
+
+Full guide: docs/DIRECTORY.md in the repo.
+
 ### Security: 2FA, passkeys, lockout
 
 ![Settings and profile — 2FA, passkeys and security options](screenshot-settings.svg)

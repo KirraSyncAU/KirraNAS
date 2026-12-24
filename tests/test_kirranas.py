@@ -391,3 +391,26 @@ class TlsTests(unittest.TestCase):
         install = (root / "install.sh").read_text()
         self.assertIn("https://$IP:$PORT", install)
         self.assertNotIn("http://$IP:$PORT", install)
+
+
+class UserDirectoryTests(unittest.TestCase):
+    def setUp(self):
+        self._demo = app.DEMO; app.DEMO = True
+    def tearDown(self):
+        app.DEMO = self._demo
+    def test_password_newline_rejected(self):
+        r = app.user_action(form(action="create", name="alice", password="bad\nroot:x", role="user"))
+        self.assertFalse(r["ok"])
+    def test_short_password_and_reserved_rejected(self):
+        self.assertFalse(app.user_action(form(action="create", name="alice", password="short", role="user"))["ok"])
+        self.assertFalse(app.user_action(form(action="delete", name="root", confirm="root"))["ok"])
+    def test_directory_admin_only_and_validation(self):
+        self.assertFalse(app.directory_action(form(action="user-create", name="alice", password="Str0ng!Pass"), role="user")["ok"])
+        self.assertIn("avoid .local", app._ad_domain_error("ad.example.local"))
+        self.assertIsNone(app._ad_domain_error("ad.example.com"))
+        r = app.directory_action(form(action="provision", domain="ad.example.com", netbios="KIRRA",
+                                      password="Str0ng!Passw0rd", confirm="ad.example.com"), role="admin")
+        self.assertTrue(r["ok"], r)
+    def test_directory_demo_status(self):
+        st = app.directory_status()
+        self.assertTrue(st["provisioned"]); self.assertIn("Administrator", st["users"])
