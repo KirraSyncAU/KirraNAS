@@ -272,6 +272,22 @@ elif [ -d /etc/pam.d ]; then
   fi
 fi
 
+# --- Alternative panels: Webmin + CasaOS are systemd services (not Docker).
+# Enable them at boot and start now when installed; never fail the install.
+if [ "$WITH_PANELS" = 1 ] && command -v systemctl >/dev/null 2>&1; then
+  log "Enabling alternative panels at boot (Webmin, CasaOS — systemd services)"
+  for unit in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do
+    if [ "$DRY_RUN" = 1 ]; then
+      echo "[dry-run] systemctl enable --now $unit (if installed)"
+    elif systemctl cat "$unit" >/dev/null 2>&1; then
+      systemctl enable --now "$unit" || true
+      echo "  $unit: $(systemctl is-enabled "$unit" 2>/dev/null || echo unknown), $(systemctl is-active "$unit" 2>/dev/null || echo unknown)"
+    else
+      echo "  $unit: not installed (skipped)"
+    fi
+  done
+fi
+
 # --- Login banner: branding + portal address on console before/after login
 log "Installing login banner (portal address)"
 if [ "$DRY_RUN" = 1 ]; then

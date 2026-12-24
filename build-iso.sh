@@ -211,6 +211,8 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 systemctl enable kirranas || true
+# Alternative panels are systemd services: enable at boot when present in image
+for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable "$u" 2>/dev/null || true; done
 systemctl enable docker 2>/dev/null || true
 install -m 0755 /opt/kirranas/scripts/kirranas-install.sh /usr/local/sbin/kirranas-install || true
 cat > /etc/systemd/system/kirranas-installer.service <<'INST'

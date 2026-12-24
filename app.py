@@ -178,6 +178,8 @@ def nfs_snippet(share):
 
 def install_app(app_id, apps_dir=None):
     if NAS_ONLY: return nas_only_error()
+    if app_id in PANEL_SERVICES:
+        return {"ok": False, "error": f"{PANEL_SERVICES[app_id]['name']} is a systemd service, not a Docker app — use Start/Stop on the Desktop."}
     app = next((a for a in all_apps()+BUNDLES if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
@@ -230,11 +232,158 @@ def _app_containers(app_id, compose):
         out.append({"name":"docker","state":"error","status":str(ex)})
     return out
 
+
+# --- Alternative panels are systemd services, NOT Docker apps ---
+PANEL_SERVICES = {
+    "webmin": {"name": "Webmin", "port": 10000, "units": ["webmin"]},
+    "casaos": {"name": "CasaOS", "port": 3868,
+               "units": ["casaos-message-bus", "casaos-user-service",
+                         "casaos-local-storage", "casaos-app-management",
+                         "casaos", "casaos-gateway"]},
+}
+
+def _port_open(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except Exception:
+        return False
+
+def _unit_state(unit):
+    """systemd unit state dict; load='not-found' when unit does not exist."""
+    out = {"name": unit, "state": "unknown", "status": "unknown",
+           "load": "not-found", "enabled": "unknown"}
+    if DEMO:
+        return {"name": unit, "state": "running", "status": "active (running), enabled at boot",
+                "load": "loaded", "enabled": "enabled"}
+    try:
+        r = subprocess.run(["systemctl", "show", unit, "-p", "LoadState",
+                            "-p", "ActiveState", "-p", "SubState",
+                            "-p", "UnitFileState"],
+                           capture_output=True, text=True, timeout=15)
+        kv = dict(x.split("=", 1) for x in r.stdout.splitlines() if "=" in x)
+        out["load"] = kv.get("LoadState", "not-found")
+        active, sub = kv.get("ActiveState", "unknown"), kv.get("SubState", "")
+        out["enabled"] = kv.get("UnitFileState", "unknown")
+        out["state"] = "running" if active == "active" else active
+        out["status"] = f"{active} ({sub}), {out['enabled']} at boot" if sub else active
+    except Exception as ex:
+        out["status"] = str(ex)
+    return out
+
+def panel_status(app_id):
+    """Installed/running for systemd panels: unit exists + port answering.
+    (Docker container names must never decide panel status.)"""
+    panel = PANEL_SERVICES[app_id]
+    services = [_unit_state(u) for u in panel["units"]]
+    installed = DEMO or _port_open(panel["port"]) or any(
+        x["load"] not in ("not-found", "error") for x in services)
+    main = services[-1] if app_id == "casaos" else services[0]
+    running = DEMO or (_port_open(panel["port"]) and main["state"] == "running")
+    return {"installed": installed, "running": running, "services": services,
+            "port": panel["port"], "name": panel["name"]}
+
+def _panel_action(app_id, action):
+    """Start/stop/restart a systemd panel as a progress job for the popup."""
+    panel = PANEL_SERVICES[app_id]
+    verb = {"start": "Starting", "stop": "Stopping", "restart": "Restarting"}[action]
+    job_id = secrets.token_hex(6)
+    JOBS[job_id] = {"id": job_id, "kind": "panel." + action, "name": panel["name"],
+                    "app_id": app_id, "action": action, "pct": 5,
+                    "stage": f"{verb} {panel['name']} (systemd service, not Docker)…",
+                    "done": False, "ok": None, "message": "", "started": time.time(),
+                    "label": f"{verb} {panel['name']}",
+                    "log": [f"{panel['name']} is a systemd service on port {panel['port']} — no Docker involved."],
+                    "containers": []}
+    def fail(msg, log=None):
+        _job_update(job_id, pct=100, stage="Failed", done=True, ok=False, message=msg,
+                    log=(log or [])[-40:], containers=panel_status(app_id)["services"])
+    def run():
+        audit("panel." + action, app_id)
+        log = list(JOBS[job_id]["log"])
+        st = panel_status(app_id)
+        _job_update(job_id, pct=20, stage="Checking systemd service…",
+                    containers=st["services"],
+                    log=log + [f"{x['name']}: {x['status']}" for x in st["services"]])
+        if DEMO:
+            for pct, stage in [(55, f"{verb} service (demo)…"), (85, "Checking port…")]:
+                _job_update(job_id, pct=pct, stage=stage); time.sleep(0.4)
+            _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
+                        containers=panel_status(app_id)["services"],
+                        message=f"✅ {panel['name']} {action}ed (demo mode). Real command: systemctl {action} {' '.join(panel['units'])}")
+            return
+        if not st["installed"]:
+            fail(f"{panel['name']} is not installed on this machine (no systemd unit found). "
+                 f"Re-run the KirraNAS installer without --no-panels, then try again.", log)
+            return
+        units = [x["name"] for x in st["services"] if x["load"] not in ("not-found", "error")]
+        if action == "stop":
+            cmd = ["systemctl", "stop"] + list(reversed(units))
+        elif action == "restart":
+            cmd = ["systemctl", "enable"] + units  # boot-enable, then restart below
+        else:
+            cmd = ["systemctl", "enable", "--now"] + units  # start now + at every boot
+        log.append("$ " + " ".join(cmd))
+        _job_update(job_id, pct=45, stage=f"{verb} systemd service…", log=list(log))
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            log += [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+            if action == "restart" and r.returncode == 0:
+                cmd2 = ["systemctl", "restart"] + units
+                log.append("$ " + " ".join(cmd2))
+                _job_update(job_id, pct=65, stage="Restarting service…", log=list(log))
+                r = subprocess.run(cmd2, capture_output=True, text=True, timeout=180)
+                log += [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+        except Exception as ex:
+            fail(f"Could not run systemctl: {ex}", log); return
+        if r.returncode != 0:
+            tail = []
+            try:
+                jr = subprocess.run(["journalctl", "-u", units[-1], "-n", "30", "--no-pager"],
+                                    capture_output=True, text=True, timeout=30)
+                tail = jr.stdout.splitlines()[-30:]
+            except Exception:
+                pass
+            fail(f"{panel['name']} did not {action}. systemctl exited {r.returncode}. "
+                 f"Service log below shows why.", log + ["— journal —"] + tail)
+            return
+        _job_update(job_id, pct=80, stage=f"Waiting for port {panel['port']}…", log=list(log))
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            now = panel_status(app_id)
+            _job_update(job_id, containers=now["services"])
+            if action == "stop" and not _port_open(panel["port"]):
+                break
+            if action != "stop" and now["running"]:
+                break
+            time.sleep(2)
+        now = panel_status(app_id)
+        if action != "stop" and not now["running"]:
+            tail = []
+            try:
+                jr = subprocess.run(["journalctl", "-u", units[-1], "-n", "30", "--no-pager"],
+                                    capture_output=True, text=True, timeout=30)
+                tail = jr.stdout.splitlines()[-30:]
+            except Exception:
+                pass
+            fail(f"{panel['name']} service started but port {panel['port']} is not answering yet. "
+                 f"Wait a minute and Retry; journal below.", log + ["— journal —"] + tail)
+            return
+        _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
+                    containers=now["services"], log=list(log),
+                    message=(f"✅ {panel['name']} is running on port {panel['port']} and enabled at boot. "
+                             f"Click its green-dot button to open." if action != "stop"
+                             else f"⏹ {panel['name']} stopped. It stays enabled and will start again at boot."))
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "job": job_id, "message": f"{verb} {panel['name']}…"}
+
 def app_action(app_id, action):
     """Start/stop/restart as background job with live progress (modal polls /api/jobs)."""
     if NAS_ONLY: return nas_only_error()
     if action not in ("start","stop","restart"):
         return {"ok": False, "error": "unknown action"}
+    if app_id in PANEL_SERVICES:
+        return _panel_action(app_id, action)
     app = next((a for a in all_apps()+BUNDLES if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
@@ -245,7 +394,8 @@ def app_action(app_id, action):
     JOBS[job_id] = {"id": job_id, "kind": "app."+action, "name": app["name"],
                     "app_id": app_id, "action": action, "pct": 5,
                     "stage": f"{verb} {app['name']}…", "done": False,
-                    "ok": None, "message": "", "log": [], "containers": []}
+                    "ok": None, "message": "", "log": [], "containers": [],
+                    "started": time.time(), "label": f"{verb} {app['name']}"}
     def fail(msg, log=None):
         _job_update(job_id, pct=100, stage="Failed", done=True, ok=False,
                     message=msg, log=(log or [])[-40:],
@@ -930,10 +1080,52 @@ def network_action(form):
                            ["nmcli", "con", "up", iface]], "network.dhcp", iface)
     return {"ok": False, "error": "unknown network action"}
 
+def service_health(state, sub=""):
+    """green=running, amber=starting/degraded, red=stopped/failed."""
+    if state == "active" and sub in ("running", "exited", ""):
+        return "green"
+    if state in ("activating", "reloading", "deactivating") or sub in (
+            "start", "start-pre", "start-post", "auto-restart", "stop", "stop-sigterm"):
+        return "amber"
+    if state == "active":  # active but unusual sub-state = degraded
+        return "amber"
+    return "red"
+
+def _service_info(name):
+    """Process/status info for one systemd unit."""
+    info = _unit_state(name)
+    info.update({"pid": 0, "since": "", "memory": ""})
+    if DEMO:
+        info.update({"pid": 1234, "since": "demo", "memory": "12 MB",
+                     "health": "green"})
+        return info
+    try:
+        r = subprocess.run(["systemctl", "show", name, "-p", "MainPID",
+                            "-p", "ExecMainStartTimestamp", "-p", "MemoryCurrent",
+                            "-p", "Description", "-p", "SubState"],
+                           capture_output=True, text=True, timeout=15)
+        kv = dict(x.split("=", 1) for x in r.stdout.splitlines() if "=" in x)
+        info["pid"] = int(kv.get("MainPID") or 0)
+        info["since"] = kv.get("ExecMainStartTimestamp", "")
+        mem = kv.get("MemoryCurrent", "")
+        info["memory"] = (f"{int(mem)/1048576:.1f} MB"
+                          if mem.isdigit() and int(mem) > 0 else "")
+        info["desc"] = kv.get("Description", "")
+        info["health"] = service_health(
+            "active" if info["state"] == "running" else info["state"],
+            kv.get("SubState", ""))
+    except Exception:
+        info["health"] = "red"
+    return info
+
 def services_list():
     if DEMO:
-        return [{"name": "smbd", "state": "active", "enabled": "enabled"},
-                {"name": "docker", "state": "active", "enabled": "enabled"}]
+        return [{"name": n, "state": "active", "sub": "running", "health": "green",
+                 "enabled": "enabled", "pid": 1234, "desc": d}
+                for n, d in [("smbd", "Samba SMB daemon"), ("docker", "Docker Engine"),
+                             ("webmin", "Webmin server daemon"),
+                             ("casaos-gateway", "CasaOS Gateway"),
+                             ("kirranas", "KirraNAS dashboard")]]
     r = subprocess.run(["systemctl", "list-units", "--type=service", "--all",
                         "--no-pager", "--plain", "--no-legend"],
                        capture_output=True, text=True, timeout=30)
@@ -942,20 +1134,94 @@ def services_list():
         parts = line.split(None, 4)
         if len(parts) >= 4 and parts[0].endswith(".service"):
             out.append({"name": parts[0][:-8], "state": parts[2],
-                        "sub": parts[3], "desc": parts[4] if len(parts) > 4 else ""})
+                        "sub": parts[3], "desc": parts[4] if len(parts) > 4 else "",
+                        "pid": 0, "enabled": "",
+                        "health": service_health(parts[2], parts[3])})
+    try:
+        names = [x["name"] for x in out]
+        r = subprocess.run(["systemctl", "show"] + names +
+                           ["-p", "Id", "-p", "MainPID", "-p", "UnitFileState"],
+                           capture_output=True, text=True, timeout=60)
+        by_name = {x["name"]: x for x in out}
+        for block in r.stdout.split("\n\n"):
+            kv = dict(x.split("=", 1) for x in block.splitlines() if "=" in x)
+            unit = kv.get("Id", "")
+            if unit.endswith(".service") and unit[:-8] in by_name:
+                row = by_name[unit[:-8]]
+                row["pid"] = int(kv.get("MainPID") or 0)
+                row["enabled"] = kv.get("UnitFileState", "")
+    except Exception:
+        pass
     return sorted(out, key=lambda x: x["name"])
 
 def service_action(form):
+    """Start/stop/restart/enable/disable as a progress job (popup + task bar)."""
     name = form.get("name", [""])[0].strip()
     action = form.get("action", [""])[0]
     if not re.match(r"^[a-zA-Z0-9@._-]+$", name):
         return {"ok": False, "error": "invalid service name"}
     if action not in ("start", "stop", "restart", "enable", "disable"):
         return {"ok": False, "error": "unknown service action"}
-    result = _run_steps([["systemctl", action, name]], f"service.{action}", name)
-    if result.get("ok"):
-        result["message"] = f"Service {name}: {action} done."
-    return result
+    if name == "kirranas" and action in ("stop", "disable"):
+        return {"ok": False, "error": "Refusing to stop/disable kirranas — "
+                "that would lock you out of this portal. Use SSH/console if you really mean it."}
+    verb = {"start": "Starting", "stop": "Stopping", "restart": "Restarting",
+            "enable": "Enabling", "disable": "Disabling"}[action]
+    job_id = secrets.token_hex(6)
+    JOBS[job_id] = {"id": job_id, "kind": "service." + action, "name": name,
+                    "action": action, "pct": 5, "stage": f"{verb} service {name}…",
+                    "done": False, "ok": None, "message": "",
+                    "log": [f"systemctl {action} {name}"],
+                    "containers": [], "started": time.time(),
+                    "label": f"{verb} service {name}"}
+    def fail(msg, log=None):
+        _job_update(job_id, pct=100, stage="Failed", done=True, ok=False,
+                    message=msg, log=(log or [])[-40:],
+                    containers=[_service_info(name)])
+    def run():
+        audit("service." + action, name)
+        log = [f"systemctl {action} {name}"]
+        before = _service_info(name)
+        _job_update(job_id, pct=25, stage="Checking service…",
+                    containers=[before],
+                    log=log + [f"Before: {before['status']}, PID {before['pid'] or '—'}"])
+        if DEMO:
+            for pct, stage in [(60, f"{verb} service (demo)…"), (90, "Checking status…")]:
+                _job_update(job_id, pct=pct, stage=stage); time.sleep(0.4)
+            _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
+                        containers=[_service_info(name)],
+                        message=f"✅ Service {name}: {action} done (demo mode).")
+            return
+        if before["load"] in ("not-found", "error"):
+            fail(f"Service {name} not found on this machine.", log); return
+        _job_update(job_id, pct=55, stage=f"{verb} service…")
+        try:
+            r = subprocess.run(["systemctl", action, name],
+                               capture_output=True, text=True, timeout=300)
+            log += [x for x in (r.stdout + r.stderr).splitlines() if x.strip()]
+        except Exception as ex:
+            fail(f"Could not run systemctl: {ex}", log); return
+        _job_update(job_id, pct=85, stage="Checking process status…", log=list(log))
+        after = _service_info(name)
+        if r.returncode != 0:
+            tail = []
+            try:
+                jr = subprocess.run(["journalctl", "-u", name, "-n", "30", "--no-pager"],
+                                    capture_output=True, text=True, timeout=30)
+                tail = jr.stdout.splitlines()[-30:]
+            except Exception:
+                pass
+            fail(f"Service {name} did not {action} (systemctl exited {r.returncode}). "
+                 f"Now: {after['status']}. Journal below shows why.",
+                 log + ["— journal —"] + tail)
+            return
+        _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
+                    containers=[after], log=list(log),
+                    message=f"✅ Service {name}: {action} done. Now {after['status']}"
+                            + (f", PID {after['pid']}" if after["pid"] else "")
+                            + (f", memory {after['memory']}" if after["memory"] else "") + ".")
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok": True, "job": job_id, "message": f"{verb} service {name}…"}
 
 def cron_list():
     if DEMO:
@@ -1557,6 +1823,21 @@ JOBS = {}
 def _job_update(job_id, **kw):
     if job_id in JOBS:
         JOBS[job_id].update(kw)
+        if kw.get("done"):
+            JOBS[job_id]["finished"] = time.time()
+
+def jobs_list(limit=30):
+    """All background jobs for the bottom task/status bar, newest first."""
+    out = []
+    for j in sorted(JOBS.values(), key=lambda x: x.get("started", 0), reverse=True)[:limit]:
+        out.append({"id": j.get("id"), "kind": j.get("kind", ""),
+                    "label": j.get("label") or j.get("name") or j.get("kind", "Task"),
+                    "started": j.get("started"), "finished": j.get("finished"),
+                    "pct": j.get("pct", 0), "stage": j.get("stage", ""),
+                    "done": bool(j.get("done")), "ok": j.get("ok"),
+                    "status": ("running" if not j.get("done")
+                               else "done" if j.get("ok") else "error")})
+    return out
 
 def start_pool_job(form):
     """Validate synchronously, then format in a thread reporting progress."""
@@ -1583,7 +1864,8 @@ def start_pool_job(form):
               "zpool": "Creating ZFS pool", "zfs": "Setting ZFS mountpoint",
               "mkdir": "Creating mount point", "mount": "Mounting pool"}
     JOBS[job_id] = {"id": job_id, "kind": "pool.create", "name": name, "pct": 0,
-                    "stage": "Starting…", "done": False, "ok": None, "message": "", "log": []}
+                    "stage": "Starting…", "done": False, "ok": None, "message": "", "log": [],
+                    "started": time.time(), "label": f"Create pool {name}"}
     def run():
         audit("pool.create", cmd)
         if DEMO:
@@ -3089,19 +3371,34 @@ def backup_jobs_action(form, role="admin"):
         import datetime as _dt
         cmd=backup_verify_command(job) if act=="verify" else backup_job_command(job,_dt.date.today().isoformat())
         audit("backup.job."+act,name+" "+" ".join(cmd[:2]))
-        if DEMO: return {"ok":True,"message":"DEMO simulated: "+" ".join(cmd)}
+        job_id=secrets.token_hex(6)
+        JOBS[job_id]={"id":job_id,"kind":"backup."+act,"name":name,"pct":10,
+                      "stage":f"Backup {act} {name}…","done":False,"ok":None,
+                      "message":"","log":[" ".join(cmd)],"containers":[],
+                      "started":time.time(),
+                      "label":f"Backup {'verify' if act=='verify' else 'run'}: {name}"}
+        if DEMO:
+            _job_update(job_id,pct=100,stage="Done",done=True,ok=True,
+                        message="DEMO simulated: "+" ".join(cmd))
+            return {"ok":True,"job":job_id,"message":"DEMO simulated: "+" ".join(cmd)}
         def _run():
+            _job_update(job_id,pct=50,stage=f"Backup {act} running…")
             r=subprocess.run(cmd,capture_output=True,text=True,timeout=86400)
+            _job_update(job_id,pct=100,stage="Done" if r.returncode==0 else "Failed",
+                        done=True,ok=r.returncode==0,
+                        message=(f"✅ Backup {act} {name} finished." if r.returncode==0
+                                 else f"❌ Backup {act} {name} failed (exit {r.returncode}). Output below."),
+                        log=(r.stdout+r.stderr).splitlines()[-40:])
             job["last_"+act+"_ok"]=r.returncode==0
             c2=config(); 
             for j in c2.get("backup_jobs",[]):
                 if j["name"]==name: j["last_"+act+"_ok"]=r.returncode==0
             save_json(CONFIG_PATH,c2); audit("backup.job."+act+".done",f"{name} rc={r.returncode}")
         threading.Thread(target=_run,daemon=True).start()
-        return {"ok":True,"message":f"{act} started for {name} (background). Essential Eight: test restores regularly."}
+        return {"ok":True,"job":job_id,"message":f"{act} started for {name} (background). Essential Eight: test restores regularly."}
     return {"ok":False,"error":"Unknown action"}
 
-HELP_TOPICS = [('getting-started', 'Start here', 'Getting started with KirraNAS', 'first setup login portal address install', 'Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.\n1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).\n2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.\n3. The Desktop shows system widgets and Installed Apps. The dock on the left opens every module.\n4. New NAS? Follow this order: create users → create a storage pool → add shares → install apps → set up backup.\n**Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.'), ('desktop', 'Start here', 'Desktop, widgets and windows', 'dashboard widgets theme minimise maximise', '- **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.\n- **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.\n- **Installed Apps:** green dot = running, red dot = stopped (click ▶ Start). Clicking a running app opens the KirraNAS sign-in choice page (gatekeeper).\n- **Themes:** pick an accent in My Profile; the portal remembers it.\n- **Phone:** open the portal in your phone browser and choose **Add to Home Screen** — KirraNAS installs as a full-screen app (PWA).'), ('users', 'People', 'Users and roles', 'create user admin password host smb ssh', 'KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.\n1. Open **Users** (admin only).\n2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.\n3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).\n- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.\n- Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.'), ('security', 'People', 'Security: 2FA, passkeys, lockout', 'totp authenticator passkey essential eight audit', 'KirraNAS is Essential Eight aligned. Protect your login:\n1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.\n2. **Passkey:** My Profile → Register passkey, then use **Sign in with passkey** (fingerprint/face/PIN). Needs HTTPS on this NAS address.\n3. **Lockout:** 5 failed logins = 5-minute lock for that user/address. Sessions expire after 12 hours.\n4. **Audit Log** (dock) records logins and changes; admins can export it.\n- SSO apps inherit this protection: one strong KirraNAS login guards everything.\n- Keep automatic security updates on (System Tools) and check the Audit Log weekly if the portal is reachable remotely.'), ('pools', 'Storage', 'Creating a storage pool', 'btrfs zfs raid mirror raidz format wizard', 'A pool combines disks into one storage space with protection if a disk dies.\n1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.\n2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).\n3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).\n4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.\n- Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.\n- Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.'), ('zfs-manager', 'Storage', 'ZFS Manager: datasets, snapshots, scrub', 'zfs snapshot rollback clone dataset compression quota scrub schedule health', 'Storage module, ZFS Manager section (inspired by modern ZFS web managers, clean-room KirraNAS implementation):\n- **Pool health:** ONLINE/errors, capacity, fragmentation, last scrub result; schedule scrubs weekly/monthly.\n- **Datasets:** create pool/name datasets; set compression (lz4 default, zstd), quota, recordsize (1M for media), atime.\n- **Snapshots:** Snapshot now with a label; schedule hourly/daily/weekly with keep-count retention; clone to a new dataset; rollback/destroy need typed confirmation. Snapshots are instant and space-efficient — but they live on the same pool, so keep KirraBackup off-site too.\n- **Rollback warning:** returns dataset to snapshot time; newer data and snapshots are lost.'), ('btrfs-manager', 'Storage', 'Btrfs Manager: subvolumes, snapshots, compression', 'btrfs subvolume snapshot rollback compression zstd quota scrub balance replicate send receive', 'Storage module, Btrfs Manager section (parity with ZFS Manager):\n- **Subvolumes:** create per-folder subvolumes (photos, documents) so each snapshots separately. Delete needs typed path confirmation.\n- **Snapshots:** Snapshot now (readonly, stored in `.kirra-snapshots`), schedule hourly/daily/weekly with keep-count retention, rollback (previous version kept as `.pre-rollback`), delete. Snapshots are instant/space-efficient but live on the same pool — keep KirraBackup off-site too.\n- **Compression:** zstd:3 default on KirraNAS pools; set per subvolume up to zstd:15 (more CPU), lzo (fast), or none. Defrag recompresses existing files.\n- **Quota:** enable quotas and set per-subvolume limits (500G, 2T).\n- **Scrub/balance:** status shown; schedule scrub weekly and balance monthly (balance reclaims space after adding/removing disks).\n- **Disks:** Add disk (formats it into pool, then Balance), Remove disk, Replace disk — typed confirmation, never the system disk.\n- **Replication:** send/receive a snapshot to another pool or mounted NAS folder under `/srv` or `/mnt` for a second copy.'), ('disk-manager', 'Storage', 'Disk Manager: partitions and health', 'partition format wipe smart mount fsck label', "Disk Manager is the one place for individual disks (Storage module, lower half).\n1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.\n2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.\n3. **Mount/unmount** partitions; mounts persist across reboots.\n4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.\n- SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.\n- New disk not visible? Check cables/power, then Refresh. USB disks appear here too."), ('shares', 'Storage', 'Shares: SMB and NFS', 'samba windows mac linux share readonly', 'Shares make a folder available to other computers on your network.\n1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.\n2. Connect from Windows: `\\<nas-address>\\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.\n- SMB uses mandatory signing and encryption where supported.\n- Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.'), ('acl', 'Storage', 'Folder permissions (ACLs)', 'permissions access rwx family group', 'ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.\n1. Open **Users → ACL setup**. Browse to the folder.\n2. Who: `u:username` or `g:groupname`. Permissions: `rwx` full, `r-x` read+enter, `rw-` read/write files, `---` no access.\n3. Tick **recursive** to apply to existing contents, **default** so new files inherit it → **Set ACL**.\n4. **View ACL** shows current entries; **Remove entry** deletes one.\n- Tip: share the folder (Shares) + ACL per user = private family folders on one share.'), ('files', 'Files & apps', 'File Manager', 'upload download drag drop viewer editor rename', "Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).\n- **Upload:** drag & drop files anywhere in the grid, or use Upload. **Download/rename/delete** from each file tile.\n- **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.\n- **New folder** and inline rename — windows stay open, nothing reloads.\n- Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user."), ('app-store', 'Files & apps', 'App Store and bundles', 'install apps catalog docker bundle zero config', '- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.\n- **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.\n- Installs can take a few minutes (image downloads). Green dot on the Desktop = running.\n- Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.\n- 32-bit NAS-only mode has no App Store/Docker (see that topic).'), ('gatekeeper', 'Files & apps', 'KirraNAS sign-in choice (gatekeeper)', 'continue with kirranas sso login app account mounts', "Clicking an installed app opens a choice page with the app icon:\n- **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.\n- **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.\nThis gives flexibility: family uses KirraNAS login, guests can use app accounts.\n- Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience."), ('kirraoffice', 'Files & apps', 'KirraOffice (documents & files)', 'nextcloud onlyoffice documents pdf home folder', "KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.\n1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.\n2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.\n3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.\n4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.\n- Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps."), ('photos-media', 'Files & apps', 'KirraPhotos and Jellyfin', 'photoprism photos jellyfin movies music', '- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other KirraPhotos users; keep private photos out of `~/Photos` or restrict KirraPhotos accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.\n- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).\n- New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism → Library → Index.'), ('vault', 'Files & apps', 'KirraVault (personal passwords)', 'keepass kdbx master password entries', 'Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.\n1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.\n2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.\n3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).\n- Back up the .kdbx file with KirraBackup like any important file.'), ('team-vault', 'Files & apps', 'KirraTeam Vault (shared passwords)', 'vaultwarden organisations collections emergency', 'KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.\n1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).\n2. First time: create your **master password** — SSO proves who you are; the master password encrypts your vault. Never share it.\n3. Create an **Organisation** + collections, invite members, assign who sees what. Admins can manage members and recovery.\n4. Browser/mobile Bitwarden-compatible apps connect to `https://<nas>:8445`.\n- Stuck on login page? See Troubleshooting: login & SSO (cache/redirect).'), ('backup', 'Backup', 'KirraBackup & Sync', 'rclone duplicati urbackup windows encrypted versioned essential eight restore', 'One backup centre combining three upstream engines (credited, never forked): rclone sync/mount to 70+ clouds, Duplicati encrypted deduplicated versioned backup, UrBackup PC file+whole-disk image backup.\n1. Unified job: name, source, destination, engine, encryption (rclone crypt remote), retention, schedule - Add, Run, Verify (restore test).\n2. Bundles: install Duplicati/UrBackup from App Store; open via gate front door.\n3. Windows agent: PowerShell download installs rclone, versioned copy + daily Scheduled Task; optional mount K: (WinFsp).\n- Essential Eight: regular scheduled, versioned/encrypted, offline/immutable copy, test restores. 3-2-1: 3 copies, 2 media, 1 off-site.'), ('connect-share', 'Backup', 'Connect another NAS / network share', 'smb nfs sftp webdav mount wizard remote', 'Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).\n1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.\n2. Enter server IP/hostname, username, password → **1️⃣ Test connection** (status shows while testing) → available shares are listed in a window → pick one → **2️⃣ Connect / Mount**. Success shows the /mnt path. No shares listed? Check credentials and that SMB is enabled on that server.\n3. Mount persists across reboots; credentials are stored root-only.\n- Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.'), ('network', 'System', 'Network settings', 'hostname static ip dhcp dns gateway', 'Open **Network** to see interfaces, IP, MAC, DNS and gateway.\n- **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.\n- **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.\n- Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.'), ('services', 'System', 'Services', 'systemd start stop restart enable smbd', "Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).\n- Enable = starts at boot. Restart after config changes if an app asks.\n- Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.\n- Service keeps failing? Check Logs for that unit."), ('scheduler', 'System', 'Scheduler (tasks & cron)', 'cron schedule script run command', 'Open **Scheduler** to automate jobs.\n1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.\n2. **Run script/command now** tests a command immediately and shows output.\n- Backup jobs scheduled in KirraBackup appear here too.\n- Commands run as root — double-check paths; test manually first.'), ('logs-audit', 'System', 'Logs and Audit Log', 'journalctl search errors audit history', '- **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.\n- **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.\n- Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.'), ('shell', 'System', 'Web Shell', 'terminal command line ssh admin', 'Admin-only terminal in the browser (real shell on the NAS).\n- Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.\n- Use for advanced tasks only — the portal covers normal work safely. Destructive commands (`rm`, `mkfs`, `dd`) have no undo.\n- Prefer SSH from your computer for long jobs; the shell is for quick fixes.'), ('docker', 'System', 'Docker Manager & custom apps', 'containers images logs compose yaml custom', "- **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.\n- **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.\n- SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.\n- Container won't start? Docker logs first — usually port clash or missing volume folder."), ('panels', 'System', 'Alternative panels', 'casaos webmin cosmos dockhand recommended', 'KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):\n- **CasaOS ★ Recommended** (port 3868): friendly app store for most users.\n- **Webmin** (10000): deep system administration.\n- **Dockhand** (3000): Docker management with native **Continue with KirraNAS** login.\n- **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.\nPanels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.'), ('remote-access', 'System', 'Remote Access (from anywhere)', 'tailscale cloudflare tunnel ssl domain ddns vpn', "Settings → 🌐 Remote Access wizard. Safest first:\n1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.\n2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.\n3. **Real SSL:** Let's Encrypt DNS-01 or bring-your-own certificate — removes browser warnings.\n4. **DDNS + port forward:** last resort only, with real SSL + 2FA/passkeys + updates.\nStatus is readable by all users; changes are admin only. Full guide: docs/REMOTE-ACCESS.md in the repo."), ('settings-updates', 'System', 'Settings, updates and about', 'portal port theme version upgrade install', '- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.\n- **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.\n- Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.\n- About shows version, GitHub/releases links and KirraSyncAU credit.'), ('nas-only', 'System', '32-bit NAS-only mode', 'i386 old pc no docker limitations', "On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:\n- **Available:** users, disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.\n- **Hidden:** App Store, bundles, Docker, alternative panels.\nEverything else — including SSO identity for other machines — works the same. Perfect second life for an old PC."), ('trouble-login', 'Troubleshooting', 'Troubleshooting: login problems', 'password locked cache certificate 2fa passkey', "- **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.\n- **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.\n- **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.\n- **Certificate warning:** expected with self-signed on LAN — accept once, or install real SSL (Remote Access).\n- **Page stuck/old:** hard-refresh (Ctrl+Shift+R). KirraNAS login now clears its own cache; one manual clear may be needed after very old versions.\n- **Can't reach portal:** NAS powered? Same network/VPN? Correct IP:8768? Try the IP from the boot banner/console."), ('trouble-sso', 'Troubleshooting', 'Troubleshooting: app sign-in / SSO', 'gate continue kirranas redirect vaultwarden nextcloud 504', "- **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.\n- **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).\n- **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.\n- **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.\n- **SSO broke after IP/domain/port change:** Settings → Remote Access shows the new issuer; re-run bundle setup/update app OIDC issuer; keep NAS address stable (DHCP reservation)."), ('trouble-storage', 'Troubleshooting', 'Troubleshooting: disks, pools, shares', 'smart failing mount share not visible permission full', "- **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.\n- **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.\n- **Pool not mounted:** Storage → mount; if it refuses, check Logs (disk errors) before forcing anything.\n- **Share not visible/connect fails:** same network, `\\\\\\\\<nas>\\<share>` spelling, KirraNAS username/password (SMB password set at user create/reset), service `smbd` running.\n- **Permission denied:** ACL/share read-only setting; check Users → View ACL on the folder.\n- **Pool full:** File Manager largest folders, empty app trash (Nextcloud), expand pool with larger disks per filesystem rules — backup first."), ('trouble-apps', 'Troubleshooting', 'Troubleshooting: apps and Docker', 'container stopped port logs install failed update', '- **Red dot / stopped:** click ▶ Start on Desktop — a progress window shows each step, live container status, and the exact error + logs with Retry if it fails.\n- **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.\n- **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.\n- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.\n- **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.')]
+HELP_TOPICS = [('getting-started', 'Start here', 'Getting started with KirraNAS', 'first setup login portal address install', 'Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.\n1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).\n2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.\n3. The Desktop shows system widgets and Installed Apps. The dock on the left opens every module.\n4. New NAS? Follow this order: create users → create a storage pool → add shares → install apps → set up backup.\n**Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.'), ('desktop', 'Start here', 'Desktop, widgets and windows', 'dashboard widgets theme minimise maximise', '- **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.\n- **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.\n- **Task bar (bottom):** every job (app start, service, pool, backup) appears with time and status — running/done/error; click a row to expand its output, like a task log.\n- **Installed Apps:** green dot = running, red dot = stopped (click ▶ Start). Clicking a running app opens the KirraNAS sign-in choice page (gatekeeper).\n- **Themes:** pick an accent in My Profile; the portal remembers it.\n- **Phone:** open the portal in your phone browser and choose **Add to Home Screen** — KirraNAS installs as a full-screen app (PWA).'), ('users', 'People', 'Users and roles', 'create user admin password host smb ssh', 'KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.\n1. Open **Users** (admin only).\n2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.\n3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).\n- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.\n- Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.'), ('security', 'People', 'Security: 2FA, passkeys, lockout', 'totp authenticator passkey essential eight audit', 'KirraNAS is Essential Eight aligned. Protect your login:\n1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.\n2. **Passkey:** My Profile → Register passkey, then use **Sign in with passkey** (fingerprint/face/PIN). Needs HTTPS on this NAS address.\n3. **Lockout:** 5 failed logins = 5-minute lock for that user/address. Sessions expire after 12 hours.\n4. **Audit Log** (dock) records logins and changes; admins can export it.\n- SSO apps inherit this protection: one strong KirraNAS login guards everything.\n- Keep automatic security updates on (System Tools) and check the Audit Log weekly if the portal is reachable remotely.'), ('pools', 'Storage', 'Creating a storage pool', 'btrfs zfs raid mirror raidz format wizard', 'A pool combines disks into one storage space with protection if a disk dies.\n1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.\n2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).\n3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).\n4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.\n- Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.\n- Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.'), ('zfs-manager', 'Storage', 'ZFS Manager: datasets, snapshots, scrub', 'zfs snapshot rollback clone dataset compression quota scrub schedule health', 'Storage module, ZFS Manager section (inspired by modern ZFS web managers, clean-room KirraNAS implementation):\n- **Pool health:** ONLINE/errors, capacity, fragmentation, last scrub result; schedule scrubs weekly/monthly.\n- **Datasets:** create pool/name datasets; set compression (lz4 default, zstd), quota, recordsize (1M for media), atime.\n- **Snapshots:** Snapshot now with a label; schedule hourly/daily/weekly with keep-count retention; clone to a new dataset; rollback/destroy need typed confirmation. Snapshots are instant and space-efficient — but they live on the same pool, so keep KirraBackup off-site too.\n- **Rollback warning:** returns dataset to snapshot time; newer data and snapshots are lost.'), ('btrfs-manager', 'Storage', 'Btrfs Manager: subvolumes, snapshots, compression', 'btrfs subvolume snapshot rollback compression zstd quota scrub balance replicate send receive', 'Storage module, Btrfs Manager section (parity with ZFS Manager):\n- **Subvolumes:** create per-folder subvolumes (photos, documents) so each snapshots separately. Delete needs typed path confirmation.\n- **Snapshots:** Snapshot now (readonly, stored in `.kirra-snapshots`), schedule hourly/daily/weekly with keep-count retention, rollback (previous version kept as `.pre-rollback`), delete. Snapshots are instant/space-efficient but live on the same pool — keep KirraBackup off-site too.\n- **Compression:** zstd:3 default on KirraNAS pools; set per subvolume up to zstd:15 (more CPU), lzo (fast), or none. Defrag recompresses existing files.\n- **Quota:** enable quotas and set per-subvolume limits (500G, 2T).\n- **Scrub/balance:** status shown; schedule scrub weekly and balance monthly (balance reclaims space after adding/removing disks).\n- **Disks:** Add disk (formats it into pool, then Balance), Remove disk, Replace disk — typed confirmation, never the system disk.\n- **Replication:** send/receive a snapshot to another pool or mounted NAS folder under `/srv` or `/mnt` for a second copy.'), ('disk-manager', 'Storage', 'Disk Manager: partitions and health', 'partition format wipe smart mount fsck label', "Disk Manager is the one place for individual disks (Storage module, lower half).\n1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.\n2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.\n3. **Mount/unmount** partitions; mounts persist across reboots.\n4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.\n- SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.\n- New disk not visible? Check cables/power, then Refresh. USB disks appear here too."), ('shares', 'Storage', 'Shares: SMB and NFS', 'samba windows mac linux share readonly', 'Shares make a folder available to other computers on your network.\n1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.\n2. Connect from Windows: `\\<nas-address>\\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.\n- SMB uses mandatory signing and encryption where supported.\n- Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.'), ('acl', 'Storage', 'Folder permissions (ACLs)', 'permissions access rwx family group', 'ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.\n1. Open **Users → ACL setup**. Browse to the folder.\n2. Who: `u:username` or `g:groupname`. Permissions: `rwx` full, `r-x` read+enter, `rw-` read/write files, `---` no access.\n3. Tick **recursive** to apply to existing contents, **default** so new files inherit it → **Set ACL**.\n4. **View ACL** shows current entries; **Remove entry** deletes one.\n- Tip: share the folder (Shares) + ACL per user = private family folders on one share.'), ('files', 'Files & apps', 'File Manager', 'upload download drag drop viewer editor rename', "Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).\n- **Upload:** drag & drop files anywhere in the grid, or use Upload. **Download/rename/delete** from each file tile.\n- **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.\n- **New folder** and inline rename — windows stay open, nothing reloads.\n- Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user."), ('app-store', 'Files & apps', 'App Store and bundles', 'install apps catalog docker bundle zero config', '- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.\n- **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.\n- Installs can take a few minutes (image downloads). Green dot on the Desktop = running.\n- Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.\n- 32-bit NAS-only mode has no App Store/Docker (see that topic).'), ('gatekeeper', 'Files & apps', 'KirraNAS sign-in choice (gatekeeper)', 'continue with kirranas sso login app account mounts', "Clicking an installed app opens a choice page with the app icon:\n- **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.\n- **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.\nThis gives flexibility: family uses KirraNAS login, guests can use app accounts.\n- Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience."), ('kirraoffice', 'Files & apps', 'KirraOffice (documents & files)', 'nextcloud onlyoffice documents pdf home folder', "KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.\n1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.\n2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.\n3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.\n4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.\n- Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps."), ('photos-media', 'Files & apps', 'KirraPhotos and Jellyfin', 'photoprism photos jellyfin movies music', '- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other KirraPhotos users; keep private photos out of `~/Photos` or restrict KirraPhotos accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.\n- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).\n- New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism → Library → Index.'), ('vault', 'Files & apps', 'KirraVault (personal passwords)', 'keepass kdbx master password entries', 'Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.\n1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.\n2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.\n3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).\n- Back up the .kdbx file with KirraBackup like any important file.'), ('team-vault', 'Files & apps', 'KirraTeam Vault (shared passwords)', 'vaultwarden organisations collections emergency', 'KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.\n1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).\n2. First time: create your **master password** — SSO proves who you are; the master password encrypts your vault. Never share it.\n3. Create an **Organisation** + collections, invite members, assign who sees what. Admins can manage members and recovery.\n4. Browser/mobile Bitwarden-compatible apps connect to `https://<nas>:8445`.\n- Stuck on login page? See Troubleshooting: login & SSO (cache/redirect).'), ('backup', 'Backup', 'KirraBackup & Sync', 'rclone duplicati urbackup windows encrypted versioned essential eight restore', 'One backup centre combining three upstream engines (credited, never forked): rclone sync/mount to 70+ clouds, Duplicati encrypted deduplicated versioned backup, UrBackup PC file+whole-disk image backup.\n1. Unified job: name, source, destination, engine, encryption (rclone crypt remote), retention, schedule - Add, Run, Verify (restore test).\n2. Bundles: install Duplicati/UrBackup from App Store; open via gate front door.\n3. Windows agent: PowerShell download installs rclone, versioned copy + daily Scheduled Task; optional mount K: (WinFsp).\n- Essential Eight: regular scheduled, versioned/encrypted, offline/immutable copy, test restores. 3-2-1: 3 copies, 2 media, 1 off-site.'), ('connect-share', 'Backup', 'Connect another NAS / network share', 'smb nfs sftp webdav mount wizard remote', 'Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).\n1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.\n2. Enter server IP/hostname, username, password → **1️⃣ Test connection** (status shows while testing) → available shares are listed in a window → pick one → **2️⃣ Connect / Mount**. Success shows the /mnt path. No shares listed? Check credentials and that SMB is enabled on that server.\n3. Mount persists across reboots; credentials are stored root-only.\n- Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.'), ('network', 'System', 'Network settings', 'hostname static ip dhcp dns gateway', 'Open **Network** to see interfaces, IP, MAC, DNS and gateway.\n- **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.\n- **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.\n- Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.'), ('services', 'System', 'Services', 'systemd start stop restart enable smbd', "Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).\n- Enable = starts at boot. Restart after config changes if an app asks.\n- Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.\n- Status icons: 🟢 running, 🟠 starting/degraded, 🔴 stopped/failed. Start/Stop/Restart opens a progress window with process status (PID, boot state, memory) or the error + journal. Every task also appears in the bottom task bar — click a row to expand its output. Service keeps failing? Check Logs for that unit."), ('scheduler', 'System', 'Scheduler (tasks & cron)', 'cron schedule script run command', 'Open **Scheduler** to automate jobs.\n1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.\n2. **Run script/command now** tests a command immediately and shows output.\n- Backup jobs scheduled in KirraBackup appear here too.\n- Commands run as root — double-check paths; test manually first.'), ('logs-audit', 'System', 'Logs and Audit Log', 'journalctl search errors audit history', '- **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.\n- **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.\n- Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.'), ('shell', 'System', 'Web Shell', 'terminal command line ssh admin', 'Admin-only terminal in the browser (real shell on the NAS).\n- Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.\n- Use for advanced tasks only — the portal covers normal work safely. Destructive commands (`rm`, `mkfs`, `dd`) have no undo.\n- Prefer SSH from your computer for long jobs; the shell is for quick fixes.'), ('docker', 'System', 'Docker Manager & custom apps', 'containers images logs compose yaml custom', "- **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.\n- **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.\n- SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.\n- Container won't start? Docker logs first — usually port clash or missing volume folder."), ('panels', 'System', 'Alternative panels', 'casaos webmin cosmos dockhand recommended', 'KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):\n- **CasaOS ★ Recommended** (port 3868): friendly app store for most users.\n- **Webmin** (10000): deep system administration.\n- **Dockhand** (3000): Docker management with native **Continue with KirraNAS** login.\n- **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.\nWebmin and CasaOS are systemd services (not Docker) and are enabled to start at boot; their green/red dot reflects the real service + port, and ▶ Start runs systemctl with a progress window showing status or the error. Panels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.'), ('remote-access', 'System', 'Remote Access (from anywhere)', 'tailscale cloudflare tunnel ssl domain ddns vpn', "Settings → 🌐 Remote Access wizard. Safest first:\n1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.\n2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.\n3. **Real SSL:** Let's Encrypt DNS-01 or bring-your-own certificate — removes browser warnings.\n4. **DDNS + port forward:** last resort only, with real SSL + 2FA/passkeys + updates.\nStatus is readable by all users; changes are admin only. Full guide: docs/REMOTE-ACCESS.md in the repo."), ('settings-updates', 'System', 'Settings, updates and about', 'portal port theme version upgrade install', '- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.\n- **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.\n- Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.\n- About shows version, GitHub/releases links and KirraSyncAU credit.'), ('nas-only', 'System', '32-bit NAS-only mode', 'i386 old pc no docker limitations', "On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:\n- **Available:** users, disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.\n- **Hidden:** App Store, bundles, Docker, alternative panels.\nEverything else — including SSO identity for other machines — works the same. Perfect second life for an old PC."), ('trouble-login', 'Troubleshooting', 'Troubleshooting: login problems', 'password locked cache certificate 2fa passkey', "- **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.\n- **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.\n- **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.\n- **Certificate warning:** expected with self-signed on LAN — accept once, or install real SSL (Remote Access).\n- **Page stuck/old:** hard-refresh (Ctrl+Shift+R). KirraNAS login now clears its own cache; one manual clear may be needed after very old versions.\n- **Can't reach portal:** NAS powered? Same network/VPN? Correct IP:8768? Try the IP from the boot banner/console."), ('trouble-sso', 'Troubleshooting', 'Troubleshooting: app sign-in / SSO', 'gate continue kirranas redirect vaultwarden nextcloud 504', "- **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.\n- **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).\n- **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.\n- **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.\n- **SSO broke after IP/domain/port change:** Settings → Remote Access shows the new issuer; re-run bundle setup/update app OIDC issuer; keep NAS address stable (DHCP reservation)."), ('trouble-storage', 'Troubleshooting', 'Troubleshooting: disks, pools, shares', 'smart failing mount share not visible permission full', "- **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.\n- **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.\n- **Pool not mounted:** Storage → mount; if it refuses, check Logs (disk errors) before forcing anything.\n- **Share not visible/connect fails:** same network, `\\\\\\\\<nas>\\<share>` spelling, KirraNAS username/password (SMB password set at user create/reset), service `smbd` running.\n- **Permission denied:** ACL/share read-only setting; check Users → View ACL on the folder.\n- **Pool full:** File Manager largest folders, empty app trash (Nextcloud), expand pool with larger disks per filesystem rules — backup first."), ('trouble-apps', 'Troubleshooting', 'Troubleshooting: apps and Docker', 'container stopped port logs install failed update', '- **Red dot / stopped:** click ▶ Start on Desktop — a progress window shows each step, live container status, and the exact error + logs with Retry if it fails.\n- **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.\n- **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.\n- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.\n- **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.')]
 HELP_IMAGES = {'getting-started': ('login', 'KirraNAS login page — sign in with your NAS username and password'), 'desktop': ('desktop', 'KirraNAS desktop with widgets, Installed Apps and the dock'), 'users': ('users', 'Users module — accounts, roles and ACL setup'), 'security': ('settings', 'Settings and profile — 2FA, passkeys and security options'), 'pools': ('storage', 'Storage wizard — drag disks into a new pool'), 'zfs-manager': ('storage', 'ZFS Manager — pool health, datasets and snapshots'), 'btrfs-manager': ('storage', 'Btrfs Manager — subvolumes, snapshots and compression'), 'disk-manager': ('storage', 'Disk Manager — partitions, formatting and SMART health'), 'shares': ('shares', 'Shares module — add SMB/NFS shares for Windows, Mac and Linux'), 'acl': ('users', 'ACL setup in Users — per-folder permissions'), 'files': ('files', 'File Manager — drag-and-drop upload, viewer and editor'), 'app-store': ('appstore', 'App Store — zero-config bundles with KirraNAS SSO'), 'gatekeeper': ('gatekeeper', "Sign-in choice — Continue with KirraNAS or the app's own login"), 'kirraoffice': ('kirraoffice', 'Opening KirraOffice — Continue with KirraNAS for SSO'), 'photos-media': ('dashboard', 'Installed Apps on the dashboard — KirraPhotos and Jellyfin'), 'vault': ('vault', 'KirraVault — personal KeePass vault'), 'team-vault': ('gatekeeper', 'KirraTeam Vault sign-in via Continue with KirraNAS'), 'backup': ('backup', 'KirraBackup & Sync — rclone jobs and visual scheduling'), 'connect-share': ('backup', 'Connect a network share wizard in KirraBackup & Sync'), 'network': ('network', 'Network module — interfaces, hostname, static IP/DHCP'), 'services': ('dashboard', 'Dashboard — system status at a glance'), 'scheduler': ('scheduler', 'Scheduler — cron tasks and run-now commands'), 'logs-audit': ('dashboard', 'Dashboard and Audit Log — who did what'), 'shell': ('desktop', 'Web Shell opens from the dock (admin only)'), 'docker': ('appstore', 'App Store and Docker apps'), 'panels': ('dashboard', 'Installed Apps — CasaOS, Webmin, Dockhand, Cosmos'), 'remote-access': ('remote-access', 'Remote Access wizard — Tailscale, Cloudflare, SSL'), 'settings-updates': ('settings', 'Settings — portal port, panels, Remote Access, About'), 'nas-only': ('desktop', 'NAS-only mode desktop — no Docker/App Store on 32-bit'), 'trouble-login': ('login', 'Login page — check username, 2FA code and lockout'), 'trouble-sso': ('gatekeeper', 'Gatekeeper — choose Continue with KirraNAS for SSO'), 'trouble-storage': ('storage', 'Storage — check disks, pools and SMART health'), 'trouble-apps': ('help', 'Help guide — searchable troubleshooting topics')}
 def _md_lite(text):
     import re as _re, html as _html
@@ -3201,10 +3498,11 @@ def page(username="admin"):
         running_names=set(r.stdout.split())
     except Exception:
         pass
-    def _open_btn(name,port,app_id=""):
+    def _open_btn(name,port,app_id="",alive=None):
         scheme="https" if port in https_ports else "http"
         icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"package")
-        alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
+        if alive is None:
+            alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
         dot="🟢" if alive else "🔴"
         if alive:
             return (f"<button class=ghost title='Running — opens the KirraNAS sign-in choice page' "
@@ -3214,11 +3512,10 @@ def page(username="admin"):
                 f"onclick=\"act('{app_id}','start')\">"
                 f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ▶ Start</button>")
     panels=[]
-    import socket as _sock
     for _pn,_pp,_pid in ([] if NAS_ONLY else [("CasaOS ★ Recommended",3868,"casaos"),("Webmin",10000,"webmin")]):
-        try:
-            with _sock.create_connection(("127.0.0.1",_pp),timeout=1): panels.append(_open_btn(_pn,_pp,_pid))
-        except Exception: pass
+        _st=panel_status(_pid)  # systemd + port, never Docker names
+        if _st["installed"]:
+            panels.append(_open_btn(_pn,_pp,_pid,alive=_st["running"]))
     installed_html = ("".join(panels)
         + "".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
         + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
@@ -3281,6 +3578,13 @@ background:linear-gradient(90deg,rgba(124,92,255,.5),rgba(232,182,76,.28));borde
 background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.12);overflow-x:auto}
 .task{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);white-space:nowrap}
 .task.active{background:#e8b64c;color:#241a45}
+#tasklog{margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;background:rgba(255,255,255,.08);
+border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:6px 10px;font-size:12.5px;white-space:nowrap;color:#f6f2ff}
+#tasklog:hover{background:rgba(232,182,76,.22)}
+#jobPanel{position:fixed;left:0;right:0;bottom:52px;z-index:499;max-height:42vh;overflow:auto;display:none;
+background:rgba(14,7,34,.97);border-top:2px solid #e8b64c;padding:8px 14px;font-size:13px}
+#jobPanel table{width:100%}#jobPanel tr.jobrow{cursor:pointer}#jobPanel tr.jobrow:hover{background:rgba(255,255,255,.06)}
+.jobout{white-space:pre-wrap;background:rgba(8,4,20,.85);border-radius:8px;padding:10px;max-height:200px;overflow:auto;font-size:12px}
 table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid rgba(255,255,255,.12);text-align:left}
 input,select{padding:9px;border-radius:9px;border:1px solid rgba(255,255,255,.22);background:rgba(10,5,26,.75);color:#f6f2ff;margin:3px}
 form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12px}
@@ -3363,7 +3667,10 @@ __STORE_BTN__
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
 </div>
 </main>
-<div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span></div>
+<div id=jobPanel><b>Tasks</b> <span class=muted>— click a row to expand output</span>
+<table><tr><th>Time</th><th>Task</th><th>Status</th><th>Stage</th></tr><tbody id=jobRows></tbody></table></div>
+<div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span>
+<button id=tasklog title="Task log — click to expand" onclick="toggleJobPanel()">🧾 <span id=tasklogTxt>No tasks yet</span> <span id=tasklogArrow>▲</span></button></div>
 <div id=toast></div>
 
 <template id=tpl-storage>
@@ -3435,8 +3742,10 @@ __STORE_BTN__
 <input name=gateway placeholder="Gateway"><input name=dns placeholder="DNS e.g. 1.1.1.1">
 <button>Apply static IP</button><button type=button class=ghost id=dhcpBtn>Use DHCP</button></form>
 <p class=muted>Changing IP may disconnect this session — reconnect at the new address:8768.</p><div id=netMsg></div></template>
-<template id=tpl-services><h2>Services <button class=ghost title='Help: how this works' onclick="openHelp('services')">❓</button></h2><p><input id=svcSearch placeholder="Filter services…"></p>
-<table><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
+<template id=tpl-services><h2>Services <button class=ghost title='Help: how this works' onclick="openHelp('services')">❓</button></h2>
+<p class=muted>🟢 running &nbsp; 🟠 starting / degraded &nbsp; 🔴 stopped / failed &nbsp;·&nbsp; Start/Stop/Restart shows a progress window and appears in the bottom task bar.</p>
+<p><input id=svcSearch placeholder="Filter services…"> <button class=ghost id=svcRefresh>↻ Refresh</button></p>
+<table><tr><th></th><th>Service</th><th>State</th><th>PID</th><th>At boot</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
 <template id=tpl-backup><h2>🔄 KirraBackup & Sync <button class=ghost title='Help: how this works' onclick="openHelp('backup')">❓</button></h2>
 <p class=muted>Powered by <b>rclone</b> — sync to local folders, NAS shares and 70+ cloud storages (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP and more).</p>
 <h3>Cloud remotes</h3><div id=bkRemotes class=muted>Loading…</div>
@@ -3838,15 +4147,23 @@ async function initNetwork(root){const q=s=>root.querySelector(s);
  q('#dhcpBtn').onclick=async()=>{const iface=q('#staticForm').interface.value;
   const r=await post('/api/network',{action:'dhcp',interface:iface});q('#netMsg').textContent=r.message||r.error||'DHCP applied';};}
 async function initServices(root){const q=s=>root.querySelector(s);let all=[];
- async function load(){all=await(await fetch('/api/services')).json();render();}
+ async function load(){q('#svcMsg').textContent='Loading services…';
+  all=await(await fetch('/api/services')).json();render();
+  const g=all.filter(x=>x.health==='green').length,a=all.filter(x=>x.health==='amber').length,r=all.filter(x=>x.health==='red').length;
+  q('#svcMsg').textContent='🟢 '+g+' running · 🟠 '+a+' starting/degraded · 🔴 '+r+' stopped/failed';}
+ function icon(x){return x.health==='green'?'🟢':x.health==='amber'?'🟠':'🔴';}
  function render(){const f=(q('#svcSearch').value||'').toLowerCase();
-  q('#svcList').innerHTML=all.filter(x=>x.name.includes(f)).slice(0,200).map(x=>
-   `<tr><td><b>${escHtml(x.name)}</b></td><td>${escHtml(x.state)}/${escHtml(x.sub||'')}</td><td class=muted>${escHtml(x.desc||'')}</td><td>`+
+  q('#svcList').innerHTML=all.filter(x=>x.name.includes(f)).slice(0,250).map(x=>
+   `<tr><td title="${escHtml(x.health||'')}">${icon(x)}</td><td><b>${escHtml(x.name)}</b></td>`+
+   `<td>${escHtml(x.state)}/${escHtml(x.sub||'')}</td><td>${x.pid||'—'}</td><td>${escHtml(x.enabled||'—')}</td>`+
+   `<td class=muted>${escHtml(x.desc||'')}</td><td>`+
    ['start','stop','restart','enable','disable'].map(a=>`<button class=ghost data-svc="${escHtml(x.name)}" data-act="${a}">${a}</button>`).join(' ')+'</td></tr>').join('');
   root.querySelectorAll('[data-svc]').forEach(b=>b.onclick=async()=>{
+   if(b.dataset.act==='stop'&&!confirm('Stop service '+b.dataset.svc+'?'))return;
    const r=await post('/api/services',{name:b.dataset.svc,action:b.dataset.act});
-   q('#svcMsg').textContent=r.message||r.error||'';load();});}
- q('#svcSearch').oninput=render;load();}
+   if(r.job){showJobPopup(r.job,b.dataset.act+' service '+b.dataset.svc);pollJobDone(r.job,load);}
+   else q('#svcMsg').textContent='❌ '+(r.error||r.message||'Failed');});}
+ q('#svcSearch').oninput=render;q('#svcRefresh').onclick=load;load();}
 async function initTasks(root){const q=s=>root.querySelector(s);
  async function load(){const jobs=await(await fetch('/api/cron')).json();
   q('#cronList').innerHTML=jobs.length?jobs.map(j=>
@@ -4349,33 +4666,77 @@ function openThemePicker(){
  focusWin('themes');}
 document.addEventListener('DOMContentLoaded',()=>{applyWidgets();applyTheme();});
 function bundle(id){if(confirm('Install bundle '+id+'?'))post('/api/bundles/'+id+'/install',{});}
-async function act(id,action){
- const verb={start:'Starting',stop:'Stopping',restart:'Restarting'}[action]||action;
- const win=makeWin('app-action','⏳ '+verb+' '+id,560,520);focusWin('app-action');
+
+function jobStatusIcon(j){return j.status==='running'?'⏳':j.status==='done'?'✅':'❌';}
+function jobTime(ts){return ts?new Date(ts*1000).toLocaleTimeString():'—';}
+async function pollJobDone(jobId,cb){const t=setInterval(async()=>{
+ try{const j=await(await fetch('/api/jobs/'+jobId)).json();
+  if(j.done){clearInterval(t);if(cb)cb(j);}}catch(e){clearInterval(t);}},900);}
+function showJobPopup(jobId,title,retry){
+ const win=makeWin('app-action','⏳ '+title,580,540);focusWin('app-action');
+ win.querySelector('.titlebar b').textContent='⏳ '+title;win.dataset.title=title;
  const body=win.querySelector('.winbody');
- body.innerHTML='<h3>'+verb+' '+esc(id)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
- +'<p class=muted id=aaStage>Contacting KirraNAS…</p><div id=aaContainers></div>'
- +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px"></pre><div id=aaMsg></div>';
- let r;
- try{const resp=await fetch('/api/apps/'+id+'/'+action,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
- catch(e){body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p><button onclick="act(\''+id+'\',\''+action+'\')">↻ Retry</button>';return;}
- if(!r.job){body.querySelector('#aaStage').textContent='Failed';
-  body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p><button onclick="act(\''+id+'\',\''+action+'\')">↻ Retry</button>';return;}
+ body.innerHTML='<h3>'+esc(title)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
+ +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
+ +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Waiting for status…</pre><div id=aaMsg></div>';
  const timer=setInterval(async()=>{
-  let j;try{j=await(await fetch('/api/jobs/'+r.job)).json();}catch(e){return;}
+  let j;try{j=await(await fetch('/api/jobs/'+jobId)).json();}catch(e){return;}
   const bar=body.querySelector('#aaBar');if(!bar){clearInterval(timer);return;}
   bar.style.width=(j.pct||0)+'%';
   body.querySelector('#aaStage').textContent=(j.stage||'')+' '+(j.pct||0)+'%';
-  body.querySelector('#aaLog').textContent=(j.log||[]).join('\n');
+  body.querySelector('#aaLog').textContent=(j.log||[]).join('\n')||'Working…';
   body.querySelector('#aaLog').scrollTop=1e9;
-  if(j.containers&&j.containers.length)body.querySelector('#aaContainers').innerHTML='<p>'+j.containers.map(c=>(c.state==='running'?'🟢':'🔴')+' '+esc(c.name)+' — '+esc(c.status)).join('<br>')+'</p>';
-  if(j.done){clearInterval(timer);
-   win.querySelector('.titlebar b').textContent=(j.ok?'✅ ':'❌ ')+verb+' '+id;
+  if(j.containers&&j.containers.length)body.querySelector('#aaContainers').innerHTML='<p>'+j.containers.map(c=>{
+   const ic=c.health==='green'||c.state==='running'?'🟢':c.health==='amber'?'🟠':'🔴';
+   return ic+' '+esc(c.name)+' — '+esc(c.status||c.state||'')+(c.pid?' · PID '+c.pid:'')+(c.memory?' · '+esc(c.memory):'');}).join('<br>')+'</p>';
+  if(j.done){clearInterval(timer);pollTaskLog();
+   win.querySelector('.titlebar b').textContent=(j.ok?'✅ ':'❌ ')+title;
    body.querySelector('#aaMsg').innerHTML='<div style="border:1px solid '+(j.ok?'#3ddc97':'#ff8fa3')+';border-radius:12px;padding:12px;margin:10px 0"><p style="white-space:pre-wrap">'+esc(j.message||'')+'</p>'
    +(j.ok?'<button onclick="location.reload()">↻ Refresh dashboard (status dot)</button>'
-         :'<button onclick="act(\''+id+'\',\''+action+'\')">↻ Retry</button> <button class=ghost onclick="location.reload()">Refresh dashboard</button>')+'</div>';
+         :(retry?'<button id=aaRetry>↻ Retry</button> ':'')+'<button class=ghost onclick="location.reload()">Refresh dashboard</button>')+'</div>';
+   const rb=body.querySelector('#aaRetry');if(rb&&retry)rb.onclick=retry;
    body.querySelector('#aaMsg').scrollIntoView({behavior:'smooth',block:'center'});}
  },700);}
+let jobPanelOpen=false;
+function toggleJobPanel(){jobPanelOpen=!jobPanelOpen;
+ document.getElementById('jobPanel').style.display=jobPanelOpen?'block':'none';
+ document.getElementById('tasklogArrow').textContent=jobPanelOpen?'▼':'▲';
+ if(jobPanelOpen)pollTaskLog();}
+async function expandJob(id,row){
+ const next=row.nextElementSibling;
+ if(next&&next.classList.contains('jobdetail')){next.remove();return;}
+ const j=await(await fetch('/api/jobs/'+id)).json();
+ const tr=document.createElement('tr');tr.className='jobdetail';
+ tr.innerHTML='<td colspan=4><div class=jobout>'+esc((j.message||'')+'\n'+(j.log||[]).join('\n'))+'</div>'
+  +'<button class=ghost onclick="showJobPopup(\''+id+'\',\''+esc(j.label||j.kind||'Task')+'\')">Open progress window</button></td>';
+ row.after(tr);}
+async function pollTaskLog(){
+ try{const jobs=await(await fetch('/api/jobs')).json();
+  const txt=document.getElementById('tasklogTxt');if(!txt)return;
+  if(!jobs.length){txt.textContent='No tasks yet';}
+  else{const j=jobs[0];txt.textContent=jobTime(j.started)+' · '+j.label+' · '+jobStatusIcon(j)+' '+j.status+(j.status==='running'?' '+(j.pct||0)+'%':'');}
+  const rows=document.getElementById('jobRows');
+  if(rows&&jobPanelOpen){const open=[...rows.querySelectorAll('.jobdetail')].length;
+   if(!open)rows.innerHTML=jobs.length?jobs.map(j=>'<tr class=jobrow onclick="expandJob(\''+j.id+'\',this)"><td>'+jobTime(j.started)+'</td><td>'+esc(j.label)+'</td><td>'+jobStatusIcon(j)+' '+j.status+'</td><td class=muted>'+esc(j.stage||'')+'</td></tr>').join('')
+    :'<tr><td colspan=4 class=muted>No tasks yet — start an app, service, pool or backup.</td></tr>';}
+ }catch(e){}}
+setInterval(pollTaskLog,2500);document.addEventListener('DOMContentLoaded',pollTaskLog);
+async function act(id,action){
+ const verb={start:'Starting',stop:'Stopping',restart:'Restarting'}[action]||action;
+ const win=makeWin('app-action','⏳ '+verb+' '+id,580,540);focusWin('app-action');
+ win.querySelector('.titlebar b').textContent='⏳ '+verb+' '+id;win.dataset.title=verb+' '+id;
+ const body=win.querySelector('.winbody');
+ body.innerHTML='<h3>'+verb+' '+esc(id)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
+ +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
+ +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Sending '+esc(action)+' request for '+esc(id)+'…</pre><div id=aaMsg></div>';
+ let r;
+ try{const resp=await fetch('/api/apps/'+id+'/'+action,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
+ catch(e){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
+  body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p><button onclick="act(\''+id+'\',\''+action+'\')">↻ Retry</button>';return;}
+ if(!r.job){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
+  body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p><button onclick="act(\''+id+'\',\''+action+'\')">↻ Retry</button>';return;}
+ pollTaskLog();
+ showJobPopup(r.job,verb+' '+id,()=>act(id,action));}
 function fmt(n){if(n==null)return'—';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++;}return n.toFixed(1)+' '+u[i];}
 async function refresh(){try{const ov=await(await fetch('/api/overview')).json();const apps=await(await fetch('/api/apps')).json();
 document.getElementById('wCpu').textContent=(ov.cpu_pct??'—')+'%';document.getElementById('wCpuBar').style.width=Math.min(ov.cpu_pct||0,100)+'%';
@@ -4698,6 +5059,8 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(list_users())
         elif path.startswith("/api/disks/"):
             self.send_json(disk_detail(path.rsplit("/", 1)[-1]))
+        elif path == "/api/jobs":
+            self.send_json(jobs_list())
         elif path.startswith("/api/jobs/"):
             job = JOBS.get(path.rsplit("/", 1)[-1])
             self.send_json(job or {"error": "unknown job"}, 200 if job else 404)

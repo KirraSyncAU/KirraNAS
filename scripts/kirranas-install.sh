@@ -102,6 +102,7 @@ chroot "$MNT" /bin/sh -c "
   set -e
   printf '@include common-auth\n@include common-account\n' > /etc/pam.d/kirranas
   systemctl enable kirranas kirranas-banner ssh smbd nmbd nfs-kernel-server 2>/dev/null || true
+  for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable "$u" 2>/dev/null || true; done
   systemctl disable kirranas-installer 2>/dev/null || true
   update-initramfs -u
   grub-install --target=x86_64-efi --efi-directory=/boot/efi \

@@ -223,3 +223,52 @@ class AppActionJobTests(unittest.TestCase):
         self.assertTrue(app.JOBS[r["job"]]["ok"])
     def test_unknown_action_rejected(self):
         self.assertFalse(app.app_action("jellyfin", "explode")["ok"])
+    def test_panel_status_systemd_not_docker(self):
+        app.DEMO = True
+        for pid, port in (("webmin", 10000), ("casaos", 3868)):
+            st = app.panel_status(pid)
+            self.assertTrue(st["installed"]); self.assertTrue(st["running"])
+            self.assertEqual(st["port"], port)
+            self.assertTrue(all(x["state"] == "running" for x in st["services"]))
+    def test_service_health_icons(self):
+        self.assertEqual(app.service_health("active", "running"), "green")
+        self.assertEqual(app.service_health("active", "exited"), "green")
+        self.assertEqual(app.service_health("activating", "start"), "amber")
+        self.assertEqual(app.service_health("active", "auto-restart"), "amber")
+        self.assertEqual(app.service_health("inactive", "dead"), "red")
+        self.assertEqual(app.service_health("failed", "failed"), "red")
+    def test_service_action_job_and_tasklog(self):
+        app.DEMO = True
+        import time
+        r = app.service_action({"name": ["webmin"], "action": ["restart"]})
+        self.assertTrue(r["ok"], r); self.assertIn("job", r)
+        for _ in range(50):
+            if app.JOBS[r["job"]]["done"]: break
+            time.sleep(0.2)
+        job = app.JOBS[r["job"]]
+        self.assertTrue(job["ok"], job); self.assertTrue(job["log"])
+        self.assertEqual(job["containers"][0]["health"], "green")
+        rows = app.jobs_list()
+        self.assertTrue(any(x["id"] == r["job"] and x["status"] == "done"
+                            and x["started"] for x in rows))
+    def test_service_action_protects_kirranas(self):
+        r = app.service_action({"name": ["kirranas"], "action": ["stop"]})
+        self.assertFalse(r["ok"])
+    def test_services_list_demo_icons(self):
+        app.DEMO = True
+        rows = app.services_list()
+        self.assertTrue(rows)
+        self.assertTrue(all(x["health"] in ("green", "amber", "red") for x in rows))
+    def test_panel_start_stop_progress_job(self):
+        app.DEMO = True
+        import time
+        for pid, action in (("webmin", "start"), ("casaos", "stop")):
+            r = app.app_action(pid, action)
+            self.assertTrue(r["ok"], r); self.assertIn("job", r)
+            for _ in range(50):
+                if app.JOBS[r["job"]]["done"]: break
+                time.sleep(0.2)
+            job = app.JOBS[r["job"]]
+            self.assertTrue(job["ok"], job)
+            self.assertTrue(job["log"])  # popup never empty
+            self.assertTrue(job["containers"])  # systemd services listed
