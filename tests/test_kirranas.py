@@ -821,3 +821,72 @@ class KirraNVRDaySummaryTests(unittest.TestCase):
         src=open(app.__file__).read()
         for tok in ("Play full day","Quick summary","nvrMakeSummary","Export summary","nvrClock","nvr-playhead","summary_status"):
             self.assertIn(tok,src)
+
+class NvrModuleBundleSyncTests(unittest.TestCase):
+    """Module <-> bundle config sync (quality dropdown missing, 25 Dec 2026)."""
+    def setUp(self):
+        import tempfile, json as _json
+        self._json=_json
+        self.td=tempfile.TemporaryDirectory()
+        self.old_apps=app.APPS_DIR; self.old_demo=app.DEMO
+        self.old_oidc=app.oidc_client_for; self.old_ip=app.lan_ip
+        app.APPS_DIR=Path(self.td.name); app.DEMO=False
+        app.oidc_client_for=lambda *a,**k: {"client_id":"kirranas-kirranvr","client_secret":"s3cret"}
+        app.lan_ip=lambda: "192.168.11.102"
+        self.data=app.APPS_DIR/"kirranvr"/"data"; self.data.mkdir(parents=True)
+    def tearDown(self):
+        app.APPS_DIR=self.old_apps; app.DEMO=self.old_demo
+        app.oidc_client_for=self.old_oidc; app.lan_ip=self.old_ip
+        self.td.cleanup()
+    def _bundle(self):
+        return self._json.loads((self.data/"config.json").read_text())
+    def test_merge_imports_bundle_cameras_with_quality(self):
+        (self.data/"config.json").write_text(self._json.dumps({
+            "storage_path":"/srv/kirranvr","retention_days":8,
+            "cameras":[{"id":"abc","name":"Pargola","ip":"192.168.22.6",
+                "main_rtsp":"rtsp://192.168.22.6:554/stream1","username":"u",
+                "password":"pw","record_mode":"always","record_quality":"web720",
+                "retention_days":14,"schedule_hours":list(range(24)),
+                "detect":{"motion":True,"person":True,"vehicle":True}}]}))
+        cfg={"nvr":{"cameras":[],"storage_path":"/srv/kirranvr","retention_days":14}}
+        self.assertTrue(app.merge_nvr_from_bundle(cfg))
+        cam=cfg["nvr"]["cameras"][0]
+        self.assertEqual(cam["name"],"Pargola")
+        self.assertEqual(cam["record_quality"],"web720")
+        self.assertEqual(cfg["nvr"]["retention_days"],8)
+    def test_sync_writes_quality_and_preserves_bundle_secrets(self):
+        (self.data/"config.json").write_text(self._json.dumps({
+            "storage_path":"/srv/kirranvr","retention_days":8,
+            "oidc":{"issuer":"https://192.168.11.102:8768","client_id":"kirranas-kirranvr",
+                    "client_secret":"keepme","ca_file":"/kirranas-ca.pem"},
+            "layout":{"order":["abc"],"cols":2},
+            "cameras":[{"id":"abc","name":"Pargola","ip":"192.168.22.6",
+                "main_rtsp":"rtsp://192.168.22.6:554/stream1","username":"u",
+                "password":"bundlepw","record_mode":"always",
+                "record_quality":"original","retention_days":14}]}))
+        nvr={"storage_path":"/srv/tank/cams","retention_days":8,"alerts":{},
+             "cameras":[{"id":"mod1","name":"Pargola","ip":"192.168.22.6",
+                "main_rtsp":"rtsp://192.168.22.6:554/stream1","username":"u",
+                "password":"","record_mode":"always","record_quality":"h265",
+                "retention_days":30,"schedule_hours":list(range(24)),
+                "detect":{"motion":True,"person":False,"vehicle":False}}]}
+        note=app.sync_nvr_to_bundle(nvr)
+        self.assertIn("Synced",note)
+        b=self._bundle()
+        self.assertEqual(b["cameras"][0]["record_quality"],"h265")
+        self.assertEqual(b["cameras"][0]["retention_days"],30)
+        self.assertEqual(b["cameras"][0]["password"],"bundlepw")
+        self.assertEqual(b["oidc"]["client_secret"],"keepme")
+        self.assertEqual(b["layout"]["cols"],2)
+        self.assertEqual(b["storage_path"],"/srv/tank/cams")
+    def test_sync_skips_when_bundle_not_installed(self):
+        import shutil; shutil.rmtree(app.APPS_DIR/"kirranvr")
+        note=app.sync_nvr_to_bundle({"cameras":[],"storage_path":"/srv/kirranvr"})
+        self.assertIn("applies when the KirraNVR bundle is installed",note)
+        self.assertFalse((app.APPS_DIR/"kirranvr").exists())
+    def test_ui_browse_retention_and_quality(self):
+        src=open(app.__file__).read()
+        for tok in ("nvrBrowseStorage","Default keep days (new cameras)",
+                    "Apply keep-days to all cameras","apply_retention_all",
+                    "nvrQual-","syncs to the KirraNVR bundle"):
+            self.assertIn(tok,src)
