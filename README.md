@@ -247,6 +247,23 @@ CasaOS/Cosmos needs that panel's admin session, so it is a documented
 limitation, not silently claimed. We do not fork upstream apps to force
 SSO; a stale fork would be worse security than an honest limitation.
 
+**KirraNAS gatekeeper page.** Every installed app opens through a KirraNAS
+landing page (`/gate/<app>`) with two choices, so users always have the
+flexibility to pick:
+
+- **Continue with KirraNAS** — OIDC SSO as the NAS user. KirraNAS manages
+  the account, and the user's NAS home folder, pools and shares are visible
+  in the app where it supports them. For apps without OIDC, this verifies
+  the KirraNAS session first (front door), then opens the app's own login.
+- **Continue with <App> login** — the app's original login. App-only
+  account, no NAS user management, and NAS mounts are **not visible** to
+  those users.
+
+Catalog apps with zero-config KirraNAS login at install: Grafana, Gitea,
+Paperless-ngx and Open WebUI (OIDC settings injected / auth source
+registered automatically, KirraNAS CA trusted), plus PhotoPrism and
+Vaultwarden. Dockhand keeps its native "Continue with KirraNAS" button.
+
 ## KirraOffice and third-party apps
 
 KirraOffice is a KirraNAS bundle that installs and auto-configures the

@@ -162,7 +162,7 @@
       ],
       "website": "https://docs.paperless-ngx.com",
       "logo_url": "https://cdn.simpleicons.org/paperlessngx",
-      "sso": false
+      "sso": true
     },
     {
       "id": "syncthing",
@@ -524,7 +524,7 @@
       ],
       "website": "https://openwebui.com",
       "logo_url": "https://cdn.simpleicons.org/openai",
-      "sso": false
+      "sso": true
     },
     {
       "id": "anythingllm",

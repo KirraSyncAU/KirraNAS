@@ -194,7 +194,11 @@ def install_app(app_id, apps_dir=None):
         env=[f"{k}={v.format(issuer=issuer,client_id=client['client_id'],client_secret=client['client_secret'])}"
              for k,v in tmpl.items()]
         if env:
-            app=dict(app); app["environment"]=list(app.get("environment",[]))+env
+            app=dict(app); app["environment"]=list(app.get("environment",[]))+env+[
+                "SSL_CERT_FILE=/kirranas-ca.pem",
+                "REQUESTS_CA_BUNDLE=/kirranas-ca.pem",
+                "NODE_EXTRA_CA_CERTS=/kirranas-ca.pem"]
+            app["volumes"]=list(app.get("volumes",[]))+["/opt/kirranas/ca.pem:/kirranas-ca.pem:ro"]
         sso_note=(f" KirraNAS SSO client created ({client['client_id']}); "
                   f"issuer {issuer}. " + ("OIDC settings injected at install."
                   if env else "Finish OIDC in the app's Settings > Authentication "
@@ -207,7 +211,8 @@ def install_app(app_id, apps_dir=None):
                            capture_output=True, text=True, timeout=300)
         if r.returncode == 0:
             s["apps"][app_id]["running"] = True; save_state(s)
-            return {"ok": True, "message": f"{app['name']} installed and started on port {app['port']}." + sso_note}
+            extra = configure_gitea() if app_id == "gitea" else ""
+            return {"ok": True, "message": f"{app['name']} installed and started on port {app['port']}." + sso_note + extra}
         return {"ok": True, "message": f"Compose written to {compose}; docker compose failed: {r.stderr.strip()[:200]}"}
     return {"ok": True, "message": f"Compose written to {compose}. Docker not available here — run: docker compose -f {compose} up -d"}
 
@@ -346,7 +351,26 @@ SSO_ENV_TEMPLATES={
                "PHOTOPRISM_OIDC_SECRET":"{client_secret}","PHOTOPRISM_OIDC_SCOPES":"openid profile email"},
  "vaultwarden":{"SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"{issuer}",
                 "SSO_CLIENT_ID":"{client_id}","SSO_CLIENT_SECRET":"{client_secret}"},
- "gitea":{"GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION":"true"},
+ "gitea":{"GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION":"true",
+          "GITEA__oauth2_client__UPDATE_AVATAR":"true"},
+ "grafana":{"GF_AUTH_GENERIC_OAUTH_ENABLED":"true",
+            "GF_AUTH_GENERIC_OAUTH_NAME":"KirraNAS",
+            "GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP":"true",
+            "GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN":"true",
+            "GF_AUTH_GENERIC_OAUTH_CLIENT_ID":"{client_id}",
+            "GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET":"{client_secret}",
+            "GF_AUTH_GENERIC_OAUTH_SCOPES":"openid profile email",
+            "GF_AUTH_GENERIC_OAUTH_AUTH_URL":"{issuer}/oidc/authorize",
+            "GF_AUTH_GENERIC_OAUTH_TOKEN_URL":"{issuer}/oidc/token",
+            "GF_AUTH_GENERIC_OAUTH_API_URL":"{issuer}/oidc/userinfo",
+            "GF_AUTH_GENERIC_OAUTH_TLS_SKIP_VERIFY_INSECURE":"true",
+            "GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH":"contains(groups[*], 'admin') && 'Admin' || 'Editor'"},
+ "paperless":{"PAPERLESS_APPS":"allauth.socialaccount.providers.openid_connect",
+              "PAPERLESS_SOCIALACCOUNT_PROVIDERS":'{{"openid_connect":{{"APPS":[{{"provider_id":"kirranas","name":"KirraNAS","client_id":"{client_id}","secret":"{client_secret}","settings":{{"server_url":"{issuer}" }}}}]}}}}'},
+ "openwebui":{"ENABLE_OAUTH_SIGNUP":"true","OAUTH_PROVIDER_NAME":"KirraNAS",
+              "OPENID_PROVIDER_URL":"{issuer}/.well-known/openid-configuration",
+              "OAUTH_CLIENT_ID":"{client_id}","OAUTH_CLIENT_SECRET":"{client_secret}",
+              "OAUTH_SCOPES":"openid profile email"},
  "dockhand":{"OIDC_AUTOLOGIN":"true"},
  "jellyfin":{},
  "nextcloud":{},
@@ -1799,7 +1823,7 @@ def bundle_compose(bundle_id):
     container_name: cosmos-server
     hostname: cosmos-server
     ports: ["8084:80","8444:443"]
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock","./config:/config"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock","./config:/config","/:/mnt/host:ro"]
     restart: unless-stopped
 """
     if bundle_id=="kirrateam-vault":
@@ -1847,7 +1871,51 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffic
 {"id":"kirraphotos","name":"KirraPhotos (PhotoPrism)","port":2342,"description":"Photo browser bundle, upstream PhotoPrism auto-configured."},
 {"id":"jellyfin","name":"Jellyfin Media","port":8096,"description":"Movies, TV and music streaming."},
 {"id":"kirrateam-vault","name":"KirraTeam Vault (Vaultwarden)","port":8222,"description":"Team password manager: organizations, shared collections, admin reset. Login: click Use single sign-on, enter <kirranas-username>@kirranas.local"},
-{"id":"cosmos","name":"Cosmos Cloud","port":8444,"description":"Alternative panel with app store, reverse proxy and OIDC SSO."}]
+{"id":"cosmos","name":"Cosmos Cloud","port":8444,"description":"Alternative panel with app store and reverse proxy. Cosmos is its own identity provider, so it uses its own login (use the same username/password as KirraNAS); open it at the NAS LAN IP it was set up with."}]
+# --- KirraNAS gatekeeper landing (/gate/<app>) ---
+# Design (Rasel, 24 Dec 2026): every app opens through a KirraNAS landing
+# page with two choices:
+#   [Continue with KirraNAS]  OIDC SSO as the NAS user. KirraNAS manages the
+#                             account; NAS home folder, pools and shares are
+#                             visible in the app where it supports them.
+#   [Continue with <App> login] the app's original login. App-only account,
+#                             no NAS user management, NAS mounts NOT visible
+#                             to those users.
+# Apps without OIDC: Continue with KirraNAS verifies the KirraNAS session
+# first (front door), then opens the app's own login.
+SSO_OPEN_PATHS={"nextcloud-onlyoffice":"/apps/user_oidc/login/1",
+    "nextcloud":"/apps/user_oidc/login/1",
+    "jellyfin":"/sso/OID/start/KirraNAS",
+    "kirraphotos":"/api/v1/oidc/login","photoprism":"/api/v1/oidc/login",
+    "grafana":"/login/generic_oauth","gitea":"/user/oauth2/KirraNAS",
+    "paperless":"/accounts/oidc/kirranas/login/",
+    "openwebui":"/oauth/oidc/login","dockhand":"/",
+    "kirrateam-vault":"/#/sso","vaultwarden":"/#/sso","immich":"/"}
+GATE_PORTS={"nextcloud-onlyoffice":(8443,"https"),"kirrateam-vault":(8445,"https"),
+    "kirraphotos":(8446,"https"),"cosmos":(8444,"https"),
+    "webmin":(10000,"https"),"casaos":(3868,"http")}
+GATE_PANELS=[{"id":"webmin","name":"Webmin","port":10000},
+             {"id":"casaos","name":"CasaOS","port":3868},
+             {"id":"cosmos","name":"Cosmos Cloud","port":8444}]
+
+def gate_app(app_id):
+    for a in all_apps()+BUNDLES+GATE_PANELS:
+        if a["id"]==app_id:
+            port,scheme=GATE_PORTS.get(app_id,(a["port"],"http"))
+            return {"id":app_id,"name":a["name"],"port":port,"scheme":scheme,
+                    "logo":a.get("logo_url",""),
+                    "sso_path":SSO_OPEN_PATHS.get(app_id)}
+    return None
+
+def gate_url(app, host, go, username=""):
+    path="/"
+    if go=="sso" and app["sso_path"]:
+        path=app["sso_path"]
+        if app["id"] in ("kirrateam-vault","vaultwarden") and username:
+            from urllib.parse import quote as _q
+            path="/#/sso?identifier="+_q(username+"@kirranas.local")
+    return f"{app['scheme']}://{host}:{app['port']}{path}"
+
 def configure_kirraoffice():
     """Auto-configure KirraOffice: install Nextcloud, wire ONLYOFFICE,
     PDF viewer and KirraNAS OIDC SSO. Idempotent."""
@@ -1897,6 +1965,8 @@ def configure_kirraoffice():
             "--discoveryuri=https://"+host+":8768/.well-known/openid-configuration",
             "--scope=openid profile email","--unique-uid=0",
             "--mapping-groups=groups","--group-provisioning=1")
+    occ("config:system:set","memcache.local","--value=\\OC\\Memcache\\APCu")
+    occ("config:system:set","memcache.locking","--value=\\OC\\Memcache\\APCu")
     occ("config:system:set","overwriteprotocol","--value=https")
     occ("config:system:set","trusted_proxies","0","--value=172.16.0.0/12")
     # Trust KirraNAS self-signed cert inside Nextcloud for OIDC discovery.
@@ -2050,6 +2120,27 @@ def configure_dockhand():
     except Exception as ex:
         return f"Dockhand auto-setup deferred ({ex})"
 
+def configure_gitea():
+    """Zero-config Gitea: register KirraNAS as OAuth2 auth source via CLI.
+    Idempotent; runs inside the gitea container as git user."""
+    try:
+        client = oidc_client_for("gitea"); host = lan_ip()
+        base = ["docker","exec","-u","git","gitea-gitea-1","gitea","admin","auth"]
+        lst = subprocess.run(base+["list"], capture_output=True, text=True, timeout=120)
+        if "KirraNAS" in (lst.stdout or ""):
+            return " Gitea: KirraNAS login already configured."
+        r = subprocess.run(base+["add-oauth","--name","KirraNAS","--provider","openidConnect",
+            "--key",client["client_id"],"--secret",client["client_secret"],
+            "--auto-discover-url",f"https://{host}:8768/.well-known/openid-configuration",
+            "--scopes","openid profile email"],
+            capture_output=True, text=True, timeout=180)
+        audit("gitea.configure", f"rc={r.returncode}")
+        return (" Gitea: 'Sign in with KirraNAS' added (auto-registration on)."
+                if r.returncode == 0 else
+                " Gitea: finish OAuth source in Site Administration > Authentication.")
+    except Exception as ex:
+        return f" Gitea auto-setup deferred ({ex})"
+
 def mirror_panel_login(username, password):
     """Best-effort synced login for panels without external OIDC (CasaOS/Cosmos).
     CasaOS: POST /v1/users/login then register/update is admin-only and undocumented;
@@ -2106,7 +2197,8 @@ def install_bundle(bundle_id):
             "  proxy_set_header Host $host:8443;\n"
             "  proxy_set_header X-Forwarded-Proto https;\n"
             "  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-            "  proxy_connect_timeout 300s; proxy_read_timeout 300s;\n }\n}\n")
+            "  proxy_http_version 1.1; proxy_set_header Connection \"\";\n"
+            "  proxy_connect_timeout 300s; proxy_read_timeout 300s; proxy_send_timeout 300s;\n }\n}\n")
     audit("bundle.install",bundle_id)
     st=state(); meta=next((b for b in BUNDLES if b["id"]==bundle_id),{})
     st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,
@@ -2414,9 +2506,8 @@ def page(username="admin"):
         alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
         dot="🟢" if alive else "🔴"
         if alive:
-            path="/apps/user_oidc/login/1" if app_id=="nextcloud-onlyoffice" else "/"
-            return (f"<button class=ghost title='Running — click to open (auto-login via KirraNAS SSO)' "
-                    f"onclick=\"window.open('{scheme}://'+location.hostname+':{port}{path}','_blank')\">"
+            return (f"<button class=ghost title='Running — opens the KirraNAS sign-in choice page' "
+                    f"onclick=\"window.open('/gate/{app_id}','_blank')\">"
                     f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ↗</button>")
         return (f"<button class=ghost title='Stopped — click to start' "
                 f"onclick=\"act('{app_id}','start')\">"
@@ -3483,8 +3574,8 @@ refresh();setInterval(refresh,10000);
             "__STORE_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=store onclick=\"openModule('store','App Store',980,680)\"><span class=ic>🛍️</span>App Store</button>"),
             "__DOCKER_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=docker onclick=\"openModule('docker','Docker Manager',980,680)\"><span class=ic>🐳</span>Docker</button>"),
             "__STORE_BTN__": ("" if NAS_ONLY else "<button onclick=\"openModule('store','App Store',980,680)\">🛍️ App Store</button>"),
-            "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Alternative panel</p></div></div>\n<p class=desc>App store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; synced login planned (Cosmos is its own identity provider).</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>\n<p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Install guidance: curl -fsSL https://get.casaos.io | sudo bash — use a different port to KirraNAS.</p></div>\n</div>'),
-            "__WEBMIN__": e(links["webmin"]), "__COSMOS__": e(links.get("cosmos","http://{host}:8084")), "__CASAOS__": e(links["casaos"])}
+            "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Alternative panel</p></div></div>\n<p class=desc>App store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; Cosmos is its own identity provider — sign in with its own login (same username/password as KirraNAS recommended); open via the LAN IP used at setup, other addresses are rejected by Cosmos.</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>\n<p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Install guidance: curl -fsSL https://get.casaos.io | sudo bash — use a different port to KirraNAS.</p></div>\n</div>'),
+            "__WEBMIN__": e(links["webmin"]), "__COSMOS__": e(links.get("cosmos","https://{host}:8444")), "__CASAOS__": e(links["casaos"])}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
     return tpl
@@ -3494,6 +3585,8 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, obj, code=200):
         body = json.dumps(obj).encode()
         self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Pragma", "no-cache")
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def session(self):
         c=SimpleCookie(self.headers.get("Cookie",""))
@@ -3538,12 +3631,74 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
  if(v.ok)location.href='/';else alert('Passkey verification failed');
  }}catch(e){{alert('Passkey: '+e.message);}}}}
 </script></body></html>""".encode()
-        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store, no-cache, must-revalidate");self.send_header("Pragma","no-cache");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+    def gate_page(self, app_id):
+        from urllib.parse import parse_qs as _pq, quote as _q
+        app = gate_app(app_id)
+        if not app:
+            return self.send_json({"error":"unknown app"},404)
+        host = self.headers.get("Host","localhost").split(":")[0]
+        go = _pq(urlparse(self.path).query).get("go",[""])[0]
+        sess = self.session()
+        if go == "app":
+            self.send_response(302)
+            self.send_header("Location", gate_url(app,host,"app"))
+            self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.end_headers(); return
+        if go == "sso":
+            if not DEMO and not sess:
+                self.send_response(302)
+                self.send_header("Location","/login?next="+_q(f"/gate/{app_id}?go=sso",safe=""))
+                self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.end_headers(); return
+            audit("gate.sso", app_id)
+            self.send_response(302)
+            self.send_header("Location", gate_url(app,host,"sso",(sess or {}).get("username","")))
+            self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.end_headers(); return
+        e = html.escape
+        logo = (f"<img class=applogo src='{e(app['logo'])}' alt='' onerror=\"this.remove()\">"
+                if app["logo"] else f"<div class=initial>{e(app['name'][:1].upper())}</div>")
+        sso_note = ("Sign in once with your KirraNAS account (SSO). Your NAS home folder, "
+                    "pools and shares are visible in this app."
+                    if app["sso_path"] else
+                    "Verify your KirraNAS session first, then use this app's own login. "
+                    "This app does not support KirraNAS SSO yet.")
+        body = f"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>{e(app['name'])} — KirraNAS</title><link rel=icon href=/icon.webp>
+<style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;min-height:100vh;margin:0}}
+.card{{background:#241a45;padding:32px 28px;border-radius:18px;max-width:400px;width:92%;text-align:center;box-shadow:0 18px 50px #0008}}
+.logo{{width:64px;height:64px;border-radius:16px;margin:0 auto 4px;display:block}}
+.applogo{{width:72px;height:72px;object-fit:contain;margin:10px auto;display:block}}
+.initial{{width:72px;height:72px;border-radius:18px;background:#7c5cff;font-size:34px;font-weight:800;display:grid;place-items:center;margin:10px auto}}
+.brand{{font-size:15px;font-weight:700;letter-spacing:.4px;color:#cbbcff}}
+h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-height:1.5}}
+.btn{{display:block;margin:14px 0 4px;padding:14px;border-radius:10px;font-weight:800;font-size:16px;text-decoration:none}}
+.kirra{{background:#e8b64c;color:#241a45}} .appbtn{{background:#3a2a6b;color:#f3efff;border:1px solid #7c5cff}}
+.small{{font-size:12.5px;color:#9d8fd0;margin:2px 0 10px}}</style></head><body>
+<div class=card><img class=logo src=/icon.webp alt='KirraNAS OS'>
+<div class=brand>KirraNAS OS</div>{logo}<h1>{e(app['name'])}</h1>
+<p>How do you want to sign in?</p>
+<a class="btn kirra" href="/gate/{app_id}?go=sso">Continue with KirraNAS</a>
+<p class=small>{sso_note}</p>
+<a class="btn appbtn" href="/gate/{app_id}?go=app">Continue with {e(app['name'])} login</a>
+<p class=small>Use the app's original login. App-only account — no NAS user
+management, and NAS mounts are not visible to those users.</p>
+</div></body></html>""".encode()
+        self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
+        self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+        self.send_header("Pragma","no-cache")
+        self.send_header("Content-Length",str(len(body))); self.end_headers()
+        self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
         if path=="/logout":
             c=SimpleCookie(self.headers.get("Cookie","")); tok=c["kirranas_session"].value if "kirranas_session" in c else ""; SESSIONS.pop(tok,None)
-            self.send_response(302);self.send_header("Location","/login");self.end_headers();return
+            self.send_response(302);self.send_header("Location","/login")
+            self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.send_header("Set-Cookie","kirranas_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0")
+            self.end_headers();return
         scheme = "https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
         base = f"{scheme}://{self.headers.get('Host','localhost')}"
         if path == "/.well-known/openid-configuration":
@@ -3552,13 +3707,16 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             return self.send_json(oidc_jwks())
         if path == "/oidc/userinfo":
             token = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-            username = OIDC_TOKENS.get(token)
-            if not username:
+            rec = OIDC_TOKENS.get(token)
+            if not rec:
                 return self.send_json({"error": "invalid_token"}, 401)
+            username = rec["username"] if isinstance(rec, dict) else rec
+            role = rec.get("role", "user") if isinstance(rec, dict) else "user"
             return self.send_json({"sub": username, "preferred_username": username,
                                    "name": username,
                                    "email": username+"@kirranas.local",
-                                   "email_verified": True})
+                                   "email_verified": True,
+                                   "groups": ["admin"] if role == "admin" else ["users"]})
         if path == "/oidc/authorize":
             from urllib.parse import parse_qs as _pq, urlencode as _ue
             q = _pq(urlparse(self.path).query)
@@ -3571,6 +3729,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
                 from urllib.parse import quote as _q
                 self.send_response(302)
                 self.send_header("Location", "/login?next="+_q(self.path,safe=""))
+                self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
                 self.end_headers(); return
             username = (sess or {}).get("username", "admin")
             code = secrets.token_urlsafe(24)
@@ -3581,15 +3740,33 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
                                 "nonce": q.get("nonce", [""])[0]}
             sep = "&" if "?" in redirect else "?"
             loc = redirect + sep + _ue({"code": code, "state": q.get("state", [""])[0]})
-            self.send_response(302); self.send_header("Location", loc); self.end_headers(); return
+            self.send_response(302); self.send_header("Location", loc)
+            self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.end_headers(); return
+        if path.startswith("/gate/"):
+            return self.gate_page(path[len("/gate/"):].strip("/"))
         if not DEMO and path not in ("/login","/setup","/icon.webp","/manifest.json"):
-            if not self.authed(): return self.login_page()
+            if not self.authed():
+                if path.startswith("/api/"):
+                    return self.send_json({"ok":False,"error":"login required"},401)
+                from urllib.parse import quote as _q2
+                self.send_response(302)
+                self.send_header("Location","/login?next="+_q2(self.path,safe=""))
+                self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.end_headers(); return
         if path in ("/login","/setup"):
+            if path=="/login" and not DEMO and self.authed():
+                from urllib.parse import parse_qs as _pq3
+                nxt=_pq3(urlparse(self.path).query).get("next",["/"])[0]
+                if not nxt.startswith(("/oidc/","/gate/")): nxt="/"
+                self.send_response(302); self.send_header("Location",nxt)
+                self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.end_headers(); return
             return self.login_page(setup=path=="/setup" and not admin_rec() and not DEMO)
         if path == "/":
             sess = self.session() or {}
             body = page(sess.get("username", "admin")).encode()
-            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Cache-Control", "no-store")
+            self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Cache-Control", "no-store, no-cache, must-revalidate"); self.send_header("Pragma", "no-cache")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
         elif path == "/manifest.json":
             return self.send_json({"name":"KirraNAS OS","short_name":"KirraNAS",
@@ -3724,8 +3901,12 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
                 audit("login",f"{user} ({source},{role})")
                 from urllib.parse import parse_qs as _pq2
                 nxt=_pq2(urlparse(self.path).query).get("next",["/"])[0]
-                if not nxt.startswith("/oidc/"): nxt="/"
-                self.send_response(302);self.send_header("Location",nxt);self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax");self.end_headers();return
+                if not nxt.startswith(("/oidc/","/gate/")): nxt="/"
+                self.send_response(302);self.send_header("Location",nxt)
+                self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                _sec="; Secure" if (ROOT/"cert.pem").exists() else ""
+                self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200{_sec}")
+                self.end_headers();return
             return self.login_page(False,"Invalid login")
         if path0 == "/oidc/token":
             length=int(self.headers.get("Content-Length",0))
@@ -3745,7 +3926,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             audit("oidc.token", f"client={client_id} code={'ok' if rec else 'missing'}")
             if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id or secret!=expected:
                 return self.send_json({"error":"invalid_grant"},400)
-            token=secrets.token_urlsafe(32); OIDC_TOKENS[token]=rec["username"]
+            token=secrets.token_urlsafe(32); OIDC_TOKENS[token]={"username":rec["username"],"role":rec.get("role","user")}
             scheme="https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
             base=f"{scheme}://{self.headers.get('Host','localhost')}"
             return self.send_json({"access_token":token,"token_type":"Bearer",
