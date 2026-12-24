@@ -804,3 +804,19 @@ class OidcHealTests(unittest.TestCase):
         app.save_json(target, {"a": 1})
         self.assertEqual(_json.loads(target.read_text()), {"a": 1})
         self.assertEqual(list(target.parent.glob("*.tmp*")), [])
+
+class KirraNVRDaySummaryTests(unittest.TestCase):
+    def test_coverage_gaps(self):
+        cov=app.nvr_day_coverage([{"time":"08:00:00"},{"time":"08:10:00"},{"time":"09:00:00"}])
+        self.assertEqual(cov["segments"],3)
+        self.assertEqual(cov["gaps"],[{"from":"08:20","to":"09:00","minutes":40}])
+    def test_summary_safety_and_ui(self):
+        old=app.DEMO; app.DEMO=False
+        try:
+            self.assertFalse(app.nvr_generate_summary("","2026-12-25",300)["ok"])
+            self.assertFalse(app.nvr_generate_summary("../etc","2026-12-25",300)["ok"])
+            self.assertIsNone(app.nvr_summary_file("Pargola","2026-12-25-999x.mp4"))
+        finally: app.DEMO=old
+        src=open(app.__file__).read()
+        for tok in ("Play full day","Quick summary","nvrMakeSummary","Export summary","nvrClock","nvr-playhead","summary_status"):
+            self.assertIn(tok,src)

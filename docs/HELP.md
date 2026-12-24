@@ -466,4 +466,5 @@ KirraNVR finds and records your cameras — no RTSP path hunting, no YAML.
 1. Open **KirraNVR** in the dock → **Discover cameras** (ONVIF + mDNS + network scan).
 2. Pick a suggestion (brand + confidence), enter camera username/password, **Test**, then **Add this camera**.
 3. Recording: pool/share folder, retention days, per camera always/schedule (tap hours)/motion/off. Install/open the KirraNVR bundle for live view + recording engine; **Continue with KirraNAS** SSO.
+4. Playback: pick camera + date, click a gold timeline bar or a recording. **▶ Play full day** plays continuously across every segment (gaps skipped, moving playhead + day clock, coverage shown). **⚡ Quick summary** makes a timelapse of the whole recorded day — 60× (~24 min), 300× (~5 min) or 900× (~1½ min) — with progress, then plays it and offers ⬇ Export summary (MP4). Motion-only highlights arrive with AI detection (phase 2).
 - Motion/person/vehicle AI: phase 2 (local). Only record cameras you own; camera VLAN with no internet recommended; never port-forward cameras.
