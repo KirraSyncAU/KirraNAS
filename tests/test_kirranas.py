@@ -286,6 +286,16 @@ class KirraNVRTests(unittest.TestCase):
             self.assertTrue(all(d["suggestions"] for d in r["devices"]))
         finally:
             app.DEMO = old
+    def test_demo_test_returns_live_preview(self):
+        old=app.DEMO; app.DEMO=True
+        try:
+            r=app.nvr_action({"action":["test"],"url":["rtsp://192.168.22.240:554/stream1"],
+                "username":["u"],"password":["p"],"sub_rtsp":["rtsp://192.168.22.240:554/stream2"]})
+            self.assertTrue(r["ok"]); self.assertIn("/api/nvr/preview/",r["preview_url"])
+            cam=app.nvr_preview_cam(r["preview_url"].split("/")[4])
+            self.assertEqual(cam["username"],"u")
+            body,ctype=app.nvr_snapshot(cam); self.assertTrue(body)
+        finally: app.DEMO=old
     def test_bundle_and_gate(self):
         self.assertTrue(any(b["id"]=="kirranvr" and b["port"]==8770 for b in app.BUNDLES))
         self.assertEqual(app.gate_app("kirranvr")["sso_path"], "/oidc/login")

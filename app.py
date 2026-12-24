@@ -2114,6 +2114,7 @@ def create_custom_yaml(form):
 
 # --- v2: auth, audit, bundles, real shares ---
 SESSIONS={}
+NVR_PREVIEWS={}  # token->{cam,exp} ephemeral add-camera preview, creds server-side only
 LOGIN_FAILS={}  # (user,ip) -> [count, lock_until]
 
 # --- OS user sync (Webmin-style): portal login uses host accounts via PAM.
@@ -3714,6 +3715,37 @@ def nvr_discover(cidr=""):
     scanned=", ".join(cidrs) if not DEMO else "demo"
     return {"ok":True,"devices":devices,"cidrs":cidrs if not DEMO else [],
             "message":f"Scanned {scanned} — found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
+def nvr_make_preview(url,username="",password="",sub_rtsp="",name="Camera"):
+    now=time.time()
+    for k in [k for k,v in NVR_PREVIEWS.items() if v["exp"]<now]: NVR_PREVIEWS.pop(k,None)
+    token=secrets.token_urlsafe(24)
+    NVR_PREVIEWS[token]={"exp":now+300,"cam":{"name":name or "Camera","main_rtsp":url,
+      "sub_rtsp":sub_rtsp or "","username":username or "","password":password or ""}}
+    return f"/api/nvr/preview/{token}/live"
+def nvr_preview_cam(token):
+    rec=NVR_PREVIEWS.get(token)
+    if not rec or rec["exp"]<time.time():
+        NVR_PREVIEWS.pop(token,None); return None
+    return rec["cam"]
+def nvr_snapshot(cam):
+    if DEMO:
+        svg=(f'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">'
+             f'<rect width="100%" height="100%" fill="#241a45"/>'
+             f'<text x="50%" y="50%" fill="#fff" font-family="sans-serif" font-size="24" text-anchor="middle">'
+             f'{html.escape(cam["name"])} live preview (demo) {time.strftime("%H:%M:%S")}</text></svg>').encode()
+        return svg,"image/svg+xml"
+    ffmpeg=shutil.which("ffmpeg")
+    if not ffmpeg: return None,None
+    from urllib.parse import quote as _q
+    url=cam.get("sub_rtsp") or cam["main_rtsp"]
+    if cam.get("username") and "@" not in url.split("://",1)[1].split("/",1)[0]:
+        url=url.replace("rtsp://",f"rtsp://{_q(cam['username'],safe='')}:{_q(cam.get('password',''),safe='')}@",1)
+    try:
+        r=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
+            "-i",url,"-frames:v","1","-f","image2","-"],capture_output=True,timeout=12)
+        if r.returncode==0 and r.stdout: return r.stdout,"image/jpeg"
+    except Exception: pass
+    return None,None
 def nvr_state():
     cfg=config(); nvr=cfg.get("nvr",{})
     cams=[{k:v for k,v in c.items() if k!="password"} for c in nvr.get("cameras",[])]
@@ -3769,7 +3801,7 @@ def nvr_action(form, role="admin"):
         return {"ok":True,"message":"KirraNVR settings saved"}
     if act=="test":
         url=form.get("url",[""])[0].strip()
-        if DEMO: return {"ok":True,"message":"DEMO: stream looks good (simulated) h264 1920x1080"}
+        if DEMO: return {"ok":True,"message":"DEMO: stream looks good (simulated) h264 1920x1080 — live preview below","preview_url":nvr_make_preview(url,form.get("username",[""])[0],form.get("password",[""])[0],form.get("sub_rtsp",[""])[0],form.get("name",["Camera"])[0])}
         m=re.match(r"rtsp://([^:/@]+)(?::(\d+))?",url)
         if not m: return {"ok":False,"error":"Invalid RTSP URL"}
         import socket as _s
@@ -3777,7 +3809,10 @@ def nvr_action(form, role="admin"):
             with _s.create_connection((m.group(1),int(m.group(2) or 554)),timeout=2) as sock:
                 sock.sendall(f"OPTIONS {url} RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
                 data=sock.recv(1024).decode("utf-8","ignore")
-            return {"ok":"RTSP" in data,"message":data.splitlines()[0] if data else "No answer"}
+            ok="RTSP" in data
+            out={"ok":ok,"message":((data.splitlines()[0] if data else "No answer")+" — live preview below") if ok else "No RTSP answer"}
+            if ok: out["preview_url"]=nvr_make_preview(url,form.get("username",[""])[0],form.get("password",[""])[0],form.get("sub_rtsp",[""])[0],form.get("name",["Camera"])[0])
+            return out
         except OSError as ex:
             return {"ok":False,"error":f"Cannot reach camera RTSP: {ex}"}
     return {"ok":False,"error":"Unknown KirraNVR action"}
@@ -4566,17 +4601,23 @@ if(q('#nvrDiscover')){let nvrDevs=[];
     '<button class=ghost onclick="nvrTestSugg('+di+','+si+')">Test</button></div>'+
     '<div class=muted>'+escHtml(sg.main_rtsp)+(sg.note?' · '+escHtml(sg.note):'')+'</div>').join('')+
    '<div id=nvrMsg-'+di+' class=muted></div></div>').join('')||'<p class=muted>No cameras found — same network? Or manual add.</p>';};
+ window.nvrShowPreview=(el,r)=>{el.innerHTML='';const d=document.createElement('div');d.textContent=r.message||r.error||'';el.appendChild(d);
+  if(r.ok&&r.preview_url){const img=document.createElement('img');img.src=r.preview_url;img.alt='Live camera preview';
+   img.style.cssText='width:100%;max-width:640px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#000;margin-top:8px';
+   img.onerror=()=>{d.textContent+=' (preview could not load — check camera account/password, or install KirraNVR bundle)';};el.appendChild(img);}};
  window.nvrTestSugg=async(di,si)=>{const sg=nvrDevs[di].suggestions[si];
-  const r=await post('/api/nvr',{action:'test',url:sg.main_rtsp,username:q('#nvrUn-'+di+'-'+si).value,password:q('#nvrPw-'+di+'-'+si).value});
-  q('#nvrMsg-'+di).textContent=r.message||r.error||'';};
+  q('#nvrMsg-'+di).textContent='Testing stream…';
+  const r=await post('/api/nvr',{action:'test',url:sg.main_rtsp,sub_rtsp:sg.sub_rtsp,name:sg.name_suggestion,username:q('#nvrUn-'+di+'-'+si).value,password:q('#nvrPw-'+di+'-'+si).value});
+  nvrShowPreview(q('#nvrMsg-'+di),r);};
  window.nvrAddSugg=async(di,si)=>{const sg=nvrDevs[di].suggestions[si];
   const r=await post('/api/nvr',{action:'add',name:q('#nvrNm-'+di+'-'+si).value,brand:sg.brand,ip:sg.ip,
    main_rtsp:sg.main_rtsp,sub_rtsp:sg.sub_rtsp,username:q('#nvrUn-'+di+'-'+si).value,password:q('#nvrPw-'+di+'-'+si).value});
   q('#nvrMsg-'+di).textContent=r.message||r.error||'';if(r.ok)loadNvr();};
  q('#nvrMAdd').onclick=async()=>{const r=await post('/api/nvr',{action:'add',name:q('#nvrMName').value,main_rtsp:q('#nvrMUrl').value,
   username:q('#nvrMUser').value,password:q('#nvrMPass').value});q('#nvrMMsg').textContent=r.message||r.error||'';if(r.ok)loadNvr();};
- q('#nvrMTest').onclick=async()=>{const r=await post('/api/nvr',{action:'test',url:q('#nvrMUrl').value,
-  username:q('#nvrMUser').value,password:q('#nvrMPass').value});q('#nvrMMsg').textContent=r.message||r.error||'';};
+ q('#nvrMTest').onclick=async()=>{q('#nvrMMsg').textContent='Testing stream…';
+  const r=await post('/api/nvr',{action:'test',url:q('#nvrMUrl').value,name:q('#nvrMName').value||'Camera',
+  username:q('#nvrMUser').value,password:q('#nvrMPass').value});nvrShowPreview(q('#nvrMMsg'),r);};
  q('#nvrSaveSettings').onclick=async()=>{const r=await post('/api/nvr',{action:'settings',storage_path:q('#nvrStorage').value,
   retention_days:q('#nvrRetention').value,webhook:q('#nvrWebhook').value,email:q('#nvrEmail').value});
   toast(r.message||r.error||'');};
@@ -5537,6 +5578,27 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(cron_list())
         elif path == "/api/docker":
             self.send_json(docker_info())
+        elif re.match(r"/api/nvr/preview/[\w-]+/(live|snapshot)$",path):
+            if not self.authed(): return self.send_json({"error":"login required"},401)
+            cam=nvr_preview_cam(path.split("/")[4])
+            if not cam: return self.send_json({"error":"preview expired — press Test again"},404)
+            if path.endswith("/snapshot"):
+                body,ctype=nvr_snapshot(cam)
+                if not body: return self.send_json({"error":"preview unavailable (ffmpeg/camera account)"},502)
+                self.send_response(200);self.send_header("Content-Type",ctype)
+                self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(body)))
+                self.end_headers();self.wfile.write(body);return
+            # MJPEG live: repeated snapshots (demo/ffmpeg); bundle gives full-rate live
+            self.send_response(200);self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control","no-store");self.end_headers()
+            try:
+                for _ in range(120):
+                    body,ctype=nvr_snapshot(cam)
+                    if not body: break
+                    self.wfile.write(b"--frame\r\nContent-Type: "+ctype.encode()+b"\r\n\r\n"+body+b"\r\n")
+                    time.sleep(1)
+            except (BrokenPipeError,ConnectionResetError): pass
+            return
         elif path == "/api/nvr":
             self.send_json(nvr_state())
         elif path == "/api/users":
