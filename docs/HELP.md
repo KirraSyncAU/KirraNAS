@@ -201,7 +201,7 @@ KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.
 
 *Installed Apps on the dashboard — KirraPhotos and Jellyfin*
 
-- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools; originals stay in place. First login if asked: admin / kirraphotos — change it in Settings → Account.
+- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other KirraPhotos users; keep private photos out of `~/Photos` or restrict KirraPhotos accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.
 - **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).
 - New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism → Library → Index.
 

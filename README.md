@@ -294,7 +294,14 @@ root-only), or reset it with
 `docker exec -u www-data nextcloud-onlyoffice-nextcloud-1 php occ user:resetpassword admin`.
 
 KirraPhotos (PhotoPrism bundle) default login: `admin` / `kirraphotos` —
-change it after first login in Settings → Account. Jellyfin asks you to
+change it after first login in Settings → Account.
+
+KirraPhotos mounts pools (`/srv` as originals), `/mnt` and user home
+folders (`/home`, indexed as `home/<username>` — put photos in
+`~/Photos`). OIDC maps each KirraNAS username to its own PhotoPrism
+account, but PhotoPrism has one shared library: indexed home photos are
+visible to other KirraPhotos users, so keep private photos out of
+`~/Photos` or restrict accounts. Jellyfin asks you to
 create its admin in the first-run wizard.
 
 ## About KirraSyncAU

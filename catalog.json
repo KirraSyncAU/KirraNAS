@@ -23,7 +23,7 @@
       "id": "photoprism",
       "name": "PhotoPrism",
       "category": "Photos",
-      "description": "AI-powered photo library: browse, search, maps, face recognition and automatic tagging of your originals.",
+      "description": "AI-powered photo library: browse, search, maps, face recognition and automatic tagging of your originals. Mounts pools (/srv), mounts (/mnt) and user home folders (/home, indexed as home/<username>/Photos). PhotoPrism has one shared library, so indexed home photos are visible to other PhotoPrism users.",
       "image": "photoprism/photoprism:latest",
       "port": 2342,
       "container_port": 2342,
@@ -31,7 +31,9 @@
         "./originals:/photoprism/originals",
         "./storage:/photoprism/storage",
         "/srv:/srv",
-        "/mnt:/mnt"
+        "/mnt:/mnt",
+        "/home:/home",
+        "/home:/photoprism/originals/home"
       ],
       "website": "https://www.photoprism.app",
       "logo_url": "https://cdn.simpleicons.org/photoprism",
