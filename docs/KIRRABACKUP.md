@@ -1,5 +1,7 @@
 # KirraBackup & Sync — design
 
+Home repo: https://github.com/KirraSyncAU/kirrabackup (architecture mirrored there as docs/ARCHITECTURE.md). This file is the KirraNAS integration copy.
+
 KirraNAS OS is a KirraSyncAU product, conceived and led by Rasel Mahmud
 (Founder — concept, vision, project direction) and developed by the
 KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants).
