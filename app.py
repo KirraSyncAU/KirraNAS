@@ -2710,7 +2710,8 @@ def bundle_compose(bundle_id):
       - KIRRANVR_OIDC_ISSUER=https://{host}:8768
       - KIRRANVR_OIDC_CLIENT_ID={client['client_id']}
       - KIRRANVR_OIDC_CLIENT_SECRET={client['client_secret']}
-    volumes: ["./data:/opt/kirranvr","/srv:/srv","/mnt:/mnt","/home:/home"]
+      - KIRRANVR_OIDC_CA_FILE=/kirranas-ca.pem
+    volumes: [\"./data:/opt/kirranvr\",\"/srv:/srv\",\"/mnt:/mnt\",\"/home:/home\",\"/opt/kirranas/ca.pem:/kirranas-ca.pem:ro\"]
     restart: unless-stopped
 """
     return None
@@ -3699,7 +3700,7 @@ def page(username="admin"):
         f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
         f"<p class=desc>{b['description']}</p><div class=btnrow><button onclick=bundle('{b['id']}')>Install bundle</button>"
-        f"<button class=ghost onclick=\"openApp('{b['name']}',{b['port']})\">Open</button></div></div>" for b in BUNDLES)
+        f"<button class=ghost title='Opens sign-in choice in a new tab' onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button></div></div>" for b in BUNDLES)
     disks_html = ''.join(f"<tr><td>{e(str(d['name']))}</td><td>{e(str(d['model']))}</td><td>{e(str(d['size']))}</td><td>{e(str(d['serial']))}</td><td>{e(str(d['health']))}</td></tr>" for d in detect_disks())
     cats = sorted({a.get("category", "") for a in CATALOG})
     cat_opts = "".join(f"<option>{e(c)}</option>" for c in cats)
@@ -3963,7 +3964,7 @@ __STORE_BTN__
 <pre id=bkOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre>
 </template>
 <template id=tpl-nvr><h2>📹 KirraNVR — Cameras <button class=ghost title='Help: how this works' onclick="openHelp('kirranvr')">❓</button></h2>
-<p class=muted>Auto-discover cameras, one-click add with brand suggestions, record to your pool/share. No RTSP path hunting, no YAML. Live view + recording engine: install/open the <b>KirraNVR bundle</b> (App Store) — it opens through the gate with <b>Continue with KirraNAS</b>.</p>
+<p class=muted>Auto-discover cameras, one-click add with brand suggestions, record to your pool/share. No RTSP path hunting, no YAML. Live view + recording engine: install/open the <b>KirraNVR bundle</b> (App Store) — it opens through the gate with <b>Continue with KirraNAS</b>.</p><div class=btnrow><button onclick=\"window.open('/gate/kirranvr','_blank')\">📹 Open KirraNVR ↗ (new tab)</button><span class=muted>Continue with KirraNAS = auto-login; or KirraNVR login.</span></div>
 <h3>➕ Add a camera — the easy way</h3>
 <div class=btnrow><span class=card style=padding:6px>1 · Discover</span><span class=card style=padding:6px>2 · Choose camera</span><span class=card style=padding:6px>3 · Username & test</span><span class=card style=padding:6px>4 · Done 🎉</span></div>
 <div class=btnrow><input id=nvrCidr placeholder="Network e.g. 192.168.11.0/24"><button id=nvrDiscover>🔍 Discover cameras</button><input id=nvrBrandSearch placeholder="Search brand e.g. Hikvision, Reolink, Tapo…"><span id=nvrMsg class=muted></span></div>
