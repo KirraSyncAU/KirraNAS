@@ -558,3 +558,20 @@ class RcloneRemoteTests(unittest.TestCase):
         for need in ("bkRefreshRemotes", "Refresh remotes", "loadRemotes",
                      "_rclone_config_paths", "/home"):
             self.assertIn(need, src)
+    def test_backup_browse_picker(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("pickBackup('bkJobSrc'","pickBackup('bkJobDst'","/api/backup/browse",
+                     "Browse source","Browse destination","Select this folder"):
+            self.assertIn(need, src)
+        orig = app.DEMO; app.DEMO = True
+        try:
+            root = app.backup_browse("")
+            self.assertTrue(root["ok"]); self.assertTrue(root["shortcuts"]); self.assertTrue(root["remotes"])
+            local = app.backup_browse("/srv")
+            self.assertEqual(local["path"], "/srv"); self.assertTrue(local["entries"])
+            remote = app.backup_browse("gdrive:")
+            self.assertIn("gdrive:Backups", [e["path"] for e in remote["entries"]])
+            self.assertFalse(app.backup_browse("nope:")["ok"])
+            self.assertFalse(app.backup_browse("gdrive:../etc")["ok"])
+        finally:
+            app.DEMO = orig
