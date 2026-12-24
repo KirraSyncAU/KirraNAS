@@ -131,16 +131,16 @@ case "$PKG" in
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs acl libpam0g keepassxc rclone python3-cryptography $EXTRA_PKGS ;;
+    run apt-get install -y -qq python3 ca-certificates curl tar samba nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs acl libpam0g keepassxc rclone python3-cryptography ffmpeg $EXTRA_PKGS ;;
   dnf)
     # shellcheck disable=SC2086
-    run dnf install -y -q python3 ca-certificates curl tar $EXTRA_PKGS ;;
+    run dnf install -y -q python3 ca-certificates curl tar ffmpeg $EXTRA_PKGS ;;
   pacman)
     # shellcheck disable=SC2086
-    run pacman -Sy --noconfirm --needed python ca-certificates curl tar $EXTRA_PKGS ;;
+    run pacman -Sy --noconfirm --needed python ca-certificates curl tar ffmpeg $EXTRA_PKGS ;;
   zypper)
     # shellcheck disable=SC2086
-    run zypper --non-interactive install python3 ca-certificates curl tar $EXTRA_PKGS ;;
+    run zypper --non-interactive install python3 ca-certificates curl tar ffmpeg $EXTRA_PKGS ;;
   *)
     echo "[dry-run] install python3 ca-certificates curl tar with distro package manager" ;;
 esac
