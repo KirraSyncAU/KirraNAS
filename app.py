@@ -3051,7 +3051,7 @@ def mirror_panel_login(username, password):
         pass
     return results
 
-def install_bundle(bundle_id):
+def install_bundle(bundle_id, job_id=None):
     if NAS_ONLY: return nas_only_error()
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
@@ -3086,24 +3086,111 @@ def install_bundle(bundle_id):
             "  proxy_connect_timeout 300s; proxy_read_timeout 300s; proxy_send_timeout 300s;\n }\n}\n")
     audit("bundle.install",bundle_id)
     st=state(); meta=next((b for b in BUNDLES if b["id"]==bundle_id),{})
+    name=meta.get("name",bundle_id)
+    log=[]
+    def upd(pct,stage,line=None):
+        if line: log.append(line[-300:])
+        if job_id: _job_update(job_id,pct=pct,stage=stage,log=list(log[-40:]),
+                               containers=_app_containers(bundle_id,compose))
+    upd(15,"Writing compose file…",f"Compose written to {compose}")
+    if not (shutil.which("docker") and not DEMO):
+        st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
+            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True}
+        save_state(st)
+        return {"ok":True,"message":f"Bundle compose written to {compose} (demo/no-docker mode — start it where Docker runs)."}
+    upd(25,"Pulling/building images and starting containers… (first install can take minutes)",
+        "$ docker compose up -d")
+    rc=1
+    try:
+        proc=subprocess.Popen(["docker","compose","-f",str(compose),"up","-d"],
+                              stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        deadline=time.time()+1800
+        for line in proc.stdout:
+            line=line.rstrip()
+            if line: upd(min(80,25+len(log)//2),"Pulling/building images and starting containers…",line)
+            if time.time()>deadline:
+                proc.kill()
+                return {"ok":False,"message":f"{name} install timed out after 30 minutes. Last output in the log — check internet/DNS and disk space, then Retry.","log":log}
+        rc=proc.wait()
+    except Exception as ex:
+        return {"ok":False,"message":f"Could not run Docker: {ex}. Check Docker service in Services, then Retry.","log":log}
+    if rc!=0:
+        tail=[]
+        try:
+            r=subprocess.run(["docker","compose","-f",str(compose),"logs","--tail","30"],
+                             capture_output=True,text=True,timeout=60)
+            tail=(r.stdout+r.stderr).splitlines()[-30:]
+        except Exception: pass
+        reason=next((x for x in reversed(log) if any(k in x.lower() for k in
+                     ("error","failed","denied","no such","port is already","bind","pull access","manifest"))),
+                    log[-1] if log else f"docker compose exited {rc}")
+        st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
+            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True}
+        save_state(st)
+        return {"ok":False,"message":f"{name} did not install. Reason: {reason}\n\nCommon causes: port already used, image pull/build failed (internet/DNS), missing volume folder, or config error. Full output + container logs below.","log":log+["— container logs —"]+tail}
+    msg=f"Bundle {bundle_id} started"
+    if bundle_id=="nextcloud-onlyoffice":
+        upd(85,"Auto-configuring KirraOffice (Nextcloud + OnlyOffice + SSO)…")
+        msg+=" "+configure_kirraoffice()
+    if bundle_id=="jellyfin":
+        upd(85,"Auto-configuring Jellyfin (admin, language, KirraNAS sign-in)…")
+        msg+=" "+configure_jellyfin(folder)
+        subprocess.run(["docker","compose","-f",str(compose),"restart"],
+                       capture_output=True,timeout=300)
+    if bundle_id=="dockhand":
+        upd(85,"Auto-configuring Dockhand KirraNAS login…")
+        time.sleep(5); msg+=" "+configure_dockhand()
+    upd(92,"Checking container status…")
+    containers=_app_containers(bundle_id,compose)
+    running=[c for c in containers if c["state"].lower()=="running"]
+    if containers and not running:
+        tail=[]
+        try:
+            r=subprocess.run(["docker","compose","-f",str(compose),"logs","--tail","30"],
+                             capture_output=True,text=True,timeout=60)
+            tail=(r.stdout+r.stderr).splitlines()[-30:]
+        except Exception: pass
+        st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
+            "name":name,"port":meta.get("port"),"compose":str(compose),"bundle":True}
+        save_state(st)
+        return {"ok":False,"message":f"{name} containers exited immediately ({'; '.join(c['name']+': '+c['status'] for c in containers)}). Container logs below show why.","log":log+["— container logs —"]+tail}
+    # health: wait briefly for the bundle port where one is declared
+    port=meta.get("port")
+    if port:
+        upd(96,f"Waiting for {name} on port {port}…")
+        deadline=time.time()+90
+        while time.time()<deadline and not _port_open(port): time.sleep(2)
+        if _port_open(port): msg+=f" — answering on port {port}."
+        else: msg+=f" — containers running; port {port} not answering yet, give it a minute."
     st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,
-        "name":meta.get("name",bundle_id),"port":meta.get("port"),
-        "compose":str(compose),"bundle":True}
+        "name":name,"port":port,"compose":str(compose),"bundle":True}
     save_state(st)
-    if shutil.which("docker") and not DEMO:
-        r=subprocess.run(["docker","compose","-f",str(compose),"up","-d"],capture_output=True,text=True,timeout=1800)
-        msg=f"Bundle {bundle_id} {'started' if r.returncode==0 else 'compose written, docker failed: '+r.stderr.strip()[:300]}"
-        if r.returncode==0 and bundle_id=="nextcloud-onlyoffice":
-            msg+=" "+configure_kirraoffice()
-        if r.returncode==0 and bundle_id=="jellyfin":
-            msg+=" "+configure_jellyfin(folder)
-            subprocess.run(["docker","compose","-f",str(compose),"restart"],
-                           capture_output=True,timeout=300)
-        if r.returncode==0 and bundle_id=="dockhand":
-            import time as _t; _t.sleep(5)
-            msg+=" "+configure_dockhand()
-        return {"ok":r.returncode==0,"message":msg}
-    return {"ok":True,"message":f"Bundle compose written to {compose}"}
+    upd(100,"Done",msg)
+    return {"ok":True,"message":f"✅ {name} installed and running. Click Open ↗ / its green-dot button (Continue with KirraNAS). {msg}","log":log}
+
+def start_bundle_install(bundle_id):
+    """Bundle install as background job: progress popup + bottom task bar."""
+    if NAS_ONLY: return nas_only_error()
+    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None)
+    if not meta or not bundle_compose(bundle_id):
+        return {"ok":False,"error":"unknown bundle"}
+    name=meta["name"]
+    job_id=secrets.token_hex(6)
+    JOBS[job_id]={"id":job_id,"kind":"bundle.install","name":name,"app_id":bundle_id,
+                  "action":"install","pct":5,"stage":f"Installing {name}…",
+                  "done":False,"ok":None,"message":"","log":[],"containers":[],
+                  "started":time.time(),"label":f"Install {name}"}
+    def run():
+        try:
+            r=install_bundle(bundle_id,job_id=job_id)
+        except Exception as ex:
+            r={"ok":False,"message":f"{name} install failed: {ex}","log":[]}
+        _job_update(job_id,pct=100,done=True,ok=bool(r.get("ok")),
+                    stage="Done" if r.get("ok") else "Failed",
+                    message=r.get("message") or r.get("error") or "",
+                    log=(r.get("log") or JOBS[job_id].get("log") or [])[-40:])
+    threading.Thread(target=run,daemon=True).start()
+    return {"ok":True,"job":job_id,"message":f"Installing {name}…"}
 def apply_smb_shares():
     cfg=config(); shares=[x for x in cfg.get("shares",[]) if x.get("protocol")=="smb"]
     text="# KirraNAS shares\n"+"\n".join(smb_snippet(x) for x in shares)
@@ -4320,7 +4407,7 @@ const win=makeWin(id,title,1020,700);const body=win.querySelector('.winbody');bo
 if(!body.dataset.loaded){body.innerHTML='';const f=document.createElement('iframe');f.src=url;f.title=title;body.appendChild(f);body.dataset.loaded=1;
 const bar=win.querySelector('.titlebar');const ext=document.createElement('button');ext.className='winbtn';ext.textContent='↗';ext.title='Open in new tab';
 ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);}focusWin(id);}
-async function installBundle(id){const r=await post('/api/bundles/'+id+'/install',{});toast(r.message||r.error||'Installing…');}
+function installBundle(id){bundle(id);}
 function openApp(name,port){openLink(name,'http://{host}:'+port+'/');}
 function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
@@ -4940,7 +5027,20 @@ function openThemePicker(){
   Object.entries(THEMES).map(([k,v])=>'<p><button class=ghost style=width:100% onclick="applyTheme(\''+k+'\')">'+v+'</button></p>').join('');
  focusWin('themes');}
 document.addEventListener('DOMContentLoaded',()=>{applyWidgets();applyTheme();});
-function bundle(id){if(confirm('Install bundle '+id+'?'))post('/api/bundles/'+id+'/install',{});}
+async function bundle(id){if(!confirm('Install bundle '+id+'?'))return;
+ const win=makeWin('app-action','⏳ Installing '+id,580,540);focusWin('app-action');
+ win.querySelector('.titlebar b').textContent='⏳ Installing '+id;win.dataset.title='Installing '+id;
+ const body=win.querySelector('.winbody');
+ body.innerHTML='<h3>Installing '+esc(id)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
+ +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
+ +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">Sending install request for '+esc(id)+'…</pre><div id=aaMsg></div>';
+ let r;
+ try{const resp=await fetch('/api/bundles/'+id+'/install',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
+ catch(e){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
+  body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p><button onclick="bundle(\''+id+'\')">↻ Retry</button>';return;}
+ if(!r.job){body.querySelector('#aaBar').style.width='100%';body.querySelector('#aaStage').textContent='Failed — see reason below';
+  body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p><button onclick="bundle(\''+id+'\')">↻ Retry</button>';return;}
+ pollTaskLog();showJobPopup(r.job,'Installing '+id,()=>bundle(id));}
 
 function jobStatusIcon(j){return j.status==='running'?'⏳':j.status==='done'?'✅':'❌';}
 function jobTime(ts){return ts?new Date(ts*1000).toLocaleTimeString():'—';}
@@ -5503,7 +5603,7 @@ management, and NAS mounts are not visible to those users.</p>
             app_id, action = parts[2], parts[3]
             if action == "install": return self.send_json(install_app(app_id))
             if action in ("start", "stop", "restart"): return self.send_json(app_action(app_id, action))
-        if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(install_bundle(parts[2]))
+        if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(start_bundle_install(parts[2]))
         if path == "/api/shares/connect": return self.send_json(share_connect(form))
         if path == "/api/shares":
             r=add_share(form)

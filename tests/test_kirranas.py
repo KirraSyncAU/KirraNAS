@@ -315,3 +315,31 @@ class KirraNVRTests(unittest.TestCase):
             nvr = [c for c in app.dashboard_bundle_apps({}, {}, apps_dir=td, port_open=lambda p: False)
                    if c["id"]=="kirranvr"][0]
             self.assertTrue(nvr["_installed"]); self.assertFalse(nvr["_running"])
+
+class BundleInstallJobTest(unittest.TestCase):
+    def test_install_is_background_job_with_progress(self):
+        import time as _t
+        old_demo, old_dir = app.DEMO, app.APPS_DIR
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            app.DEMO = True; app.APPS_DIR = Path(td)
+            try:
+                r = app.start_bundle_install("kirranvr")
+                self.assertTrue(r["ok"]); self.assertIn("job", r)
+                for _ in range(50):
+                    j = app.JOBS[r["job"]]
+                    if j["done"]: break
+                    _t.sleep(0.1)
+                self.assertTrue(j["done"]); self.assertTrue(j["ok"])
+                self.assertEqual(j["pct"], 100)
+                self.assertEqual(j["kind"], "bundle.install")
+                self.assertIn("KirraNVR", j["label"])
+                # bottom task bar lists it
+                self.assertTrue(any(x["id"] == r["job"] and x["status"] == "done"
+                                    for x in app.jobs_list()))
+                self.assertTrue((Path(td)/"kirranvr"/"docker-compose.yml").exists())
+            finally:
+                app.DEMO, app.APPS_DIR = old_demo, old_dir
+    def test_unknown_bundle_no_job(self):
+        r = app.start_bundle_install("nope")
+        self.assertFalse(r["ok"]); self.assertNotIn("job", r)
