@@ -88,7 +88,9 @@ def config():
         return {"volumes": [{"name": "System", "path": "/"}, {"name": "Data (demo)", "path": "/tmp"}],
                 "shares": [{"name": "Photos", "path": "/srv/photos", "protocol": "smb", "readonly": False},
                            {"name": "Media", "path": "/srv/media", "protocol": "nfs", "readonly": True}],
-                "users": [{"name": "admin", "role": "admin"}, {"name": "family", "role": "user"}]}
+                "users": [{"name": "admin", "role": "admin"}, {"name": "family", "role": "user"}],
+                "backup_jobs": [{"name":"Family photos","source":"/srv/photos","dest":"gdrive:Backups","engine":"rclone-versioned","schedule":"0 2 * * *","retention_days":90,"encryption":True,"runs":28,"successes":27,"failures":1,"last_run_ok":True,"last_verify_ok":True},
+                                {"name":"Documents","source":"/home","dest":"/mnt/backup/docs","engine":"duplicati","schedule":"0 3 * * *","retention_days":30,"runs":12,"successes":12,"failures":0,"last_run_ok":True}]}
     return load_json(CONFIG_PATH, {"volumes": [{"name": "System", "path": "/"}], "shares": [], "users": []})
 
 def state():
@@ -4112,6 +4114,28 @@ def backup_job_command(job, stamp="latest"):
 def backup_verify_command(job):
     if job.get("engine")=="duplicati": return ["docker","exec","duplicati-duplicati-1","duplicati-cli","test",job["dest"],"all"]
     return ["rclone","check",job["source"],job["dest"],"--one-way"]
+def backup_path_capacity(path):
+    """Capacity of the filesystem holding a local path (walk up to an
+    existing ancestor); cloud remotes report kind=remote, no fake numbers."""
+    path=str(path or "")
+    if not path.startswith("/"):
+        return {"kind":"remote","label":path.split(":")[0] or "remote"}
+    cur=Path(path)
+    while not cur.exists() and cur.parent!=cur: cur=cur.parent
+    try:
+        u=shutil.disk_usage(cur)
+        return {"kind":"local","used":u.used,"free":u.free,"total":u.total,
+                "pct":round(u.used/u.total*100,1) if u.total else 0}
+    except Exception:
+        return {"kind":"local"}
+def backup_job_visual(job):
+    j=dict(job); runs=int(j.get("runs") or 0); ok=int(j.get("successes") or 0)
+    j["success_pct"]=round(ok/runs*100) if runs else (100 if j.get("last_run_ok") else 0)
+    j["src_cap"]=backup_path_capacity(j.get("source")); j["dst_cap"]=backup_path_capacity(j.get("dest"))
+    try: j["retention_days"]=int(j.get("retention_days") or 30)
+    except Exception: j["retention_days"]=30
+    return j
+def backup_visual_jobs(jobs): return [backup_job_visual(j) for j in jobs]
 def backup_e8_checklist(jobs):
     return {"regular_backups": bool(jobs),
       "scheduled": any(j.get("schedule") for j in jobs),
@@ -4142,7 +4166,7 @@ Write-Host 'KirraBackup agent installed. Daily at {time}. Log: kirrabackup.log'
 def backup_jobs_action(form, role="admin"):
     cfg=config(); jobs=cfg.setdefault("backup_jobs",[])
     act=form.get("action",["list"])[0]
-    if act=="list": return {"ok":True,"jobs":jobs,"e8":backup_e8_checklist(jobs)}
+    if act=="list": return {"ok":True,"jobs":backup_visual_jobs(jobs),"e8":backup_e8_checklist(jobs)}
     if role!="admin" and not DEMO: return {"ok":False,"error":"Backup jobs are admin only"}
     if act=="add":
         job={k:form.get(k,[""])[0].strip() for k in ("name","source","dest","engine","schedule")}
@@ -4152,7 +4176,7 @@ def backup_jobs_action(form, role="admin"):
         if any(j["name"]==job["name"] for j in jobs): return {"ok":False,"error":"A job with that name exists"}
         jobs.append(job)
         if not DEMO: save_json(CONFIG_PATH,cfg)
-        audit("backup.job.add",job["name"]); return {"ok":True,"message":f"Backup job '{job['name']}' saved","jobs":jobs,"e8":backup_e8_checklist(jobs)}
+        audit("backup.job.add",job["name"]); return {"ok":True,"message":f"Backup job '{job['name']}' saved","jobs":backup_visual_jobs(jobs),"e8":backup_e8_checklist(jobs)}
     if act in ("run","verify","delete"):
         name=form.get("name",[""])[0]; job=next((j for j in jobs if j["name"]==name),None)
         if not job: return {"ok":False,"error":"Job not found"}
@@ -4182,9 +4206,14 @@ def backup_jobs_action(form, role="admin"):
                                  else f"❌ Backup {act} {name} failed (exit {r.returncode}). Output below."),
                         log=(r.stdout+r.stderr).splitlines()[-40:])
             job["last_"+act+"_ok"]=r.returncode==0
-            c2=config(); 
+            import datetime as _d2
+            c2=config()
             for j in c2.get("backup_jobs",[]):
-                if j["name"]==name: j["last_"+act+"_ok"]=r.returncode==0
+                if j["name"]==name:
+                    j["last_"+act+"_ok"]=r.returncode==0; j["last_"+act+"_at"]=_d2.datetime.now().strftime("%Y-%m-%d %H:%M")
+                    if act=="run":
+                        j["runs"]=int(j.get("runs") or 0)+1
+                        j["successes" if r.returncode==0 else "failures"]=int(j.get("successes" if r.returncode==0 else "failures") or 0)+1
             save_json(CONFIG_PATH,c2); audit("backup.job."+act+".done",f"{name} rc={r.returncode}")
         threading.Thread(target=_run,daemon=True).start()
         return {"ok":True,"job":job_id,"message":f"{act} started for {name} (background). Essential Eight: test restores regularly."}
@@ -5420,11 +5449,24 @@ if(q('#nvrDiscover')){let nvrDevs=[];
   retention_days:q('#nvrRetention').value,webhook:q('#nvrWebhook').value,email:q('#nvrEmail').value});
   toast(r.message||r.error||'');};
  loadNvr();}
-if(q('#bkJobs')){const loadJobs=async()=>{const j=await (await fetch('/api/backup/jobs')).json();
- q('#bkJobs').innerHTML=(j.jobs||[]).length?j.jobs.map(x=>`<div class=vcard><div class=vhead><b>🔄 ${escHtml(x.name)}</b>${badge(escHtml(x.engine),'info')}${x.encryption?badge('🔐 encrypted','ok'):''}${x.schedule?badge('⏰ '+escHtml(x.schedule),'info'):badge('manual','warn')}</div><div class=muted>${escHtml(x.source)} → ${escHtml(x.dest)}${x.retention_days?' · keep '+x.retention_days+' days':''}</div><div class=btnrow><button class=ghost onclick="bkJobAct('run','${escHtml(x.name)}')">▶ Run</button><button class=ghost onclick="bkJobAct('verify','${escHtml(x.name)}')">✅ Verify/restore test</button><button class=ghost style="color:#ff8fa3" onclick="bkJobAct('delete','${escHtml(x.name)}')">Delete</button></div></div>`).join(''):'<p class=muted>No unified jobs yet — add one below.</p>';
+if(q('#bkJobs')){const ENG={'rclone-versioned':['☁️','rclone versioned','Cloud sync with dated versions kept'],'rclone-sync':['🔁','rclone sync','Mirror to cloud / NAS share'],'duplicati':['🔐','Duplicati','Encrypted deduplicated backup'],'urbackup':['💻','UrBackup','PC file + image backup']};
+ const capSide=(label,path,cap)=>`<div style="flex:1;min-width:200px"><b style="font-size:13px">${label}</b> <span class=muted>${escHtml(path)}</span>${cap&&cap.total?capBar(cap.used,cap.total):`<div class=muted style="margin:8px 0">${cap&&cap.kind==='remote'?'☁️ Cloud remote — capacity managed by provider':'Capacity unavailable'}</div>`}</div>`;
+ const retLine=x=>{const d=+x.retention_days||30;const end=new Date(Date.now()+d*864e5).toISOString().slice(0,10);
+  return `<div style="margin-top:8px"><b style="font-size:13px">🕰️ Retention timeline</b> <span class=muted>keep ${d} days · versions until ${end}</span><div class=capbar title="Retention ${d} days"><div class="seg used" style="width:${Math.min(100,Math.max(8,d/365*100))}%">today → +${d}d</div><div class="seg free" style="flex:1">older versions removed</div></div></div>`;};
+ const loadJobs=async()=>{const j=await (await fetch('/api/backup/jobs')).json();const jobs=j.jobs||[];
+ const totRuns=jobs.reduce((a,x)=>a+(+x.runs||0),0),totOk=jobs.reduce((a,x)=>a+(+x.successes||0),0);
+ const engCards=Object.entries(ENG).map(([id,v])=>{const n=jobs.filter(x=>x.engine===id).length;
+  return `<div class=vcard style="flex:1;min-width:160px;margin:0"><div class=vhead><b>${v[0]} ${v[1]}</b>${badge(n+' job'+(n==1?'':'s'),n?'ok':'info')}</div><div class=muted>${v[2]}</div></div>`;}).join('');
+ q('#bkJobs').innerHTML=`<div class=btnrow style="align-items:stretch;margin-bottom:10px">${engCards}</div>`+
+  (jobs.length?`<div class=vcard><div class=donutwrap>${donutSvg(totRuns?Math.round(totOk/totRuns*100):0,'success',1)}<div style="flex:1"><b>📊 Backup health</b>${kv([['Jobs',jobs.length],['Runs',totRuns],['Succeeded',totOk],['Failed',totRuns-totOk],['Restore tested',jobs.filter(x=>x.last_verify_ok).length+' / '+jobs.length]])}</div></div></div>`:'')+
+  (jobs.length?jobs.map(x=>`<div class=vcard><div class=donutwrap>${donutSvg(x.success_pct||0,'success',1)}<div style="flex:1;min-width:240px"><div class=vhead><b>${(ENG[x.engine]||['🔄'])[0]} ${escHtml(x.name)}</b>${badge(escHtml((ENG[x.engine]||[])[1]||x.engine),'info')}${x.encryption?badge('🔐 encrypted','ok'):''}${x.schedule?badge('⏰ '+escHtml(x.schedule),'info'):badge('manual','warn')}${x.last_run_ok===true?badge('🟢 last run ok','ok'):x.last_run_ok===false?badge('🔴 last run failed','bad'):badge('⚪ not run yet','warn')}${x.last_verify_ok?badge('✅ restore tested','ok'):''}</div>
+  <div class=btnrow style="align-items:flex-start">${capSide('📤 Source',x.source,x.src_cap)}<div style="align-self:center;font-size:20px">➡️</div>${capSide('📥 Destination',x.dest,x.dst_cap)}</div>
+  ${kv([['Runs',(x.runs||0)+' ('+(x.successes||0)+' ok / '+(x.failures||0)+' failed)'],['Last run',escHtml(x.last_run_at||'—')],['Last verify',escHtml(x.last_verify_at||'—')],['Retention',(x.retention_days||30)+' days']])}
+  ${retLine(x)}
+  <div class=btnrow><button class=ghost onclick="bkJobAct('run','${escHtml(x.name)}')">▶ Run</button><button class=ghost onclick="bkJobAct('verify','${escHtml(x.name)}')">✅ Verify/restore test</button><button class=ghost style="color:#ff8fa3" onclick="bkJobAct('delete','${escHtml(x.name)}')">Delete</button></div></div></div></div>`).join(''):'<p class=muted>No unified jobs yet — add one below.</p>');
  const e=j.e8||{};const items=[['Regular backups',e.regular_backups],['Scheduled',e.scheduled],['Versioned / encrypted',e.versioned_or_encrypted],['Off-site copy',e.offsite_cloud],['Restore tested',e.restore_tested]];
  const done=items.filter(x=>x[1]).length;
- q('#bkE8').innerHTML=`<div class=vcard><div class=donutwrap>${donutSvg(Math.round(done/items.length*100),'E8 ready')}<div style="flex:1"><b>🛡️ Essential Eight backup</b><div class=legend>${items.map(x=>`${x[1]?'🟢':'🔴'} ${x[0]}`).join('<br>')}</div></div></div></div>`;};
+ q('#bkE8').innerHTML=`<div class=vcard><div class=donutwrap>${donutSvg(Math.round(done/items.length*100),'E8 ready',1)}<div style="flex:1"><b>🛡️ Essential Eight backup</b><div class=legend>${items.map(x=>`${x[1]?'🟢':'🔴'} ${x[0]}`).join('<br>')}</div><div class=capbar><div class="seg used" style="width:${done/items.length*100}%">${done}/${items.length}</div><div class="seg free" style="flex:1"></div></div><div class=muted>3-2-1: 3 copies · 2 media · 1 off-site. Keep an offline/immutable copy ransomware cannot reach.</div></div></div></div>`;};
  window.bkJobAct=async(a,n)=>{const r=await post('/api/backup/jobs',{action:a,name:n});toast(r.message||r.error||'');loadJobs();};
  q('#bkJobAdd').onclick=async()=>{const r=await post('/api/backup/jobs',{action:'add',name:q('#bkJobName').value,source:q('#bkJobSrc').value,dest:q('#bkJobDst').value,engine:q('#bkJobEngine').value,encryption:q('#bkJobEnc').checked?'1':'0',retention_days:q('#bkJobRet').value,schedule:q('#bkJobSched').value});toast(r.message||r.error||'');loadJobs();};
  const updDl=()=>{q('#bkWinDl').href='/api/backup/windows-agent.ps1?share='+encodeURIComponent(q('#bkWinShare').value)+'&time='+encodeURIComponent(q('#bkWinTime').value);};
@@ -6273,8 +6315,8 @@ function capBar(used,total){if(!total)return'';const pct=Math.min(100,Math.round
  return `<div class=capbar title="${fmt(used)} used of ${fmt(total)}"><div class="seg used" style="width:${pct}%">${pct>=12?pct+'% used':''}</div><div class="seg free" style="width:${100-pct}%">${pct<=88?fmt(total-used)+' free':''}</div></div><div class=muted style="font-size:12px">${fmt(used)} used · ${fmt(total-used)} free · ${fmt(total)} total</div>`;}
 function badge(txt,kind){return `<span class="badge ${kind||'info'}">${txt}</span>`;}
 function healthBadge(h){h=(h||'').toUpperCase();return h.includes('PASS')||h==='OK'||h==='ONLINE'?badge('🟢 '+h,'ok'):h.includes('FAIL')||h.includes('DEGRADED')||h.includes('FAULT')?badge('🔴 '+h,'bad'):badge('🟠 '+(h||'unknown'),'warn');}
-function donutSvg(pct,label){pct=Math.max(0,Math.min(100,pct||0));const c=2*Math.PI*34;
- return `<svg width="92" height="92" viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="13"/><circle cx="46" cy="46" r="34" fill="none" stroke="${pct>90?'#ef476f':pct>75?'#e8b64c':'#2ee66b'}" stroke-width="13" stroke-linecap="round" stroke-dasharray="${c*pct/100} ${c}" transform="rotate(-90 46 46)"/><text x="46" y="45" text-anchor="middle" fill="#f6f2ff" font-size="17" font-weight="750">${pct}%</text><text x="46" y="61" text-anchor="middle" fill="#b9aede" font-size="10">${label||'used'}</text></svg>`;}
+function donutSvg(pct,label,good){pct=Math.max(0,Math.min(100,pct||0));const c=2*Math.PI*34;
+ return `<svg width="92" height="92" viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="13"/><circle cx="46" cy="46" r="34" fill="none" stroke="${good?(pct>=90?'#2ee66b':pct>=60?'#e8b64c':'#ef476f'):(pct>90?'#ef476f':pct>75?'#e8b64c':'#2ee66b')}" stroke-width="13" stroke-linecap="round" stroke-dasharray="${c*pct/100} ${c}" transform="rotate(-90 46 46)"/><text x="46" y="45" text-anchor="middle" fill="#f6f2ff" font-size="17" font-weight="750">${pct}%</text><text x="46" y="61" text-anchor="middle" fill="#b9aede" font-size="10">${label||'used'}</text></svg>`;}
 function kv(items){return '<div class=kv>'+items.filter(x=>x[1]!==''&&x[1]!=null).map(x=>`<div><small>${x[0]}</small><b>${x[1]}</b></div>`).join('')+'</div>';}
 async function refresh(){try{const ov=await(await fetch('/api/overview')).json();const apps=await(await fetch('/api/apps')).json();
 document.getElementById('wCpu').textContent=(ov.cpu_pct??'—')+'%';document.getElementById('wCpuBar').style.width=Math.min(ov.cpu_pct||0,100)+'%';

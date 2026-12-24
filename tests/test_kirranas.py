@@ -189,6 +189,14 @@ class KirraBackupTests(unittest.TestCase):
         self.assertIn("Register-ScheduledTask",ps); self.assertIn("rclone copy",ps)
         e8=app.backup_e8_checklist([{"schedule":"0 2 * * *","engine":"duplicati","dest":"gdrive:B","last_verify_ok":True}])
         self.assertTrue(all(e8[k] for k in ("regular_backups","scheduled","versioned_or_encrypted","offsite_cloud","restore_tested")))
+
+    def test_backup_visual(self):
+        j=app.backup_job_visual({"name":"x","source":"/tmp","dest":"gdrive:B","retention_days":"90","runs":4,"successes":3})
+        self.assertEqual(j["success_pct"],75); self.assertEqual(j["retention_days"],90)
+        self.assertGreater(j["src_cap"]["total"],0); self.assertEqual(j["dst_cap"]["kind"],"remote")
+        html=app.page_html() if hasattr(app,"page_html") else open(app.__file__).read()
+        for need in ("Retention timeline","Backup health","capSide","E8 ready"): self.assertIn(need,html)
+
     def test_bundles_gate(self):
         ids=[b["id"] for b in app.BUNDLES]
         self.assertIn("duplicati",ids); self.assertIn("urbackup",ids)
