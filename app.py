@@ -2726,6 +2726,37 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffic
 {"id":"urbackup","name":"UrBackup (PC image+file backup)","port":55414,"description":"Upstream UrBackup (AGPL), credited: client/server file and whole-disk image backup for Windows/Linux/macOS PCs. Gate front door; create admin first open."},
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"cosmos","name":"Cosmos Cloud (advanced)","port":8444,"description":"Advanced/optional alternative panel with app store and reverse proxy. Cosmos is its own identity provider, so it uses its own login (use the same username/password as KirraNAS); open it at the NAS LAN IP it was set up with."}]
+
+# Bundles shown on the Desktop even before install (installable card), because
+# their in-portal module exists first — KirraNVR cameras can be added in the
+# dock module before the bundle (live view/recording engine) is installed.
+DASHBOARD_ALWAYS_BUNDLES={"kirranvr"}
+
+def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=None):
+    """Bundle cards for Desktop Installed Apps with live status.
+
+    A bundle counts as installed when state says so, its compose file exists,
+    or its port is already listening (e.g. installed outside the portal).
+    KirraNVR also appears when cameras were added in the module, and always
+    as an installable card so users can find/open it from the dashboard.
+    Returns copies annotated _installed/_running/_configured."""
+    base = Path(apps_dir) if apps_dir else APPS_DIR
+    check_port = port_open if port_open is not None else _port_open
+    names = running_names or set()
+    cameras = bool((cfg or {}).get("nvr", {}).get("cameras"))
+    out = []
+    for b in BUNDLES:
+        rec = (st or {}).get(b["id"], {})
+        compose = base / b["id"] / "docker-compose.yml"
+        running = bool(rec.get("running")) or any(b["id"].split("-")[0] in n for n in names) \
+            or bool(check_port(b["port"]))
+        installed = bool(rec.get("installed")) or compose.exists() or running
+        configured = cameras if b["id"] == "kirranvr" else False
+        if installed or configured or b["id"] in DASHBOARD_ALWAYS_BUNDLES:
+            out.append(dict(b, _installed=installed, _running=running and installed,
+                            _configured=configured))
+    return out
+
 # --- KirraNAS gatekeeper landing (/gate/<app>) ---
 # Design (Rasel, 24 Dec 2026): every app opens through a KirraNAS landing
 # page with two choices:
@@ -3657,12 +3688,10 @@ def page(username="admin"):
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
     if NAS_ONLY: apps = ""
     installed_apps = [] if NAS_ONLY else [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
-    bundle_apps=[] if NAS_ONLY else [b for b in BUNDLES if st.get(b["id"],{}).get("installed")
-                 or (APPS_DIR/b["id"]/"docker-compose.yml").exists()]
     https_ports={8443,8444,8445,8446,10000}
     icons={"nextcloud":"cloud","kirraoffice":"cloud","immich":"camera",
            "dockhand":"container","kirraphotos":"image","jellyfin":"clapperboard",
-           "vault":"key-round","cosmos":"orbit","casaos":"house",
+           "vault":"key-round","cosmos":"orbit","casaos":"house","kirranvr":"cctv",
            "webmin":"globe","nginx":"globe","adguard":"shield"}
     running_names=set()
     try:
@@ -3671,6 +3700,16 @@ def page(username="admin"):
         running_names=set(r.stdout.split())
     except Exception:
         pass
+    bundle_apps=[] if NAS_ONLY else dashboard_bundle_apps(st, cfg, running_names=running_names)
+    def _bundle_btn(b):
+        port=8445 if b["id"]=="kirrateam-vault" else 8443 if b["id"]=="nextcloud-onlyoffice" else 8446 if b["id"]=="kirraphotos" else b["port"]
+        if b.get("_installed"):
+            return _open_btn(b["name"], port, b["id"], alive=b.get("_running"))
+        note="cameras added — install bundle for live view + recording" if b.get("_configured") else "not installed yet"
+        return (f"<button class=ghost title='{note} — click to install the bundle' "
+                f"onclick=\"bundle('{b['id']}')\">🟠 <i data-lucide=\"cctv\" class=licon></i> {e(b['name'])} ▶ Install bundle</button>"
+                f"<button class=ghost title='Opens sign-in choice in a new tab (install bundle first)' "
+                f"onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button>")
     def _open_btn(name,port,app_id="",alive=None):
         scheme="https" if port in https_ports else "http"
         icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"package")
@@ -3691,9 +3730,7 @@ def page(username="admin"):
             panels.append(_open_btn(_pn,_pp,_pid,alive=_st["running"]))
     installed_html = ("".join(panels)
         + "".join(_open_btn(a["name"],a["port"],a["id"]) for a in installed_apps)
-        + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
-                            8443 if b["id"]=="nextcloud-onlyoffice" else 8446 if b["id"]=="kirraphotos" else b["port"], b["id"])
-                  for b in bundle_apps)
+        + "".join(_bundle_btn(b) for b in bundle_apps)
         ) or ("<span class=muted>32-bit NAS-only mode — no Docker apps on this machine.</span>" if NAS_ONLY
               else "<span class=muted>No apps installed yet — open the App Store.</span>")
     bundles_html = '' if NAS_ONLY else ''.join(

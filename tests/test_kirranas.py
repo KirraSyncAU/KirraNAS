@@ -293,3 +293,25 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIn("KirraNVR", compose); self.assertIn("network_mode: host", compose)
     def test_help_topic(self):
         self.assertTrue(any(t[0]=="kirranvr" for t in app.HELP_TOPICS))
+    def test_dashboard_shows_kirranvr_before_install(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            # no state, no compose, port closed, no cameras: installable card
+            cards = app.dashboard_bundle_apps({}, {}, apps_dir=td, port_open=lambda p: False)
+            nvr = [c for c in cards if c["id"]=="kirranvr"]
+            self.assertEqual(len(nvr), 1)
+            self.assertFalse(nvr[0]["_installed"]); self.assertFalse(nvr[0]["_running"])
+            # camera added in module, bundle not installed: configured card
+            cfg = {"nvr": {"cameras": [{"name": "Front"}]}}
+            nvr = [c for c in app.dashboard_bundle_apps({}, cfg, apps_dir=td, port_open=lambda p: False)
+                   if c["id"]=="kirranvr"][0]
+            self.assertTrue(nvr["_configured"]); self.assertFalse(nvr["_installed"])
+            # port 8770 listening: installed + running even without state
+            nvr = [c for c in app.dashboard_bundle_apps({}, {}, apps_dir=td,
+                   port_open=lambda p: p==8770) if c["id"]=="kirranvr"][0]
+            self.assertTrue(nvr["_installed"]); self.assertTrue(nvr["_running"])
+            # compose present but stopped: installed, not running
+            d = Path(td)/"kirranvr"; d.mkdir(); (d/"docker-compose.yml").write_text("services: {}")
+            nvr = [c for c in app.dashboard_bundle_apps({}, {}, apps_dir=td, port_open=lambda p: False)
+                   if c["id"]=="kirranvr"][0]
+            self.assertTrue(nvr["_installed"]); self.assertFalse(nvr["_running"])
