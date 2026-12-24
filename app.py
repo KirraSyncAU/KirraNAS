@@ -335,6 +335,150 @@ def update_hosts():
     except Exception:
         pass
 
+
+# ---------- Remote Access wizard ----------
+def _which(name): return shutil.which(name)
+def _svc_active(name):
+    try: return subprocess.run(["systemctl","is-active",name],capture_output=True,text=True,timeout=10).stdout.strip()=="active"
+    except Exception: return False
+
+def tailscale_status():
+    out={"installed":bool(_which("tailscale")),"connected":False,"ip":"","magicdns":"","hostname":socket.gethostname(),"auth_url":""}
+    if not out["installed"]: return out
+    try:
+        r=subprocess.run(["tailscale","status","--json"],capture_output=True,text=True,timeout=15)
+        d=json.loads(r.stdout or "{}"); me=d.get("Self") or {}
+        out["connected"]=d.get("BackendState")=="Running" and bool(me.get("Online",True))
+        ips=me.get("TailscaleIPs") or []; out["ip"]=ips[0] if ips else ""
+        out["magicdns"]=(me.get("DNSName") or "").rstrip(".")
+        out["auth_url"]=d.get("AuthURL") or ""
+    except Exception as e: out["error"]=str(e)[:200]
+    return out
+
+def cloudflare_status():
+    cfg=config().get("remote_access",{})
+    return {"installed":bool(_which("cloudflared")),"service_active":_svc_active("cloudflared"),
+            "token_saved":(ROOT/".cloudflare-tunnel-token").exists(),
+            "hostname":cfg.get("cloudflare_hostname","")}
+
+def cert_status():
+    cert=ROOT/"cert.pem"; out={"present":cert.exists(),"self_signed":True,"subject":"","issuer":"","expires":"","sans":[]}
+    if not cert.exists(): return out
+    try:
+        r=subprocess.run(["openssl","x509","-in",str(cert),"-noout","-subject","-issuer","-enddate","-ext","subjectAltName"],
+                         capture_output=True,text=True,timeout=15)
+        for line in r.stdout.splitlines():
+            if line.startswith("subject="): out["subject"]=line[8:]
+            elif line.startswith("issuer="): out["issuer"]=line[7:]
+            elif line.startswith("notAfter="): out["expires"]=line[9:]
+            elif "DNS:" in line or "IP Address:" in line: out["sans"]=[x.strip() for x in line.split(",")]
+        out["self_signed"]="KirraNAS CA" in out["issuer"] or out["subject"]==out["issuer"]
+    except Exception: pass
+    return out
+
+def remote_access_status():
+    cfg=config(); ra=cfg.get("remote_access",{})
+    port=cfg.get("portal_port",8768); ip=lan_ip(); host=socket.gethostname()
+    return {"ok":True,"lan_ip":ip,"hostname":host,"portal_port":port,
+      "portal_url":f"https://{ip}:{port}/","domain":ra.get("domain",""),
+      "sso_issuer":f"https://{ra.get('domain') or ip}:{port}",
+      "tailscale":tailscale_status(),"cloudflare":cloudflare_status(),"cert":cert_status(),
+      "guidance":[
+        "Recommended: Tailscale — private, no open ports, works anywhere.",
+        "Cloudflare Tunnel: public hostname without port forwarding; put Cloudflare Access in front.",
+        "DDNS + port forwarding exposes the portal to the internet — last resort; keep 2FA/passkeys on, strong passwords, updates on.",
+        "After changing domain/IP/port, apps' SSO issuer must match the new portal address — re-run bundle setup or update each app's OIDC issuer to the SSO issuer shown here."]}
+
+def _install_pkg_hint(tool):
+    return {"ok":False,"error":f"{tool} is not installed yet. Use the Install button (needs internet), then continue the wizard."}
+
+def remote_access_action(form):
+    action=form.get("action",[""])[0]
+    if DEMO: return {"ok":True,"message":"Demo mode: no changes made.","status":remote_access_status()}
+    if action=="status": return remote_access_status()
+    if action=="tailscale-install":
+        if _which("tailscale"): return {"ok":True,"message":"Tailscale already installed.","status":remote_access_status()}
+        r=subprocess.run("curl -fsSL https://tailscale.com/install.sh | sh",shell=True,capture_output=True,text=True,timeout=600)
+        audit("remote.tailscale_install","ok" if r.returncode==0 else "failed")
+        return {"ok":r.returncode==0,"message":"Tailscale installed. Next: Connect.","error":(r.stderr or "")[-300:] if r.returncode else "",
+                "status":remote_access_status()}
+    if action=="tailscale-up":
+        if not _which("tailscale"): return _install_pkg_hint("Tailscale")
+        # Start login without blocking; auth URL surfaces via status.
+        subprocess.Popen(["tailscale","up"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        time.sleep(3); st=tailscale_status(); audit("remote.tailscale_up","started")
+        msg=("Already connected: "+(st["magicdns"] or st["ip"])) if st["connected"] else \
+            ("Open the sign-in link, approve this NAS, then Refresh status." if st["auth_url"] else
+             "Sign-in started — Refresh status in a few seconds for the link.")
+        return {"ok":True,"message":msg,"auth_url":st["auth_url"],"status":remote_access_status()}
+    if action=="cloudflare-token":
+        token=form.get("token",[""])[0].strip(); hostname=form.get("hostname",[""])[0].strip()
+        if len(token)<40: return {"ok":False,"error":"That does not look like a Cloudflare Tunnel token (too short). Copy it from Zero Trust → Networks → Tunnels → your tunnel → Install connector."}
+        f=ROOT/".cloudflare-tunnel-token"; f.write_text(token); f.chmod(0o600)
+        cfg=config(); ra=cfg.setdefault("remote_access",{}); ra["cloudflare_hostname"]=hostname
+        if hostname: ra["domain"]=hostname
+        save_json(CONFIG_PATH,cfg); audit("remote.cloudflare_token_saved",hostname)
+        return {"ok":True,"message":"Token saved securely (never shown again). Next: Install connector. In Cloudflare, map your hostname to https://localhost:"+str(cfg.get("portal_port",8768))+" with No-TLS-Verify on (self-signed) or use a real certificate.",
+                "status":remote_access_status()}
+    if action=="cloudflare-install":
+        f=ROOT/".cloudflare-tunnel-token"
+        if not f.exists(): return {"ok":False,"error":"Save the tunnel token first (step 1)."}
+        if not _which("cloudflared"):
+            arch={"x86_64":"amd64","aarch64":"arm64","armv7l":"arm"}.get(MACHINE,"amd64")
+            url=f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}.deb"
+            r=subprocess.run(f"curl -fsSL -o /tmp/cloudflared.deb {url} && apt-get install -y /tmp/cloudflared.deb",
+                             shell=True,capture_output=True,text=True,timeout=600)
+            if r.returncode: audit("remote.cloudflared_install","failed")
+            if r.returncode: return {"ok":False,"error":"cloudflared install failed: "+(r.stderr or "")[-300:]}
+        token=f.read_text().strip()
+        r=subprocess.run(["cloudflared","service","install",token],capture_output=True,text=True,timeout=120)
+        subprocess.run(["systemctl","enable","--now","cloudflared"],capture_output=True,timeout=60)
+        audit("remote.cloudflared_service","ok" if _svc_active("cloudflared") else "check")
+        return {"ok":_svc_active("cloudflared"),"message":"Cloudflare Tunnel connector running. Map hostname in Cloudflare dashboard, then open it from your phone (Wi-Fi off) to test.",
+                "error":"" if _svc_active("cloudflared") else (r.stderr or r.stdout or "")[-300:],
+                "status":remote_access_status()}
+    if action=="byo-cert":
+        cert=form.get("cert",[""])[0].strip(); key=form.get("key",[""])[0].strip(); domain=form.get("domain",[""])[0].strip()
+        if "BEGIN CERTIFICATE" not in cert or "PRIVATE KEY" not in key:
+            return {"ok":False,"error":"Paste the full certificate (BEGIN CERTIFICATE) and private key (BEGIN ... PRIVATE KEY)."}
+        tc=ROOT/".byo-cert.pem"; tk=ROOT/".byo-key.pem"
+        tc.write_text(cert+"\n"); tk.write_text(key+"\n"); tk.chmod(0o600)
+        def mod(args):
+            r=subprocess.run(args,capture_output=True,text=True,timeout=30); return r.stdout.strip()
+        cm=mod(["openssl","x509","-noout","-modulus","-in",str(tc)])
+        km=mod(["openssl","rsa","-noout","-modulus","-in",str(tk)]) or mod(["openssl","pkey","-noout","-in",str(tk)])
+        # EC keys have no modulus: compare public keys instead.
+        if not cm or not km or cm!=km:
+            cp=mod(["openssl","x509","-pubkey","-noout","-in",str(tc)])
+            kp=mod(["openssl","pkey","-pubout","-in",str(tk)])
+            if not cp or cp!=kp:
+                tc.unlink(missing_ok=True); tk.unlink(missing_ok=True)
+                return {"ok":False,"error":"Certificate and key do not match — nothing installed."}
+        # Back up self-signed, install BYO, restart portal.
+        for name in ("cert.pem","key.pem"):
+            src=ROOT/name
+            if src.exists(): shutil.copy2(src,ROOT/(name+".selfsigned.bak"))
+        shutil.copy2(tc,ROOT/"cert.pem"); shutil.copy2(tk,ROOT/"key.pem"); (ROOT/"key.pem").chmod(0o600)
+        tc.unlink(missing_ok=True); tk.unlink(missing_ok=True)
+        cfg=config(); ra=cfg.setdefault("remote_access",{})
+        if domain: ra["domain"]=domain
+        save_json(CONFIG_PATH,cfg); audit("remote.byo_cert_installed",domain)
+        threading.Timer(2,lambda: subprocess.run(["systemctl","restart","kirranas"],timeout=60)).start()
+        return {"ok":True,"message":"Real certificate installed. Portal restarting — reconnect at https://"+(domain or lan_ip())+":"+str(cfg.get("portal_port",8768))+"/ and update apps' SSO issuer if the address changed.",
+                "status":remote_access_status()}
+    if action=="domain":
+        domain=form.get("domain",[""])[0].strip().lower()
+        if domain and not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}",domain):
+            return {"ok":False,"error":"Enter a domain like nas.example.com (no https://, no port)."}
+        cfg=config(); cfg.setdefault("remote_access",{})["domain"]=domain; save_json(CONFIG_PATH,cfg)
+        update_hosts(); audit("remote.domain",domain)
+        return {"ok":True,"message":"Domain saved. /etc/hosts refreshed. SSO issuer is now "+remote_access_status()["sso_issuer"]+" — re-run bundle setup / update each app's OIDC issuer, and make sure the certificate covers "+(domain or "this address")+".",
+                "status":remote_access_status()}
+    if action=="refresh-hosts":
+        update_hosts(); audit("remote.refresh_hosts","")
+        return {"ok":True,"message":"Hosts file refreshed to "+lan_ip()+".","status":remote_access_status()}
+    return {"ok":False,"error":"unknown remote-access action"}
+
 def oidc_client_for(app_id):
     """Create/return a KirraNAS SSO client for any installed app."""
     cfg=config(); clients=cfg.setdefault("oidc_clients",{})
@@ -2865,6 +3009,32 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p><label>Cosmos URL (advanced/optional)<br><input name=cosmos size=44 value="__COSMOS__"></label></p>
 <p class=muted>{host} is replaced with this NAS address automatically.</p>
 <button>Save settings</button></form>
+
+<h3>🌐 Remote Access wizard</h3>
+<p class=muted>Reach this NAS safely from anywhere. Recommended order: <b>1 Tailscale</b> (private, no open ports) → <b>2 Cloudflare Tunnel</b> (your own hostname) → <b>3 Real SSL</b>. Port forwarding is last resort.</p>
+<div id=raBox><p class=muted>Loading status…</p></div>
+<h4>Step 1 — Tailscale (recommended)</h4>
+<p class=muted>Install, then Connect and approve this NAS in your Tailscale account. Then open the portal via its MagicDNS name or 100.x address from anywhere — no router changes.</p>
+<p><button type=button onclick="raAct('tailscale-install')">Install Tailscale</button>
+<button type=button onclick="raAct('tailscale-up')">Connect / sign in</button>
+<button type=button onclick="raLoad()">Refresh status</button></p>
+<h4>Step 2 — Cloudflare Tunnel (your domain, no port forwarding)</h4>
+<p class=muted>In Cloudflare Zero Trust → Networks → Tunnels: create tunnel, copy token, paste here. Then map hostname → <code>https://localhost:8768</code> (No-TLS-Verify while self-signed). Add Cloudflare Access policy for extra protection.</p>
+<p><label>Hostname<br><input id=raCfHost size=36 placeholder="nas.example.com"></label></p>
+<p><label>Tunnel token (stored securely, never shown)<br><input id=raCfToken type=password size=44 autocomplete=off></label></p>
+<p><button type=button onclick="raCloudflare()">Save token</button>
+<button type=button onclick="raAct('cloudflare-install')">Install connector service</button></p>
+<h4>Step 3 — Real SSL certificate</h4>
+<p class=muted><b>Let's Encrypt DNS-01</b> (works without open ports): install certbot + your DNS plugin, run <code>certbot certonly --dns-&lt;provider&gt; -d nas.example.com</code>, then paste fullchain + privkey below. Or paste a certificate from your domain provider. Pair is validated before install; portal restarts.</p>
+<p><label>Domain<br><input id=raDomain size=36 placeholder="nas.example.com"></label>
+<button type=button onclick="raDomain()">Save domain / update SSO issuer</button></p>
+<p><label>Certificate (fullchain PEM)<br><textarea id=raCert rows=4 cols=52></textarea></label></p>
+<p><label>Private key (PEM)<br><textarea id=raKey rows=4 cols=52></textarea></label></p>
+<p><button type=button onclick="raByo()">Validate + install certificate</button></p>
+<h4>Step 4 — DDNS + port forwarding (last resort ⚠️)</h4>
+<p class=muted>Forwarding exposes the portal to the whole internet. If you must: DDNS hostname → router forward <b>only</b> the portal port, real SSL above, 2FA/passkeys on for every admin, strong unique passwords, automatic updates on, and check the Audit Log weekly. Tailscale/Cloudflare above avoid all of this.</p>
+<p><button type=button onclick="raAct('refresh-hosts')">Refresh hosts / LAN address</button></p>
+<pre id=raOut></pre>
 <h3>About KirraNAS OS</h3>
 <p class=muted>Open source · No limitations · No subscription · Essential Eight aligned security</p>
 <p>Version <b>0.3.0</b> · Docker __DOCKER__ · LAN-only, do not port-forward</p>
@@ -2902,6 +3072,29 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 let zTop=300, winSeq=0; const wins={};
 function b64uToBuf(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer;}
 function bufToB64u(buf){const u=new Uint8Array(buf);let b='';u.forEach(c=>b+=String.fromCharCode(c));return btoa(b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+
+async function raLoad(){const b=document.getElementById('raBox');if(!b)return;
+ const s=await(await fetch('/api/remote-access')).json();
+ const t=s.tailscale,c=s.cloudflare,cert=s.cert;
+ b.innerHTML='<p>Portal: <b>'+escHtml(s.portal_url)+'</b> · SSO issuer: <code>'+escHtml(s.sso_issuer)+'</code></p>'
+ +'<p>Tailscale: '+(t.installed?(t.connected?'🟢 connected '+(t.magicdns||t.ip):'🟡 installed, not connected'):'🔴 not installed')
+ +(t.auth_url?' · <a href="'+escHtml(t.auth_url)+'" target=_blank>Approve sign-in ↗</a>':'')+'</p>'
+ +'<p>Cloudflare Tunnel: '+(c.service_active?'🟢 running':c.installed?'🟡 installed':'🔴 not installed')
+ +(c.token_saved?' · token saved':'')+(c.hostname?' · '+escHtml(c.hostname):'')+'</p>'
+ +'<p>Certificate: '+(cert.present?(cert.self_signed?'🟡 self-signed (KirraNAS CA)':'🟢 real certificate')+' · expires '+escHtml(cert.expires||'?'):'🔴 none')+'</p>'
+ +'<p class=muted>'+s.guidance.map(escHtml).join('<br>')+'</p>';}
+async function raAct(action){const o=document.getElementById('raOut');o.textContent='Working…';
+ const r=await post('/api/remote-access',{action});o.textContent=r.message||r.error||'Done';
+ if(r.auth_url)o.innerHTML+=' <a href="'+escHtml(r.auth_url)+'" target=_blank>Approve sign-in ↗</a>';raLoad();}
+async function raCloudflare(){const o=document.getElementById('raOut');
+ const r=await post('/api/remote-access',{action:'cloudflare-token',token:document.getElementById('raCfToken').value,hostname:document.getElementById('raCfHost').value});
+ document.getElementById('raCfToken').value='';o.textContent=r.message||r.error||'Done';raLoad();}
+async function raDomain(){const o=document.getElementById('raOut');
+ const r=await post('/api/remote-access',{action:'domain',domain:document.getElementById('raDomain').value});
+ o.textContent=r.message||r.error||'Done';raLoad();}
+async function raByo(){const o=document.getElementById('raOut');o.textContent='Validating…';
+ const r=await post('/api/remote-access',{action:'byo-cert',cert:document.getElementById('raCert').value,key:document.getElementById('raKey').value,domain:document.getElementById('raDomain').value});
+ o.textContent=r.message||r.error||'Done';raLoad();}
 async function passkeyRegister(){try{
  const o=await post('/api/passkey/register-options',{});
  o.challenge=b64uToBuf(o.challenge);o.user.id=b64uToBuf(o.user.id);
@@ -3028,6 +3221,7 @@ if(q('#logForm'))initLogs(root);
 if(q('#dockerInfo'))initDocker(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
+if(q('#raBox'))raLoad();
 if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
 
 const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
@@ -3803,6 +3997,8 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(list_pools())
         elif path == "/api/network":
             self.send_json(network_info())
+        elif path == "/api/remote-access":
+            self.send_json(remote_access_status())
         elif path == "/api/services":
             self.send_json(services_list())
         elif path == "/api/cron":
@@ -3987,6 +4183,7 @@ management, and NAS mounts are not visible to those users.</p>
         if path == "/api/users": return self.send_json(user_action(form))
         if path == "/api/acl": return self.send_json(acl_action(form))
         if path == "/api/network": return self.send_json(network_action(form))
+        if path == "/api/remote-access": return self.send_json(remote_access_action(form))
         if path == "/api/services": return self.send_json(service_action(form))
         if path == "/api/cron": return self.send_json(cron_action(form))
         if path == "/api/logs": return self.send_json(logs_view(form))

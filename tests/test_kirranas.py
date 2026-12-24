@@ -142,3 +142,18 @@ class PoolPlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RemoteAccessTests(unittest.TestCase):
+    def test_status_shape(self):
+        st = app.remote_access_status()
+        for k in ("tailscale","cloudflare","cert","sso_issuer","guidance"): self.assertIn(k, st)
+    def test_bad_token_rejected(self):
+        app.DEMO=False
+        r=app.remote_access_action({"action":["cloudflare-token"],"token":["short"],"hostname":[""]})
+        self.assertFalse(r["ok"])
+    def test_bad_domain_rejected(self):
+        r=app.remote_access_action({"action":["domain"],"domain":["https://bad"]})
+        self.assertFalse(r["ok"])
+    def test_bad_cert_rejected(self):
+        r=app.remote_access_action({"action":["byo-cert"],"cert":["x"],"key":["y"],"domain":[""]})
+        self.assertFalse(r["ok"])

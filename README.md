@@ -52,6 +52,10 @@ Then open `https://<your-nas>:8768`.
 
 Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, CasaOS, Cosmos links), taskbar, rich App Store cards.
 
+
+## Remote Access wizard
+Settings → Remote Access guides normal users step by step: **Tailscale** (recommended — private, no open ports, MagicDNS), **Cloudflare Tunnel** (your hostname, no port forwarding, token stored mode-600), **real SSL** (Let's Encrypt DNS-01 guidance or bring-your-own certificate, validated before install), and DDNS/port-forwarding warnings as last resort. Domain/IP/port changes refresh `/etc/hosts` and show the new SSO issuer to update in apps.
+
 ## Screenshots
 
 All screenshots use demo/sample data.
