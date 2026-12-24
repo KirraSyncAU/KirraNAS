@@ -54,7 +54,7 @@ Web desktop: dock, live widgets, draggable/resizable windows with embedded apps 
 
 
 ## Remote Access wizard
-Settings → Remote Access guides normal users step by step: **Tailscale** (recommended — private, no open ports, MagicDNS), **Cloudflare Tunnel** (your hostname, no port forwarding, token stored mode-600), **real SSL** (Let's Encrypt DNS-01 guidance or bring-your-own certificate, validated before install), and DDNS/port-forwarding warnings as last resort. Domain/IP/port changes refresh `/etc/hosts` and show the new SSO issuer to update in apps.
+Settings → Remote Access guides normal users step by step: **Tailscale** (recommended — private, no open ports, MagicDNS), **Cloudflare Tunnel** (your hostname, no port forwarding, token stored mode-600), **real SSL** (Let's Encrypt DNS-01 guidance or bring-your-own certificate, validated before install), and DDNS/port-forwarding warnings as last resort. Domain/IP/port changes refresh `/etc/hosts` and show the new SSO issuer to update in apps. Status is readable by all signed-in users; changes are admin only. Full user guide: [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
 
 ## Screenshots
 

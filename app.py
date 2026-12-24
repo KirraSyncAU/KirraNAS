@@ -376,10 +376,10 @@ def cert_status():
     except Exception: pass
     return out
 
-def remote_access_status():
+def remote_access_status(role="admin"):
     cfg=config(); ra=cfg.get("remote_access",{})
     port=cfg.get("portal_port",8768); ip=lan_ip(); host=socket.gethostname()
-    return {"ok":True,"lan_ip":ip,"hostname":host,"portal_port":port,
+    return {"ok":True,"can_manage":role=="admin","docs_url":"https://github.com/KirraSyncAU/KirraNAS/blob/main/docs/REMOTE-ACCESS.md","lan_ip":ip,"hostname":host,"portal_port":port,
       "portal_url":f"https://{ip}:{port}/","domain":ra.get("domain",""),
       "sso_issuer":f"https://{ra.get('domain') or ip}:{port}",
       "tailscale":tailscale_status(),"cloudflare":cloudflare_status(),"cert":cert_status(),
@@ -392,10 +392,12 @@ def remote_access_status():
 def _install_pkg_hint(tool):
     return {"ok":False,"error":f"{tool} is not installed yet. Use the Install button (needs internet), then continue the wizard."}
 
-def remote_access_action(form):
+def remote_access_action(form, role="admin"):
     action=form.get("action",[""])[0]
     if DEMO: return {"ok":True,"message":"Demo mode: no changes made.","status":remote_access_status()}
-    if action=="status": return remote_access_status()
+    if action=="status": return remote_access_status(role)
+    if role!="admin":
+        return {"ok":False,"error":"Remote Access changes are admin only. You can view status and the guide; ask a KirraNAS admin to make changes.","status":remote_access_status(role)}
     if action=="tailscale-install":
         if _which("tailscale"): return {"ok":True,"message":"Tailscale already installed.","status":remote_access_status()}
         r=subprocess.run("curl -fsSL https://tailscale.com/install.sh | sh",shell=True,capture_output=True,text=True,timeout=600)
@@ -3011,29 +3013,30 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button>Save settings</button></form>
 
 <h3>🌐 Remote Access wizard</h3>
-<p class=muted>Reach this NAS safely from anywhere. Recommended order: <b>1 Tailscale</b> (private, no open ports) → <b>2 Cloudflare Tunnel</b> (your own hostname) → <b>3 Real SSL</b>. Port forwarding is last resort.</p>
+<p class=muted>Reach this NAS safely from anywhere — for every user once an admin sets it up. Recommended order: <b>1 Tailscale</b> (private, no open ports) → <b>2 Cloudflare Tunnel</b> (your own hostname) → <b>3 Real SSL</b>. Port forwarding is last resort.</p>
+<p class=muted>📖 <a href="https://github.com/KirraSyncAU/KirraNAS/blob/main/docs/REMOTE-ACCESS.md" target=_blank style="color:#e8b64c">Remote Access user guide ↗</a> — step-by-step for Tailscale, Cloudflare Tunnel, real SSL, DDNS warning and troubleshooting. Status below is visible to all signed-in users; install/connect/certificate changes are <b>admin only</b>.</p>
 <div id=raBox><p class=muted>Loading status…</p></div>
 <h4>Step 1 — Tailscale (recommended)</h4>
 <p class=muted>Install, then Connect and approve this NAS in your Tailscale account. Then open the portal via its MagicDNS name or 100.x address from anywhere — no router changes.</p>
-<p><button type=button onclick="raAct('tailscale-install')">Install Tailscale</button>
-<button type=button onclick="raAct('tailscale-up')">Connect / sign in</button>
+<p><button type=button class=ra-admin onclick="raAct('tailscale-install')">Install Tailscale</button>
+<button type=button class=ra-admin onclick="raAct('tailscale-up')">Connect / sign in</button>
 <button type=button onclick="raLoad()">Refresh status</button></p>
 <h4>Step 2 — Cloudflare Tunnel (your domain, no port forwarding)</h4>
 <p class=muted>In Cloudflare Zero Trust → Networks → Tunnels: create tunnel, copy token, paste here. Then map hostname → <code>https://localhost:8768</code> (No-TLS-Verify while self-signed). Add Cloudflare Access policy for extra protection.</p>
-<p><label>Hostname<br><input id=raCfHost size=36 placeholder="nas.example.com"></label></p>
-<p><label>Tunnel token (stored securely, never shown)<br><input id=raCfToken type=password size=44 autocomplete=off></label></p>
-<p><button type=button onclick="raCloudflare()">Save token</button>
-<button type=button onclick="raAct('cloudflare-install')">Install connector service</button></p>
+<p><label>Hostname<br><input class=ra-admin id=raCfHost size=36 placeholder="nas.example.com"></label></p>
+<p><label>Tunnel token (stored securely, never shown)<br><input class=ra-admin id=raCfToken type=password size=44 autocomplete=off></label></p>
+<p><button type=button class=ra-admin onclick="raCloudflare()">Save token</button>
+<button type=button class=ra-admin onclick="raAct('cloudflare-install')">Install connector service</button></p>
 <h4>Step 3 — Real SSL certificate</h4>
 <p class=muted><b>Let's Encrypt DNS-01</b> (works without open ports): install certbot + your DNS plugin, run <code>certbot certonly --dns-&lt;provider&gt; -d nas.example.com</code>, then paste fullchain + privkey below. Or paste a certificate from your domain provider. Pair is validated before install; portal restarts.</p>
-<p><label>Domain<br><input id=raDomain size=36 placeholder="nas.example.com"></label>
-<button type=button onclick="raDomain()">Save domain / update SSO issuer</button></p>
-<p><label>Certificate (fullchain PEM)<br><textarea id=raCert rows=4 cols=52></textarea></label></p>
-<p><label>Private key (PEM)<br><textarea id=raKey rows=4 cols=52></textarea></label></p>
-<p><button type=button onclick="raByo()">Validate + install certificate</button></p>
+<p><label>Domain<br><input class=ra-admin id=raDomain size=36 placeholder="nas.example.com"></label>
+<button type=button class=ra-admin onclick="raDomain()">Save domain / update SSO issuer</button></p>
+<p><label>Certificate (fullchain PEM)<br><textarea class=ra-admin id=raCert rows=4 cols=52></textarea></label></p>
+<p><label>Private key (PEM)<br><textarea class=ra-admin id=raKey rows=4 cols=52></textarea></label></p>
+<p><button type=button class=ra-admin onclick="raByo()">Validate + install certificate</button></p>
 <h4>Step 4 — DDNS + port forwarding (last resort ⚠️)</h4>
 <p class=muted>Forwarding exposes the portal to the whole internet. If you must: DDNS hostname → router forward <b>only</b> the portal port, real SSL above, 2FA/passkeys on for every admin, strong unique passwords, automatic updates on, and check the Audit Log weekly. Tailscale/Cloudflare above avoid all of this.</p>
-<p><button type=button onclick="raAct('refresh-hosts')">Refresh hosts / LAN address</button></p>
+<p><button type=button class=ra-admin onclick="raAct('refresh-hosts')">Refresh hosts / LAN address</button></p>
 <pre id=raOut></pre>
 <h3>About KirraNAS OS</h3>
 <p class=muted>Open source · No limitations · No subscription · Essential Eight aligned security</p>
@@ -3082,7 +3085,9 @@ async function raLoad(){const b=document.getElementById('raBox');if(!b)return;
  +'<p>Cloudflare Tunnel: '+(c.service_active?'🟢 running':c.installed?'🟡 installed':'🔴 not installed')
  +(c.token_saved?' · token saved':'')+(c.hostname?' · '+escHtml(c.hostname):'')+'</p>'
  +'<p>Certificate: '+(cert.present?(cert.self_signed?'🟡 self-signed (KirraNAS CA)':'🟢 real certificate')+' · expires '+escHtml(cert.expires||'?'):'🔴 none')+'</p>'
- +'<p class=muted>'+s.guidance.map(escHtml).join('<br>')+'</p>';}
+ +'<p class=muted>'+s.guidance.map(escHtml).join('<br>')+'</p>'
+ +(s.can_manage?'':'<p>🔒 You are signed in as a normal user: status and guide are yours to read; an admin makes Remote Access changes.</p>');
+ if(!s.can_manage)document.querySelectorAll('.ra-admin').forEach(el=>{el.disabled=true;el.title='Admin only';});}
 async function raAct(action){const o=document.getElementById('raOut');o.textContent='Working…';
  const r=await post('/api/remote-access',{action});o.textContent=r.message||r.error||'Done';
  if(r.auth_url)o.innerHTML+=' <a href="'+escHtml(r.auth_url)+'" target=_blank>Approve sign-in ↗</a>';raLoad();}
@@ -3998,7 +4003,7 @@ management, and NAS mounts are not visible to those users.</p>
         elif path == "/api/network":
             self.send_json(network_info())
         elif path == "/api/remote-access":
-            self.send_json(remote_access_status())
+            self.send_json(remote_access_status((self.session() or {}).get("role","admin" if DEMO else "user")))
         elif path == "/api/services":
             self.send_json(services_list())
         elif path == "/api/cron":
@@ -4183,7 +4188,7 @@ management, and NAS mounts are not visible to those users.</p>
         if path == "/api/users": return self.send_json(user_action(form))
         if path == "/api/acl": return self.send_json(acl_action(form))
         if path == "/api/network": return self.send_json(network_action(form))
-        if path == "/api/remote-access": return self.send_json(remote_access_action(form))
+        if path == "/api/remote-access": return self.send_json(remote_access_action(form,(self.session() or {}).get("role","admin" if DEMO else "user")))
         if path == "/api/services": return self.send_json(service_action(form))
         if path == "/api/cron": return self.send_json(cron_action(form))
         if path == "/api/logs": return self.send_json(logs_view(form))

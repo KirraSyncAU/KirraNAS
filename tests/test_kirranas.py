@@ -157,3 +157,10 @@ class RemoteAccessTests(unittest.TestCase):
     def test_bad_cert_rejected(self):
         r=app.remote_access_action({"action":["byo-cert"],"cert":["x"],"key":["y"],"domain":[""]})
         self.assertFalse(r["ok"])
+
+    def test_user_reads_status_but_cannot_change(self):
+        st=app.remote_access_status("user")
+        self.assertFalse(st["can_manage"]); self.assertIn("REMOTE-ACCESS.md",st["docs_url"])
+        app.DEMO=False
+        r=app.remote_access_action({"action":["tailscale-install"]},"user")
+        self.assertFalse(r["ok"]); self.assertIn("admin only",r["error"])
