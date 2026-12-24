@@ -301,6 +301,17 @@ class KirraNVRTests(unittest.TestCase):
         self.assertEqual(app.gate_app("kirranvr")["sso_path"], "/oidc/login")
         compose = app.bundle_compose("kirranvr")
         self.assertIn("KirraNVR", compose); self.assertIn("network_mode: host", compose)
+    def test_gate_icons_relevant_not_letter(self):
+        # Rasel 25 Dec: gatekeeper shows relevant app icon, not letter K
+        expect={"kirranvr":"cctv","nextcloud-onlyoffice":"briefcase",
+                "kirraphotos":"image","jellyfin":"film",
+                "kirrateam-vault":"key","casaos":"house","webmin":"settings"}
+        for app_id,icon in expect.items():
+            gate=app.gate_app(app_id)
+            self.assertEqual(gate["icon"],icon,app_id)
+            self.assertIn("<svg",gate["icon_svg"],app_id)
+        for a in app.CATALOG:
+            self.assertIn("<svg",app.app_icon_svg(a["id"],a["name"],a["category"]))
     def test_help_topic(self):
         self.assertTrue(any(t[0]=="kirranvr" for t in app.HELP_TOPICS))
     def test_dashboard_shows_kirranvr_before_install(self):

@@ -3148,12 +3148,86 @@ GATE_PANELS=[{"id":"webmin","name":"Webmin","port":10000},
              {"id":"casaos","name":"CasaOS","port":3868},
              {"id":"cosmos","name":"Cosmos Cloud","port":8444}]
 
+# --- App icons (inline SVG, Lucide-style stroke icons, ISC-licensed style) ---
+# No CDN: icons must render on an offline NAS and on the gatekeeper page.
+# Rasel (25 Dec 2026): relevant app icon, never a bare letter initial.
+_ICON_PATHS={
+ "cctv":'<rect x="2" y="7" width="13" height="10" rx="2"/><path d="m15 10 7-3v10l-7-3"/><circle cx="8.5" cy="12" r="2"/>',
+ "briefcase":'<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>',
+ "image":'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+ "film":'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
+ "key":'<circle cx="8" cy="16" r="4"/><path d="m11 13 9-9M17 5l3 3M14 8l2 2"/>',
+ "shield":'<path d="M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z"/><path d="m9 12 2 2 4-4"/>',
+ "box":'<path d="M12 3l9 5v8l-9 5-9-5V8z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+ "house":'<path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10M10 20v-6h4v6"/>',
+ "globe":'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18"/>',
+ "settings":'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>',
+ "database":'<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+ "cloud":'<path d="M6 19a4 4 0 0 1-.9-7.9A6 6 0 0 1 17.7 9 4.5 4.5 0 0 1 17 19z"/>',
+ "download":'<path d="M12 3v12M7 11l5 5 5-5M4 21h16"/>',
+ "activity":'<path d="M3 12h4l3 8 4-16 3 8h4"/>',
+ "chart":'<path d="M5 20v-6M12 20V6M19 20v-9M3 20h18"/>',
+ "bot":'<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/>',
+ "git":'<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 5-6 3-9 5"/>',
+ "layout":'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>',
+ "sync":'<path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/>',
+ "file":'<path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4M9 13h6M9 17h6"/>',
+ "eye":'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+ "server":'<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
+ "archive":'<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+ "monitor":'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+ "wifi":'<path d="M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/>',
+}
+_APP_ICON_BY_ID={
+ "kirranvr":"cctv","nextcloud-onlyoffice":"briefcase","nextcloud":"cloud",
+ "onlyoffice":"briefcase","kirraphotos":"image","photoprism":"image",
+ "immich":"image","jellyfin":"film","plex":"film","emby":"film",
+ "metube":"download","kirrateam-vault":"key","vaultwarden":"key",
+ "dockhand":"box","portainer":"box","adguard":"shield","pihole":"shield",
+ "wazuh":"shield","casaos":"house","homeassistant":"house","cosmos":"globe",
+ "webmin":"settings","duplicati":"archive","urbackup":"archive",
+ "kirrabackup":"archive","filebrowser":"file","paperless":"file",
+ "syncthing":"sync","tailscale":"wifi","qbittorrent":"download",
+ "sonarr":"film","radarr":"film","prowlarr":"activity","gitea":"git",
+ "wordpress":"layout","uptimekuma":"activity","grafana":"chart",
+ "mariadb":"database","postgresql":"database","redis":"database",
+ "ollama":"bot","openwebui":"bot","anythingllm":"bot",
+ "kirraencode":"film","kirrawatch":"eye",
+}
+_CATEGORY_ICONS={"Photos":"image","Media":"film","Files & Documents":"file",
+ "Network & Security":"shield","Smart Home":"house","Downloads":"download",
+ "Developer":"git","Monitoring":"activity","Database":"database","AI":"bot",
+ "Kirra Built-in":"box"}
+
+def app_icon_name(app_id="", name="", category=""):
+    if app_id in _APP_ICON_BY_ID:
+        return _APP_ICON_BY_ID[app_id]
+    hay=(app_id+" "+name).lower()
+    for key,icon in (("nvr","cctv"),("camera","cctv"),("photo","image"),
+                     ("office","briefcase"),("vault","key"),("password","key"),
+                     ("backup","archive"),("media","film"),("movie","film"),
+                     ("docker","box"),("cloud","cloud"),("dns","shield"),
+                     ("panel","monitor")):
+        if key in hay:
+            return icon
+    return _CATEGORY_ICONS.get(category,"box")
+
+def app_icon_svg(app_id="", name="", category="", size=18):
+    """Inline SVG icon for an app — relevant type icon, never a letter."""
+    paths=_ICON_PATHS[app_icon_name(app_id,name,category)]
+    return (f'<svg class=licon width="{size}" height="{size}" viewBox="0 0 24 24" '
+            f'fill="none" stroke="currentColor" stroke-width="2" '
+            f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            f'{paths}</svg>')
+
 def gate_app(app_id):
     for a in all_apps()+BUNDLES+GATE_PANELS:
         if a["id"]==app_id:
             port,scheme=GATE_PORTS.get(app_id,(a["port"],"http"))
             return {"id":app_id,"name":a["name"],"port":port,"scheme":scheme,
                     "logo":a.get("logo_url",""),
+                    "icon":app_icon_name(app_id,a["name"],a.get("category","")),
+                    "icon_svg":app_icon_svg(app_id,a["name"],a.get("category",""),44),
                     "sso_path":SSO_OPEN_PATHS.get(app_id)}
     return None
 
@@ -4249,7 +4323,7 @@ def page(username="admin"):
             btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
         open_btn = (f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
                     f"<button class=ghost title='Open in new browser tab' onclick=\"window.open('http://'+location.hostname+':{a['port']}/','_blank')\">↗ Tab</button>")
-        initial = e(a["name"][:1].upper())
+        initial = app_icon_svg(a["id"], a["name"], a.get("category",""), 24)
         color = palette[sum(a["id"].encode()) % len(palette)]
         search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
         logo = a.get("logo_url", "")
@@ -4267,10 +4341,6 @@ def page(username="admin"):
     if NAS_ONLY: apps = ""
     installed_apps = [] if NAS_ONLY else [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
     https_ports={8443,8444,8445,8446,10000}
-    icons={"nextcloud":"cloud","kirraoffice":"cloud","immich":"camera",
-           "dockhand":"container","kirraphotos":"image","jellyfin":"clapperboard",
-           "vault":"key-round","cosmos":"orbit","casaos":"house","kirranvr":"cctv",
-           "webmin":"globe","nginx":"globe","adguard":"shield"}
     running_names=set()
     try:
         r=subprocess.run(["docker","ps","--format","{{.Names}}"],
@@ -4285,22 +4355,22 @@ def page(username="admin"):
             return _open_btn(b["name"], port, b["id"], alive=b.get("_running"))
         note="cameras added — install bundle for live view + recording" if b.get("_configured") else "not installed yet"
         return (f"<button class=ghost title='{note} — click to install the bundle' "
-                f"onclick=\"bundle('{b['id']}')\">🟠 <i data-lucide=\"cctv\" class=licon></i> {e(b['name'])} ▶ Install bundle</button>"
+                f"onclick=\"bundle('{b['id']}')\">🟠 {app_icon_svg(b['id'],b['name'],size=16)} {e(b['name'])} ▶ Install bundle</button>"
                 f"<button class=ghost title='Opens sign-in choice in a new tab (install bundle first)' "
                 f"onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button>")
     def _open_btn(name,port,app_id="",alive=None):
         scheme="https" if port in https_ports else "http"
-        icon=next((v for k,v in icons.items() if k in (app_id+name).lower()),"package")
+        icon=app_icon_svg(app_id,name,size=16)
         if alive is None:
             alive=any(app_id.split("-")[0] in n for n in running_names) if app_id else True
         dot="🟢" if alive else "🔴"
         if alive:
             return (f"<button class=ghost title='Running — opens the KirraNAS sign-in choice page' "
                     f"onclick=\"window.open('/gate/{app_id}','_blank')\">"
-                    f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ↗</button>")
+                    f"{dot} {icon} {e(name)} ↗</button>")
         return (f"<button class=ghost title='Stopped — click to start' "
                 f"onclick=\"act('{app_id}','start')\">"
-                f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ▶ Start</button>")
+                f"{dot} {icon} {e(name)} ▶ Start</button>")
     panels=[]
     for _pn,_pp,_pid in ([] if NAS_ONLY else [("CasaOS ★ Recommended",3868,"casaos"),("Webmin",10000,"webmin")]):
         _st=panel_status(_pid)  # systemd + port, never Docker names
@@ -4312,7 +4382,7 @@ def page(username="admin"):
         ) or ("<span class=muted>32-bit NAS-only mode — no Docker apps on this machine.</span>" if NAS_ONLY
               else "<span class=muted>No apps installed yet — open the App Store.</span>")
     bundles_html = '' if NAS_ONLY else ''.join(
-        f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
+        f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>{app_icon_svg(b['id'],b['name'],size=24)}</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
         f"<p class=desc>{b['description']}</p><div class=btnrow><button onclick=bundle('{b['id']}')>Install bundle</button>"
         f"<button class=ghost title='Opens sign-in choice in a new tab' onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button></div></div>" for b in BUNDLES)
@@ -4380,7 +4450,7 @@ form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12
 .appcard{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.13);border-radius:16px;padding:15px}
 .appcard.bundle{border-color:rgba(232,182,76,.55);background:rgba(232,182,76,.08)}
 .apphead{display:flex;gap:11px;align-items:center}.apphead h3{margin:0}.apphead p{margin:2px 0}
-.appicon{width:46px;height:46px;flex:0 0 46px;border-radius:13px;display:grid;place-items:center;font-size:22px;font-weight:800;color:#fff;box-shadow:0 8px 20px rgba(0,0,0,.35)}
+.licon{vertical-align:-3px;flex:0 0 auto}.appicon{width:46px;height:46px;flex:0 0 46px;border-radius:13px;display:grid;place-items:center;font-size:22px;font-weight:800;color:#fff;box-shadow:0 8px 20px rgba(0,0,0,.35)}
 .desc{min-height:42px;color:#e4dcff}.appicon{position:relative;overflow:hidden}.applogo{position:absolute;inset:7px;width:32px;height:32px;object-fit:contain;background:rgba(255,255,255,.92);border-radius:8px;padding:3px}.sitelink{color:#e8b64c;font-size:13px;font-weight:650;text-decoration:none;align-self:center}canvas.graph{width:100%;height:90px;display:block}canvas.donut{width:110px;height:110px;display:block;margin:auto}.btnrow{display:flex;gap:8px;flex-wrap:wrap}
 .dot{margin-left:auto;width:11px;height:11px;border-radius:50%}.dot.on{background:#2ee66b}.dot.mid{background:#e8b64c}.dot.off{background:#6f6395}
 pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:10px;max-height:320px;overflow:auto}
@@ -5796,7 +5866,7 @@ refresh();setInterval(refresh,10000);
             "__STORE_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=store onclick=\"openModule('store','App Store',980,680)\"><span class=ic>🛍️</span>App Store</button>"),
             "__DOCKER_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=docker onclick=\"openModule('docker','Docker Manager',980,680)\"><span class=ic>🐳</span>Docker</button>"),
             "__STORE_BTN__": ("" if NAS_ONLY else "<button onclick=\"openModule('store','App Store',980,680)\">🛍️ App Store</button>"),
-                        "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS ★ Recommended</h3><p class=muted>Default alternative panel</p></div></div>\n<p class=desc>Simple, friendly alternative desktop with its own app store, installed by default beside KirraNAS. KirraNAS remains the NAS layer for disks, shares and bundles.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Installed by default by the KirraNAS installer (--no-panels to skip).</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Advanced / optional</p></div></div>\n<p class=desc>Advanced optional panel: app store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; Cosmos is its own identity provider — sign in with its own login (same username/password as KirraNAS recommended); open via the LAN IP used at setup, other addresses are rejected by Cosmos.</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n</div>'),
+                        "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">' + app_icon_svg("casaos","CasaOS",size=24) + '</div><div><h3>CasaOS ★ Recommended</h3><p class=muted>Default alternative panel</p></div></div>\n<p class=desc>Simple, friendly alternative desktop with its own app store, installed by default beside KirraNAS. KirraNAS remains the NAS layer for disks, shares and bundles.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Installed by default by the KirraNAS installer (--no-panels to skip).</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">' + app_icon_svg("webmin","Webmin",size=24) + '</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">' + app_icon_svg("cosmos","Cosmos Cloud",size=24) + '</div><div><h3>Cosmos Cloud</h3><p class=muted>Advanced / optional</p></div></div>\n<p class=desc>Advanced optional panel: app store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; Cosmos is its own identity provider — sign in with its own login (same username/password as KirraNAS recommended); open via the LAN IP used at setup, other addresses are rejected by Cosmos.</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n</div>'),
             "__WEBMIN__": e(links["webmin"]), "__COSMOS__": e(links.get("cosmos","https://{host}:8444")), "__CASAOS__": e(links["casaos"])}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
@@ -5882,8 +5952,11 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             self.send_header("Content-Length","0");self.send_header("Connection","close")
             self.end_headers(); return
         e = html.escape
-        logo = (f"<img class=applogo src='{e(app['logo'])}' alt='' onerror=\"this.remove()\">"
-                if app["logo"] else f"<div class=initial>{e(app['name'][:1].upper())}</div>")
+        tile = f"<div class=appicontile>{app['icon_svg']}</div>"
+        logo = (f"<div class=appiconwrap>{tile}"
+                f"<img class=applogo src='{e(app['logo'])}' alt='' "
+                f"onerror=\"this.remove()\"></div>"
+                if app["logo"] else tile)
         sso_note = ("Sign in once with your KirraNAS account (SSO). Your NAS home folder, "
                     "pools and shares are visible in this app."
                     if app["sso_path"] else
@@ -5896,7 +5969,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
 .card{{background:#241a45;padding:32px 28px;border-radius:18px;max-width:400px;width:92%;text-align:center;box-shadow:0 18px 50px #0008}}
 .logo{{width:64px;height:64px;border-radius:16px;margin:0 auto 4px;display:block}}
 .applogo{{width:72px;height:72px;object-fit:contain;margin:10px auto;display:block}}
-.initial{{width:72px;height:72px;border-radius:18px;background:#7c5cff;font-size:34px;font-weight:800;display:grid;place-items:center;margin:10px auto}}
+.appicontile{{width:72px;height:72px;border-radius:18px;background:#7c5cff;color:#fff;display:grid;place-items:center;margin:10px auto}}.appiconwrap{{position:relative;width:72px;margin:10px auto}}.appiconwrap .appicontile{{margin:0}}.appiconwrap .applogo{{position:absolute;inset:6px;width:60px;height:60px;margin:0;background:rgba(255,255,255,.94);border-radius:14px;padding:5px;box-sizing:border-box}}
 .brand{{font-size:15px;font-weight:700;letter-spacing:.4px;color:#cbbcff}}
 h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-height:1.5}}
 .btn{{display:block;margin:14px 0 4px;padding:14px;border-radius:10px;font-weight:800;font-size:16px;text-decoration:none}}
