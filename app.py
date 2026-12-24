@@ -2768,12 +2768,12 @@ def bundle_compose(bundle_id):
     build: https://github.com/KirraSyncAU/KirraNVR.git
     network_mode: host
     environment:
-      - KIRRANVR_HOME=/opt/kirranvr
+      - KIRRANVR_HOME=/opt/kirranvr-data
       - KIRRANVR_OIDC_ISSUER=https://{host}:8768
       - KIRRANVR_OIDC_CLIENT_ID={client['client_id']}
       - KIRRANVR_OIDC_CLIENT_SECRET={client['client_secret']}
       - KIRRANVR_OIDC_CA_FILE=/kirranas-ca.pem
-    volumes: [\"./data:/opt/kirranvr\",\"/srv:/srv\",\"/mnt:/mnt\",\"/home:/home\",\"/opt/kirranas/ca.pem:/kirranas-ca.pem:ro\"]
+    volumes: [\"./data:/opt/kirranvr-data\",\"/srv:/srv\",\"/mnt:/mnt\",\"/home:/home\",\"/opt/kirranas/ca.pem:/kirranas-ca.pem:ro\"]
     restart: unless-stopped
 """
     return None
@@ -3617,15 +3617,16 @@ def nvr_suggest(dev):
     if 37777 in ports: cands.append((NVR_PROFILES[1],82,"port 37777 open"))
     if 8000 in ports: cands.append((NVR_PROFILES[0],80,"port 8000 open"))
     if 2020 in ports: cands.append((NVR_PROFILES[4],78,"port 2020 open"))
-    if 554 in ports or 8554 in ports: cands.append((NVR_PROFILES[6],65,"RTSP port open"))
+    rtsp_port=dev.get("rtsp_port") or next((x for x in (554,8554,10554,5544,7070,7447,2020) if x in ports),None)
+    if rtsp_port: cands.append((NVR_PROFILES[6],65,f"RTSP port {rtsp_port} open"))
     out=[]; seen=set()
     for prof,conf,why in sorted(cands,key=lambda c:-c[1]):
         if prof["brand"] in seen: continue
         seen.add(prof["brand"])
         out.append({"brand":prof["brand"],"confidence":conf,"why":why,"ip":dev["ip"],
           "name_suggestion":dev.get("name") or prof["brand"].split(" ")[0]+" "+dev["ip"].rsplit(".",1)[-1],
-          "main_rtsp":prof["main"].format(host=dev["ip"]),
-          "sub_rtsp":prof["sub"].format(host=dev["ip"]),"note":prof["note"]})
+          "main_rtsp":prof["main"].format(host=dev["ip"]).replace(":554/",f":{rtsp_port}/") if rtsp_port and rtsp_port!=554 else prof["main"].format(host=dev["ip"]),
+          "sub_rtsp":prof["sub"].format(host=dev["ip"]).replace(":554/",f":{rtsp_port}/") if rtsp_port and rtsp_port!=554 else prof["sub"].format(host=dev["ip"]),"note":prof["note"]})
     return out
 def nvr_discover(cidr=""):
     if DEMO:
@@ -3658,30 +3659,60 @@ def nvr_discover(cidr=""):
                       "name":nm.group(1).replace("_"," ") if nm else "","hostname":"","title":scopes}
             sock.close()
         except OSError: pass
-        # subnet RTSP scan (local /24 unless CIDR given, max 254 hosts)
+        # subnet RTSP scan: one/many CIDRs comma separated (blank = local /24)
+        cidrs=[]; scan_error=""
+        for part in [x.strip() for x in re.split(r"[,;\s]+",cidr or "") if x.strip()]:
+            cand=part
+            if "/" not in cand:
+                o=cand.split(".")
+                if len(o)==3 and all(x.isdigit() for x in o): cand+=".0/24"
+                elif len(o)==4 and all(x.isdigit() for x in o): cand+="/32"
+            try:
+                import ipaddress as _ip
+                net=_ip.ip_network(cand,strict=False)
+                if net.num_addresses>1024: scan_error=f"Network {part} too large — /22 or smaller"; break
+                cidrs.append(str(net))
+            except ValueError:
+                scan_error=f"Invalid network '{part}' — use e.g. 192.168.22.0/24"; break
+        if scan_error:
+            return {"ok":False,"error":scan_error,"devices":[]}
+        if not cidrs: cidrs=[lan_ip().rsplit(".",1)[0]+".0/24"]
         try:
             import ipaddress as _ip, socket as _s
             from concurrent.futures import ThreadPoolExecutor as _TPE
-            net=_ip.ip_network(cidr or (lan_ip().rsplit(".",1)[0]+".0/24"),strict=False)
-            hosts=[str(h) for h in net.hosts()][:254]
+            hosts=[]
+            for one in cidrs: hosts += [str(h) for h in _ip.ip_network(one).hosts()]
+            hosts=hosts[:2048]
+            RTSP=(554,8554,10554,5544,7070,7447,2020)
+            def _rtsp(ip,port):
+                try:
+                    with _s.create_connection((ip,port),timeout=1.0) as sk:
+                        sk.sendall(f"OPTIONS rtsp://{ip}:{port}/ RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
+                        return "RTSP" in sk.recv(1024).decode("utf-8","ignore")
+                except OSError: return False
             def _check(ip):
                 ports=[]
-                for port in (554,8554,80,8000,37777,2020):
+                for port in RTSP+(80,443,8000,8080,8081,8899,37777,34567,88,6036):
                     try:
                         with _s.create_connection((ip,port),timeout=0.35): ports.append(port)
                     except OSError: pass
-                if not (554 in ports or 8554 in ports or 37777 in ports or 8000 in ports): return None
-                return {"ip":ip,"source":"scan","ports":ports,"name":"","hostname":"","title":""}
+                if not ports: return None
+                rtsp_ok=[p for p in RTSP if p in ports and _rtsp(ip,p)]
+                if not rtsp_ok and not ({37777,34567,8000,8899,6036,2020,7447} & set(ports)): return None
+                return {"ip":ip,"source":"scan","ports":ports,"name":"","hostname":"","title":"",
+                        "rtsp_responds":bool(rtsp_ok),
+                        "rtsp_port":rtsp_ok[0] if rtsp_ok else next((p for p in RTSP if p in ports),554)}
             with _TPE(max_workers=64) as ex:
                 for dev in ex.map(_check,hosts):
                     if dev:
-                        if dev["ip"] in found: found[dev["ip"]]["ports"]=sorted(set(found[dev["ip"]]["ports"]+dev["ports"]))
+                        if dev["ip"] in found: found[dev["ip"]].update({k:v for k,v in dev.items() if v})
                         else: found[dev["ip"]]=dev
         except Exception: pass
         devices=list(found.values())
     for d in devices: d["suggestions"]=nvr_suggest(d)
-    return {"ok":True,"devices":devices,
-            "message":f"Found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
+    scanned=", ".join(cidrs) if not DEMO else "demo"
+    return {"ok":True,"devices":devices,"cidrs":cidrs if not DEMO else [],
+            "message":f"Scanned {scanned} — found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
 def nvr_state():
     cfg=config(); nvr=cfg.get("nvr",{})
     cams=[{k:v for k,v in c.items() if k!="password"} for c in nvr.get("cameras",[])]
@@ -4153,7 +4184,7 @@ __STORE_BTN__
 <p class=muted>Auto-discover cameras, one-click add with brand suggestions, record to your pool/share. No RTSP path hunting, no YAML. Live view + recording engine: install/open the <b>KirraNVR bundle</b> (App Store) — it opens through the gate with <b>Continue with KirraNAS</b>.</p><div class=btnrow><button onclick=\"window.open('/gate/kirranvr','_blank')\">📹 Open KirraNVR ↗ (new tab)</button><span class=muted>Continue with KirraNAS = auto-login; or KirraNVR login.</span></div>
 <h3>➕ Add a camera — the easy way</h3>
 <div class=btnrow><span class=card style=padding:6px>1 · Discover</span><span class=card style=padding:6px>2 · Choose camera</span><span class=card style=padding:6px>3 · Username & test</span><span class=card style=padding:6px>4 · Done 🎉</span></div>
-<div class=btnrow><input id=nvrCidr placeholder="Network e.g. 192.168.11.0/24"><button id=nvrDiscover>🔍 Discover cameras</button><input id=nvrBrandSearch placeholder="Search brand e.g. Hikvision, Reolink, Tapo…"><span id=nvrMsg class=muted></span></div>
+<div class=btnrow><input id=nvrCidr placeholder="Networks e.g. 192.168.11.0/24, 192.168.22.0/24" size=42 title="One or more camera networks, comma separated. Blank = this network."><button id=nvrDiscover>🔍 Discover cameras</button><input id=nvrBrandSearch placeholder="Search brand e.g. Hikvision, Reolink, Tapo…"><span id=nvrMsg class=muted></span></div>
 <div id=nvrFound></div>
 <details><summary>Manual add (paste an RTSP URL)</summary>
 <div class=btnrow><input id=nvrMName placeholder="Name e.g. Driveway"><input id=nvrMUrl placeholder="rtsp://192.168.1.50:554/stream1" style=flex:1>
@@ -4328,6 +4359,19 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <script>
 let zTop=300, winSeq=0; const wins={};
 const q=s=>document.querySelector(s);
+
+function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
+ i.dataset.eye=1;const w=document.createElement('span');
+ w.style.cssText='position:relative;display:inline-flex;flex:'+(i.style.flex||'0 1 auto');
+ i.parentNode.insertBefore(w,i);w.appendChild(i);i.style.paddingRight='38px';i.style.width='100%';
+ const b=document.createElement('button');b.type='button';b.textContent='👁';b.title='Show/hide password';
+ b.setAttribute('aria-label','Show/hide password');
+ b.style.cssText='position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:2px 6px;background:transparent;border:0;cursor:pointer;font-size:15px';
+ b.onclick=()=>{i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'👁':'🙈';i.focus();};
+ w.appendChild(b);});}
+new MutationObserver(()=>pwEyes()).observe(document.body,{childList:true,subtree:true});
+document.addEventListener('DOMContentLoaded',()=>pwEyes());pwEyes();
+
 function b64uToBuf(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer;}
 function bufToB64u(buf){const u=new Uint8Array(buf);let b='';u.forEach(c=>b+=String.fromCharCode(c));return btoa(b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
 
