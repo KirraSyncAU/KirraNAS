@@ -131,7 +131,8 @@ Disk Manager is the one place for individual disks (Storage module, lower half).
 
 Shares make a folder available to other computers on your network.
 1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.
-2. Connect from Windows: `\<nas-address>\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.
+2. **Edit permissions:** click **🔐 Edit permissions** on Photos/Media/any share — set each user/group to read/write, read only or deny, toggle guest access, list NFS clients (address + rw/ro), then **Save & apply**. KirraNAS reloads Samba + NFS and mirrors the rules into folder ACLs (recursive optional). Delete share keeps the folder.
+3. Connect from Windows: `\<nas-address>\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.
 - SMB uses mandatory signing and encryption where supported.
 - Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.
 

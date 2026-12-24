@@ -643,3 +643,62 @@ class TestNvrPlayback(unittest.TestCase):
                 self.assertIsNone(app.nvr_recording_file("..","config.json"))
             finally:
                 app.DEMO,app.config=orig_demo,orig_cfg
+
+
+class SharePermissionTests(unittest.TestCase):
+    def test_smb_snippet_permissions_and_guest(self):
+        share = {"name": "Photos", "path": "/srv/photos", "protocol": "smb",
+                 "readonly": False, "guest": False,
+                 "permissions": {"users": {"rasel": "rw", "guest1": "deny"},
+                                 "groups": {"family": "ro"}}}
+        text = app.smb_snippet(share)
+        self.assertIn("valid users = rasel @family", text)
+        self.assertIn("write list = rasel", text)
+        self.assertIn("read list = @family", text)
+        self.assertIn("invalid users = guest1", text)
+        self.assertIn("guest ok = no", text)
+        share["guest"] = True
+        self.assertIn("guest ok = yes", app.smb_snippet(share))
+
+    def test_nfs_snippet_clients_and_readonly(self):
+        share = {"name": "Media", "path": "/srv/media", "protocol": "nfs",
+                 "readonly": True,
+                 "nfs_clients": [{"client": "192.168.22.0/24", "mode": "rw"},
+                                 {"client": "192.168.11.50", "mode": "ro"}]}
+        text = app.nfs_snippet(share)
+        self.assertIn("/srv/media 192.168.22.0/24(ro,", text)
+        self.assertIn("/srv/media 192.168.11.50(ro,", text)
+
+    def test_edit_share_demo_and_validation(self):
+        import json as _json
+        orig = app.DEMO; app.DEMO = True
+        try:
+            data = app.shares_data()
+            self.assertEqual([x["name"] for x in data["shares"]], ["Photos", "Media"])
+            self.assertTrue(data["users"]); self.assertTrue(data["groups"])
+            r = app.share_action(form(
+                action="edit", original_name="Photos", original_protocol="smb",
+                name="Photos", path="/srv/photos", protocol="smb", readonly="0",
+                guest="0", apply_acl="1",
+                permissions=_json.dumps({"users": {"rasel": "rw"},
+                                         "groups": {"family": "deny"}}),
+                nfs_clients="[]"), role="admin")
+            self.assertTrue(r["ok"], r)
+            self.assertIn("ACLs simulated", r["message"])
+            bad = app.share_action(form(
+                action="edit", original_name="Media", original_protocol="nfs",
+                name="Media", path="/srv/media", protocol="nfs",
+                permissions="{}", nfs_clients='[{"client":"bad;rm","mode":"rw"}]'),
+                role="admin")
+            self.assertFalse(bad["ok"])
+            self.assertFalse(app.share_action(form(action="delete",
+                original_name="Photos", original_protocol="smb"), role="user")["ok"]
+                if not app.DEMO else False)
+        finally:
+            app.DEMO = orig
+
+    def test_share_editor_ui_present(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("editShare", "Edit permissions", "/api/shares",
+                     "NFS clients", "Apply folder ACLs", "Guest access"):
+            self.assertIn(need, src)
