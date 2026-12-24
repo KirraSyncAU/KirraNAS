@@ -10,6 +10,10 @@ KirraNAS OS is a KirraSyncAU product, conceived and led by Rasel Mahmud (Founder
 
 ### Getting started with KirraNAS
 
+![KirraNAS login page — sign in with your NAS username and password](screenshot-login.svg)
+
+*KirraNAS login page — sign in with your NAS username and password*
+
 Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.
 1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).
 2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.
@@ -19,6 +23,10 @@ Welcome! KirraNAS is your home for files, photos, documents and apps — one log
 
 
 ### Desktop, widgets and windows
+
+![KirraNAS desktop with widgets, Installed Apps and the dock](screenshot-desktop.svg)
+
+*KirraNAS desktop with widgets, Installed Apps and the dock*
 
 - **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.
 - **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.
@@ -32,6 +40,10 @@ Welcome! KirraNAS is your home for files, photos, documents and apps — one log
 
 ### Users and roles
 
+![Users module — accounts, roles and ACL setup](screenshot-users.svg)
+
+*Users module — accounts, roles and ACL setup*
+
 KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.
 1. Open **Users** (admin only).
 2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.
@@ -41,6 +53,10 @@ KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/passwor
 
 
 ### Security: 2FA, passkeys, lockout
+
+![Settings and profile — 2FA, passkeys and security options](screenshot-settings.svg)
+
+*Settings and profile — 2FA, passkeys and security options*
 
 KirraNAS is Essential Eight aligned. Protect your login:
 1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.
@@ -56,6 +72,10 @@ KirraNAS is Essential Eight aligned. Protect your login:
 
 ### Creating a storage pool
 
+![Storage wizard — drag disks into a new pool](screenshot-storage.svg)
+
+*Storage wizard — drag disks into a new pool*
+
 A pool combines disks into one storage space with protection if a disk dies.
 1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.
 2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).
@@ -66,6 +86,10 @@ A pool combines disks into one storage space with protection if a disk dies.
 
 
 ### Disk Manager: partitions and health
+
+![Disk Manager — partitions, formatting and SMART health](screenshot-storage.svg)
+
+*Disk Manager — partitions, formatting and SMART health*
 
 Disk Manager is the one place for individual disks (Storage module, lower half).
 1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.
@@ -78,6 +102,10 @@ Disk Manager is the one place for individual disks (Storage module, lower half).
 
 ### Shares: SMB and NFS
 
+![Shares module — add SMB/NFS shares for Windows, Mac and Linux](screenshot-shares.svg)
+
+*Shares module — add SMB/NFS shares for Windows, Mac and Linux*
+
 Shares make a folder available to other computers on your network.
 1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.
 2. Connect from Windows: `\<nas-address>\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.
@@ -86,6 +114,10 @@ Shares make a folder available to other computers on your network.
 
 
 ### Folder permissions (ACLs)
+
+![ACL setup in Users — per-folder permissions](screenshot-users.svg)
+
+*ACL setup in Users — per-folder permissions*
 
 ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.
 1. Open **Users → ACL setup**. Browse to the folder.
@@ -100,6 +132,10 @@ ACLs give fine-grained access beyond owner/group/other — e.g. family can read 
 
 ### File Manager
 
+![File Manager — drag-and-drop upload, viewer and editor](screenshot-files.svg)
+
+*File Manager — drag-and-drop upload, viewer and editor*
+
 Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 - **Upload:** drag & drop files anywhere in the grid, or use Upload. **Download/rename/delete** from each file tile.
 - **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.
@@ -108,6 +144,10 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 
 
 ### App Store and bundles
+
+![App Store — zero-config bundles with KirraNAS SSO](screenshot-appstore.svg)
+
+*App Store — zero-config bundles with KirraNAS SSO*
 
 - **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.
 - **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
@@ -118,6 +158,10 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 
 ### KirraNAS sign-in choice (gatekeeper)
 
+![Sign-in choice — Continue with KirraNAS or the app's own login](screenshot-gatekeeper.svg)
+
+*Sign-in choice — Continue with KirraNAS or the app's own login*
+
 Clicking an installed app opens a choice page with the app icon:
 - **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.
 - **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.
@@ -126,6 +170,10 @@ This gives flexibility: family uses KirraNAS login, guests can use app accounts.
 
 
 ### KirraOffice (documents & files)
+
+![Opening KirraOffice — Continue with KirraNAS for SSO](screenshot-kirraoffice.svg)
+
+*Opening KirraOffice — Continue with KirraNAS for SSO*
 
 KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.
 1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.
@@ -137,12 +185,20 @@ KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.
 
 ### KirraPhotos and Jellyfin
 
+![Installed Apps on the dashboard — KirraPhotos and Jellyfin](screenshot-dashboard.svg)
+
+*Installed Apps on the dashboard — KirraPhotos and Jellyfin*
+
 - **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools; originals stay in place. First login if asked: admin / kirraphotos — change it in Settings → Account.
 - **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).
 - New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism → Library → Index.
 
 
 ### KirraVault (personal passwords)
+
+![KirraVault — personal KeePass vault](screenshot-vault.svg)
+
+*KirraVault — personal KeePass vault*
 
 Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.
 1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.
@@ -152,6 +208,10 @@ Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.
 
 
 ### KirraTeam Vault (shared passwords)
+
+![KirraTeam Vault sign-in via Continue with KirraNAS](screenshot-gatekeeper.svg)
+
+*KirraTeam Vault sign-in via Continue with KirraNAS*
 
 KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.
 1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).
@@ -166,6 +226,10 @@ KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.
 
 ### KirraBackup & Sync
 
+![KirraBackup & Sync — rclone jobs and visual scheduling](screenshot-backup.svg)
+
+*KirraBackup & Sync — rclone jobs and visual scheduling*
+
 Powered by rclone: local folders, NAS shares and 70+ clouds (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP…).
 1. **Cloud remotes:** name + type → Add remote → sign in when prompted. Use it like `gdrive:Backups`.
 2. **Sync job:** Browse source and destination (local path or `remote:path`).
@@ -175,6 +239,10 @@ Powered by rclone: local folders, NAS shares and 70+ clouds (Google Drive, OneDr
 
 
 ### Connect another NAS / network share
+
+![Connect a network share wizard in KirraBackup & Sync](screenshot-backup.svg)
+
+*Connect a network share wizard in KirraBackup & Sync*
 
 Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).
 1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.
@@ -188,6 +256,10 @@ Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in 
 
 ### Network settings
 
+![Network module — interfaces, hostname, static IP/DHCP](screenshot-network.svg)
+
+*Network module — interfaces, hostname, static IP/DHCP*
+
 Open **Network** to see interfaces, IP, MAC, DNS and gateway.
 - **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.
 - **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.
@@ -196,6 +268,10 @@ Open **Network** to see interfaces, IP, MAC, DNS and gateway.
 
 ### Services
 
+![Dashboard — system status at a glance](screenshot-dashboard.svg)
+
+*Dashboard — system status at a glance*
+
 Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).
 - Enable = starts at boot. Restart after config changes if an app asks.
 - Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.
@@ -203,6 +279,10 @@ Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system 
 
 
 ### Scheduler (tasks & cron)
+
+![Scheduler — cron tasks and run-now commands](screenshot-scheduler.svg)
+
+*Scheduler — cron tasks and run-now commands*
 
 Open **Scheduler** to automate jobs.
 1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.
@@ -213,12 +293,20 @@ Open **Scheduler** to automate jobs.
 
 ### Logs and Audit Log
 
+![Dashboard and Audit Log — who did what](screenshot-dashboard.svg)
+
+*Dashboard and Audit Log — who did what*
+
 - **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.
 - **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.
 - Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.
 
 
 ### Web Shell
+
+![Web Shell opens from the dock (admin only)](screenshot-desktop.svg)
+
+*Web Shell opens from the dock (admin only)*
 
 Admin-only terminal in the browser (real shell on the NAS).
 - Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.
@@ -228,6 +316,10 @@ Admin-only terminal in the browser (real shell on the NAS).
 
 ### Docker Manager & custom apps
 
+![App Store and Docker apps](screenshot-appstore.svg)
+
+*App Store and Docker apps*
+
 - **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.
 - **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.
 - SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.
@@ -235,6 +327,10 @@ Admin-only terminal in the browser (real shell on the NAS).
 
 
 ### Alternative panels
+
+![Installed Apps — CasaOS, Webmin, Dockhand, Cosmos](screenshot-dashboard.svg)
+
+*Installed Apps — CasaOS, Webmin, Dockhand, Cosmos*
 
 KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):
 - **CasaOS ★ Recommended** (port 3868): friendly app store for most users.
@@ -246,6 +342,10 @@ Panels are upstream projects, credited, never forked. KirraNAS remains your main
 
 ### Remote Access (from anywhere)
 
+![Remote Access wizard — Tailscale, Cloudflare, SSL](screenshot-remote-access.svg)
+
+*Remote Access wizard — Tailscale, Cloudflare, SSL*
+
 Settings → 🌐 Remote Access wizard. Safest first:
 1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.
 2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.
@@ -256,6 +356,10 @@ Status is readable by all users; changes are admin only. Full guide: docs/REMOTE
 
 ### Settings, updates and about
 
+![Settings — portal port, panels, Remote Access, About](screenshot-settings.svg)
+
+*Settings — portal port, panels, Remote Access, About*
+
 - **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.
 - **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.
 - Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.
@@ -263,6 +367,10 @@ Status is readable by all users; changes are admin only. Full guide: docs/REMOTE
 
 
 ### 32-bit NAS-only mode
+
+![NAS-only mode desktop — no Docker/App Store on 32-bit](screenshot-desktop.svg)
+
+*NAS-only mode desktop — no Docker/App Store on 32-bit*
 
 On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:
 - **Available:** users, disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.
@@ -275,6 +383,10 @@ Everything else — including SSO identity for other machines — works the same
 
 ### Troubleshooting: login problems
 
+![Login page — check username, 2FA code and lockout](screenshot-login.svg)
+
+*Login page — check username, 2FA code and lockout*
+
 - **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.
 - **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.
 - **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.
@@ -285,6 +397,10 @@ Everything else — including SSO identity for other machines — works the same
 
 ### Troubleshooting: app sign-in / SSO
 
+![Gatekeeper — choose Continue with KirraNAS for SSO](screenshot-gatekeeper.svg)
+
+*Gatekeeper — choose Continue with KirraNAS for SSO*
+
 - **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.
 - **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).
 - **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.
@@ -293,6 +409,10 @@ Everything else — including SSO identity for other machines — works the same
 
 
 ### Troubleshooting: disks, pools, shares
+
+![Storage — check disks, pools and SMART health](screenshot-storage.svg)
+
+*Storage — check disks, pools and SMART health*
 
 - **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.
 - **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.
@@ -303,6 +423,10 @@ Everything else — including SSO identity for other machines — works the same
 
 
 ### Troubleshooting: apps and Docker
+
+![Help guide — searchable troubleshooting topics](screenshot-help.svg)
+
+*Help guide — searchable troubleshooting topics*
 
 - **Red dot / stopped:** click ▶ Start on Desktop; if it stops again, Docker Manager → logs.
 - **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.
