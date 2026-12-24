@@ -456,3 +456,22 @@ class FolderUploadTests(unittest.TestCase):
                      "webkitdirectory", "webkitRelativePath",
                      "fm-upload", "relpath", "Upload folder"):
             self.assertIn(need, src)
+
+
+class PhotosScanTests(unittest.TestCase):
+    """Rasel 25 Dec: KirraPhotos empty, no scan option visible."""
+    def test_scan_ui_and_endpoint_present(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("scanPhotos", "🔍 Scan photos", "🔍 Scan / Index photos",
+                     "/api/photos/index", "/api/photos/status",
+                     "\"photoprism\",\"index\"", "no add-folder step"):
+            self.assertIn(need, src)
+    def test_index_admin_only(self):
+        if app.DEMO:
+            self.skipTest("demo")
+        r = app.start_photos_index(role="user")
+        self.assertFalse(r["ok"]); self.assertIn("admin only", r["error"])
+    def test_photos_status_shape(self):
+        st = app.photos_status()
+        for k in ("running", "pools", "homes", "pool_photos", "home_photos", "guidance"):
+            self.assertIn(k, st)
