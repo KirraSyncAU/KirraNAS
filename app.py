@@ -3631,7 +3631,7 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
  if(v.ok)location.href='/';else alert('Passkey verification failed');
  }}catch(e){{alert('Passkey: '+e.message);}}}}
 </script></body></html>""".encode()
-        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store, no-cache, must-revalidate");self.send_header("Pragma","no-cache");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store, no-cache, must-revalidate");self.send_header("Pragma","no-cache");self.send_header("Clear-Site-Data",'"cache"');self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def gate_page(self, app_id):
         from urllib.parse import parse_qs as _pq, quote as _q
         app = gate_app(app_id)
@@ -3644,17 +3644,20 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
             self.send_response(302)
             self.send_header("Location", gate_url(app,host,"app"))
             self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length","0");self.send_header("Connection","close")
             self.end_headers(); return
         if go == "sso":
             if not DEMO and not sess:
                 self.send_response(302)
                 self.send_header("Location","/login?next="+_q(f"/gate/{app_id}?go=sso",safe=""))
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
             audit("gate.sso", app_id)
             self.send_response(302)
             self.send_header("Location", gate_url(app,host,"sso",(sess or {}).get("username","")))
             self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length","0");self.send_header("Connection","close")
             self.end_headers(); return
         e = html.escape
         logo = (f"<img class=applogo src='{e(app['logo'])}' alt='' onerror=\"this.remove()\">"
@@ -3698,6 +3701,7 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_response(302);self.send_header("Location","/login")
             self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
             self.send_header("Set-Cookie","kirranas_session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0")
+            self.send_header("Content-Length","0");self.send_header("Connection","close")
             self.end_headers();return
         scheme = "https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
         base = f"{scheme}://{self.headers.get('Host','localhost')}"
@@ -3730,6 +3734,7 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_response(302)
                 self.send_header("Location", "/login?next="+_q(self.path,safe=""))
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
             username = (sess or {}).get("username", "admin")
             code = secrets.token_urlsafe(24)
@@ -3742,6 +3747,7 @@ management, and NAS mounts are not visible to those users.</p>
             loc = redirect + sep + _ue({"code": code, "state": q.get("state", [""])[0]})
             self.send_response(302); self.send_header("Location", loc)
             self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length","0");self.send_header("Connection","close")
             self.end_headers(); return
         if path.startswith("/gate/"):
             return self.gate_page(path[len("/gate/"):].strip("/"))
@@ -3753,6 +3759,7 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_response(302)
                 self.send_header("Location","/login?next="+_q2(self.path,safe=""))
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
         if path in ("/login","/setup"):
             if path=="/login" and not DEMO and self.authed():
@@ -3761,6 +3768,7 @@ management, and NAS mounts are not visible to those users.</p>
                 if not nxt.startswith(("/oidc/","/gate/")): nxt="/"
                 self.send_response(302); self.send_header("Location",nxt)
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
             return self.login_page(setup=path=="/setup" and not admin_rec() and not DEMO)
         if path == "/":
@@ -3906,6 +3914,7 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
                 _sec="; Secure" if (ROOT/"cert.pem").exists() else ""
                 self.send_header("Set-Cookie",f"kirranas_session={tok}; HttpOnly; Path=/; SameSite=Lax; Max-Age=43200{_sec}")
+                self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers();return
             return self.login_page(False,"Invalid login")
         if path0 == "/oidc/token":
