@@ -479,17 +479,6 @@ def add_share(form):
         else "/etc/exports then: sudo exportfs -ra"
     return {"ok": True, "message": f"Share recorded. Admin: add this to {where}\n\n{snippet}"}
 
-def add_user(form):
-    cfg = config()
-    user = {"name": form.get("name", [""])[0].strip(), "role": form.get("role", ["user"])[0]}
-    if not user["name"]:
-        return {"ok": False, "error": "name required"}
-    cfg.setdefault("users", []).append(user)
-    if not DEMO: save_json(CONFIG_PATH, cfg)
-    return {"ok": True, "message": f"User '{user['name']}' recorded ({user['role']}). Admin: create the system account with: sudo adduser {user['name']}"}
-
-
-
 
 # --- single sign-on: KirraNAS as OIDC provider for Nextcloud/Immich ---
 OIDC_CODES = {}
@@ -1021,6 +1010,10 @@ def user_action(form, actor=""):
         return {"ok":True,"message":f"User {name} created on host with sudo + SMB password set." if role=="admin" else f"User {name} created on host with SMB password set."}
     if action=="edit":
         if name=="root": return {"ok":False,"error":"root is managed from the console, not the portal"}
+        if not DEMO:
+            try:
+                if pwd.getpwnam(name).pw_uid<1000: return {"ok":False,"error":"system accounts cannot be edited in the portal"}
+            except KeyError: return {"ok":False,"error":f"user '{name}' not found on host"}
         steps=[]; shell=form.get("shell",[""])[0].strip()
         if shell:
             if shell not in ("/bin/bash","/bin/sh","/usr/sbin/nologin","/bin/false"):
@@ -1036,6 +1029,9 @@ def user_action(form, actor=""):
             # Never silently strip the last admin / your own admin rights.
             if "sudo" not in groups and host_user_role(name)=="admin" and _admin_count(exclude=name)==0:
                 return {"ok":False,"error":"cannot remove sudo from the last admin account"}
+            if not DEMO:
+                try: groups=[g for g in groups if g!=grp.getgrgid(pwd.getpwnam(name).pw_gid).gr_name]
+                except Exception: pass
             steps.append(["usermod","-G",",".join(groups),name])
         lock=form.get("lock",[""])[0]
         if lock=="1":
@@ -1057,6 +1053,10 @@ def user_action(form, actor=""):
         return {"ok":True,"message":f"User {name} updated."}
     if action=="delete":
         if name in RESERVED_USERS: return {"ok":False,"error":f"cannot delete system account '{name}'"}
+        if not DEMO:
+            try:
+                if pwd.getpwnam(name).pw_uid<1000: return {"ok":False,"error":"system accounts cannot be deleted in the portal"}
+            except KeyError: pass
         if name==actor: return {"ok":False,"error":"you cannot delete your own account"}
         if form.get("confirm",[""])[0].strip()!=name:
             return {"ok":False,"error":f"Type {name} to confirm deletion"}
@@ -1077,6 +1077,8 @@ def user_action(form, actor=""):
         keep=form.get("keep_home",["1"])[0]=="1"
         result=_run_steps([["userdel"]+([] if keep else ["-r"])+[name]],"user.delete",name)
         if result.get("ok") and not DEMO:
+            for tok in [t for t,v in list(SESSIONS.items()) if v.get("username")==name]: SESSIONS.pop(tok,None)
+            cfg.get("totp",{}).pop(name,None); cfg.get("passkeys",{}).pop(name,None)
             if shutil.which("smbpasswd"):
                 subprocess.run(["smbpasswd","-x",name],capture_output=True,text=True,timeout=30)
             save_json(CONFIG_PATH,cfg)
@@ -3466,6 +3468,7 @@ def configure_gitea():
         return f" Gitea auto-setup deferred ({ex})"
 
 def mirror_panel_login(username, password):
+    if host_user_role(username)!="admin": return  # never hand a normal user the panel admin
     """Best-effort synced login for panels without external OIDC (CasaOS/Cosmos).
     CasaOS: POST /v1/users/login then register/update is admin-only and undocumented;
     Cosmos: own IdP, admin API requires its session. We attempt CasaOS register on
@@ -5261,9 +5264,10 @@ async function initDirectory(root){
 
 async function initUsers(root){
  const q=s=>root.querySelector(s);
- const esc=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
+ const esc=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');};
  async function load(){
   const users=await(await fetch('/api/users')).json();
+  if(!Array.isArray(users)){q('#userMsg').innerHTML='<p>'+esc(users.error||'Could not load users')+'</p>';return;}
   q('#userList').innerHTML=users.map(u=>
    `<tr><td><b>${esc(u.name)}</b>${u.locked?' 🔒':''}</td><td>${esc(u.uid)}</td><td>${esc(u.role)}</td>`+
    `<td>${esc((u.groups||[]).join(', '))}</td><td>${esc(u.shell)}</td><td>${esc(u.source)}</td><td>`+
