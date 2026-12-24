@@ -1428,10 +1428,15 @@ _PART_RE = re.compile(r"^(?:sd[a-z]+\d+|hd[a-z]+\d+|vd[a-z]+\d+|xvd[a-z]+\d+|nvm
 
 def disk_detail(name):
     if DEMO:
-        return {"name": name, "partitions": [
-            {"name": name + "1", "size": "512M", "fstype": "vfat", "mountpoint": "/boot/efi", "label": "EFI"},
-            {"name": name + "2", "size": "100G", "fstype": "ext4", "mountpoint": "", "label": "data"}],
-            "smart": {"health": "PASSED", "temp_c": 34, "power_on_hours": 1234}}
+        demo = next((d for d in detect_disks() if d["name"] == name), {})
+        return {"name": name, "size": demo.get("size", "500G"), "size_bytes": demo.get("size_bytes", 500_000_000_000),
+            "brand": demo.get("brand", ""), "model": demo.get("model", ""), "serial": demo.get("serial", ""),
+            "firmware": demo.get("firmware", ""), "tran": demo.get("tran", ""), "rota": demo.get("rota"),
+            "partitions": [
+            {"name": name + "1", "size": "512M", "size_bytes": 536_870_912, "fstype": "vfat", "mountpoint": "/boot/efi", "label": "EFI", "used_bytes": 120_000_000, "free_bytes": 416_870_912},
+            {"name": name + "2", "size": "120G", "size_bytes": 120_000_000_000, "fstype": "ext4", "mountpoint": "/", "label": "system", "used_bytes": 68_000_000_000, "free_bytes": 52_000_000_000},
+            {"name": name + "3", "size": "200G", "size_bytes": 200_000_000_000, "fstype": "btrfs", "mountpoint": "/srv/tank", "label": "tank", "used_bytes": 45_000_000_000, "free_bytes": 155_000_000_000}],
+            "smart": {"health": demo.get("health", "PASSED"), "temp_c": demo.get("temp_c", 34), "power_on_hours": demo.get("power_on_hours", 1234)}}
     if not _DISK_RE.match(name or ""):
         return {"ok": False, "error": "invalid disk name"}
     r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,LABEL",
@@ -1442,23 +1447,24 @@ def disk_detail(name):
         return {"ok": False, "error": f"disk /dev/{name} not found"}
     parts = []
     for child in dev.get("children") or []:
+        mp = next((m for m in (child.get("mountpoints") or []) if m), "")
+        used = free = None
+        if mp:
+            try:
+                u = shutil.disk_usage(mp); used, free = u.used, u.free
+            except Exception:
+                pass
         parts.append({"name": child.get("name"), "size": fmt_bytes(child.get("size") or 0),
                       "size_bytes": child.get("size") or 0, "fstype": child.get("fstype") or "",
-                      "label": child.get("label") or "",
-                      "mountpoint": next((m for m in (child.get("mountpoints") or []) if m), "")})
-    smart = {}
-    if shutil.which("smartctl"):
-        try:
-            sr = subprocess.run(["smartctl", "-H", "-A", "-j", "/dev/" + name],
-                                capture_output=True, text=True, timeout=30)
-            sj = json.loads(sr.stdout)
-            smart = {"health": "PASSED" if sj.get("smart_status", {}).get("passed") else "check",
-                     "temp_c": sj.get("temperature", {}).get("current"),
-                     "power_on_hours": sj.get("power_on_time", {}).get("hours")}
-        except Exception:
-            smart = {}
-    return {"name": name, "size": fmt_bytes(dev.get("size") or 0),
-            "fstype": dev.get("fstype") or "", "partitions": parts, "smart": smart}
+                      "label": child.get("label") or "", "mountpoint": mp,
+                      "used_bytes": used, "free_bytes": free})
+    sm = _smart_info(name)
+    smart = {"health": sm.get("health", ""), "temp_c": sm.get("temp_c"),
+             "power_on_hours": sm.get("power_on_hours")}
+    return {"name": name, "size": fmt_bytes(dev.get("size") or 0), "size_bytes": dev.get("size") or 0,
+            "brand": sm.get("brand", ""), "model": sm.get("model", ""), "serial": sm.get("serial", ""),
+            "firmware": sm.get("firmware", ""), "fstype": dev.get("fstype") or "",
+            "partitions": parts, "smart": smart}
 
 def _system_disk(name):
     return any(d["name"] == name and "system disk" in (d.get("in_use") or "")
@@ -1695,7 +1701,7 @@ def _cmd(args, timeout=20):
 
 def btrfs_overview():
     if DEMO:
-        return {"pools": [{"name": "tank", "mountpoint": "/srv/tank", "usage": "Device size: 20.00GiB  Used: 2.00GiB", "scrub": "no stats available", "balance": "No balance found", "devices": "Total devices 2", "compression": "zstd:3 (mount option)", "quota": "enabled", "dedup": "compsize not installed"}],
+        return {"pools": [{"name": "tank", "mountpoint": "/srv/tank", "total_bytes": 20_000_000_000, "used_bytes": 2_000_000_000, "free_bytes": 18_000_000_000, "pct": 10.0, "scrub_state": "no errors found", "balance_state": "No balance running", "device_list": ["/dev/sdb", "/dev/sdc"], "usage": "Device size: 20.00GiB  Used: 2.00GiB", "scrub": "no stats available", "balance": "No balance found", "devices": "Total devices 2", "compression": "zstd:3 (mount option)", "quota": "enabled", "dedup": "compsize not installed"}],
                 "subvolumes": [{"pool": "tank", "path": "/srv/tank/photos", "rel": "photos", "id": "256", "readonly": False},
                                {"pool": "tank", "path": "/srv/tank/.kirra-snapshots/photos-daily-2026-12-24", "rel": ".kirra-snapshots/photos-daily-2026-12-24", "id": "257", "readonly": True}]}
     pools, subvols = [], []
@@ -1703,7 +1709,23 @@ def btrfs_overview():
         mp = pool["mountpoint"]
         opts = _cmd(["findmnt", "-no", "OPTIONS", mp])
         comp = next((o for o in opts.split(",") if o.startswith("compress")), "none set (default zstd:3 on KirraNAS pools)")
+        total = used = free = None
+        try:
+            u = shutil.disk_usage(mp); total, used, free = u.total, u.used, u.free
+        except Exception:
+            pass
+        scrub_txt = _cmd(["btrfs", "scrub", "status", mp])
+        bal_txt = _cmd(["btrfs", "balance", "status", mp])
+        dev_txt = _cmd(["btrfs", "device", "stats", mp])
         pools.append({"name": pool["name"], "mountpoint": mp,
+                      "total_bytes": total, "used_bytes": used, "free_bytes": free,
+                      "pct": round(used / total * 100, 1) if total and used is not None else None,
+                      "scrub_state": ("errors found" if "error summary:" in scrub_txt.lower()
+                                      and "no errors" not in scrub_txt.lower()
+                                      else "no errors found" if "no errors" in scrub_txt.lower()
+                                      else scrub_txt.splitlines()[0][:80] if scrub_txt else "not run"),
+                      "balance_state": "running" if "is running" in bal_txt else "No balance running",
+                      "device_list": sorted(set(re.findall(r"(/dev/[a-z0-9]+)\.", dev_txt))),
                       "usage": _cmd(["btrfs", "filesystem", "usage", "-T", mp])[:600],
                       "scrub": _cmd(["btrfs", "scrub", "status", mp])[:400],
                       "balance": _cmd(["btrfs", "balance", "status", mp])[:300],
@@ -3287,22 +3309,48 @@ def _disk_in_use(d):
         reasons.append(f"part of an existing {d['fstype']} pool")
     return "; ".join(dict.fromkeys(reasons))
 
+def _smart_info(name):
+    """Brand/model/serial/firmware/health from smartctl -i -H -A -j (best effort)."""
+    if not shutil.which("smartctl"):
+        return {}
+    try:
+        sr = subprocess.run(["smartctl", "-i", "-H", "-A", "-j", "/dev/" + name],
+                            capture_output=True, text=True, timeout=20)
+        sj = json.loads(sr.stdout)
+    except Exception:
+        return {}
+    passed = sj.get("smart_status", {}).get("passed")
+    return {"brand": (sj.get("model_family") or "").strip(),
+            "model": (sj.get("model_name") or "").strip(),
+            "serial": (sj.get("serial_number") or "").strip(),
+            "firmware": (sj.get("firmware_version") or "").strip(),
+            "health": "PASSED" if passed else ("FAILED" if passed is False else "unknown"),
+            "temp_c": sj.get("temperature", {}).get("current"),
+            "power_on_hours": sj.get("power_on_time", {}).get("hours")}
+
 def detect_disks():
     if DEMO:
-        return [{"name":"sda","model":"Demo SSD","size":"500G","size_bytes":500_000_000_000,"serial":"DEMO001","type":"disk","health":"OK","fstype":"ext4","mountpoint":"/","in_use":"system disk (mounted at /)"},
-                {"name":"sdb","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO002","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""},
-                {"name":"sdc","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO003","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""},
-                {"name":"sdd","model":"Demo HDD","size":"4T","size_bytes":4_000_000_000_000,"serial":"DEMO004","type":"disk","health":"OK","fstype":"","mountpoint":"","in_use":""}]
+        return [{"name":"sda","brand":"Samsung","model":"Samsung SSD 870 EVO 500GB","size":"500G","size_bytes":500_000_000_000,"serial":"S5Y1DEMO001","firmware":"SVT02B6Q","tran":"sata","rota":False,"type":"disk","health":"PASSED","temp_c":34,"power_on_hours":1234,"fstype":"ext4","mountpoint":"/","in_use":"system disk (mounted at /)"},
+                {"name":"sdb","brand":"Seagate","model":"Seagate IronWolf ST4000VN006","size":"4T","size_bytes":4_000_000_000_000,"serial":"ZDEMO002","firmware":"SC60","tran":"sata","rota":True,"type":"disk","health":"PASSED","temp_c":36,"power_on_hours":8420,"fstype":"","mountpoint":"","in_use":""},
+                {"name":"sdc","brand":"Seagate","model":"Seagate IronWolf ST4000VN006","size":"4T","size_bytes":4_000_000_000_000,"serial":"ZDEMO003","firmware":"SC60","tran":"sata","rota":True,"type":"disk","health":"PASSED","temp_c":37,"power_on_hours":8412,"fstype":"","mountpoint":"","in_use":""},
+                {"name":"sdd","brand":"Western Digital","model":"WDC WD40EFRX-68N32N0","size":"4T","size_bytes":4_000_000_000_000,"serial":"WD-DEMO004","firmware":"82.00A82","tran":"sata","rota":True,"type":"disk","health":"PASSED","temp_c":35,"power_on_hours":12040,"fstype":"","mountpoint":"","in_use":""}]
     try:
-        r=subprocess.run(["lsblk","-J","-b","-o","NAME,MODEL,SIZE,SERIAL,TYPE,FSTYPE,MOUNTPOINTS"],
+        r=subprocess.run(["lsblk","-J","-b","-o","NAME,VENDOR,MODEL,SIZE,SERIAL,REV,TRAN,ROTA,TYPE,FSTYPE,MOUNTPOINTS"],
                          capture_output=True,text=True,timeout=20)
         data=json.loads(r.stdout); out=[]
         for d in data.get("blockdevices",[]):
             if d.get("type")=="disk":
                 size_b=d.get("size") or 0
-                out.append({"name":d.get("name"),"model":(d.get("model") or "").strip(),
+                sm = _smart_info(d.get("name") or "")
+                out.append({"name":d.get("name"),
+                            "brand":sm.get("brand") or (d.get("vendor") or "").strip(),
+                            "model":sm.get("model") or (d.get("model") or "").strip(),
                             "size":fmt_bytes(size_b),"size_bytes":size_b,
-                            "serial":d.get("serial") or "","health":"unknown (smartctl pending)",
+                            "serial":sm.get("serial") or d.get("serial") or "",
+                            "firmware":sm.get("firmware") or (d.get("rev") or "").strip(),
+                            "tran":(d.get("tran") or "").strip(),"rota":bool(d.get("rota")),
+                            "health":sm.get("health") or "unknown",
+                            "temp_c":sm.get("temp_c"),"power_on_hours":sm.get("power_on_hours"),
                             "fstype":d.get("fstype") or "",
                             "mountpoint":next((m for m in (d.get("mountpoints") or []) if m),""),
                             "in_use":_disk_in_use(d)})
@@ -3317,7 +3365,19 @@ def list_pools():
     seen = set()
     for pool in config().get("pools", []):
         mount = pool.get("mountpoint", "")
-        out.append({**pool, "mounted": bool(mount) and os.path.ismount(mount)})
+        mounted = DEMO or (bool(mount) and os.path.ismount(mount))
+        entry = {**pool, "mounted": mounted}
+        if DEMO:
+            entry.update(total_bytes=20_000_000_000, used_bytes=2_000_000_000,
+                         free_bytes=18_000_000_000, pct=10.0)
+        elif mounted and mount:
+            try:
+                u = shutil.disk_usage(mount)
+                entry.update(total_bytes=u.total, used_bytes=u.used, free_bytes=u.free,
+                             pct=round(u.used / u.total * 100, 1) if u.total else 0)
+            except Exception:
+                pass
+        out.append(entry)
         seen.add(pool.get("name"))
     if not DEMO:
         try:
@@ -3869,10 +3929,32 @@ def help_html():
 def page(username="admin"):
     ov = overview(); cfg = config(); st = state().get("apps", {})
     e = html.escape; links = system_links()
-    vols = "".join(f"<tr><td>{e(v['name'])}</td><td>{e(v['path'])}</td><td>{fmt_bytes(v.get('used'))} / {fmt_bytes(v.get('total'))}</td>"
-                   f"<td><div class=bar><div style='width:{v.get('pct',0)}%'></div></div>{v.get('pct','—')}%</td></tr>" for v in ov["volumes"])
-    shares = "".join(f"<tr><td>{e(s['name'])}</td><td>{e(s['path'])}</td><td>{e(s['protocol'].upper())}</td><td>{'read-only' if s.get('readonly') else 'read/write'}</td></tr>"
-                     for s in cfg.get("shares", [])) or "<tr><td colspan=4>No shares yet</td></tr>"
+    def _cap(used, total):
+        if not total:
+            return ""
+        pct = min(100, round((used or 0) / total * 100, 1))
+        return (f"<div class=capbar><div class='seg used' style='width:{pct}%'>"
+                f"{pct}% used</div><div class='seg free' style='width:{100-pct}%'>"
+                f"{fmt_bytes(total-(used or 0))} free</div></div>"
+                f"<div class=muted style='font-size:12px'>{fmt_bytes(used)} used · "
+                f"{fmt_bytes(total-(used or 0))} free · {fmt_bytes(total)} total</div>")
+    vols = "".join(
+        f"<div class=vcard><div class=vhead><b>💾 {e(v['name'])}</b>"
+        f"<span class='badge info'>{e(v['path'])}</span></div>{_cap(v.get('used'), v.get('total'))}</div>"
+        for v in ov["volumes"]) or "<p class=muted>No volumes configured.</p>"
+    def _share_card(sh):
+        cap = ""
+        try:
+            u = shutil.disk_usage(sh["path"])
+            cap = _cap(u.used, u.total)
+        except Exception:
+            pass
+        return (f"<div class=vcard><div class=vhead><b>📁 {e(sh['name'])}</b>"
+                f"<span class='badge info'>{e(sh['protocol'].upper())}</span>"
+                f"<span class='badge {'warn' if sh.get('readonly') else 'ok'}'>"
+                f"{'read-only' if sh.get('readonly') else 'read/write'}</span></div>"
+                f"<div class=muted>{e(sh['path'])}</div>{cap}</div>")
+    shares = "".join(_share_card(sh) for sh in cfg.get("shares", [])) or "<p class=muted>No shares yet — add one below.</p>"
     users = "".join(f"<tr><td>{e(u['name'])}</td><td>{e(u.get('role','user'))}</td></tr>" for u in cfg.get("users", [])) or "<tr><td colspan=2>No users yet</td></tr>"
     palette = ["#7c5cff", "#e8b64c", "#2ec4b6", "#ef476f", "#4cc9f0", "#90be6d", "#f9844a"]
     apps = ""
@@ -4032,6 +4114,23 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 .diskcard.inuse{opacity:.55;cursor:not-allowed}
 .diskcard b{font-size:15px}.diskcard .muted{font-size:12px}
 .poolcard{border:1px solid #4a3a7a;border-radius:10px;padding:10px;margin:8px 0}
+.vcard{border:1px solid #4a3a7a;border-radius:14px;padding:14px;margin:10px 0;background:rgba(255,255,255,.04)}
+.vhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.vhead b{font-size:16px}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11.5px;font-weight:700}
+.badge.ok{background:rgba(46,230,107,.18);color:#2ee66b}.badge.warn{background:rgba(232,182,76,.2);color:#e8b64c}
+.badge.bad{background:rgba(239,71,111,.2);color:#ff8fa3}.badge.info{background:rgba(76,201,240,.18);color:#4cc9f0}
+.capbar{display:flex;height:26px;border-radius:8px;overflow:hidden;background:rgba(255,255,255,.08);margin:10px 0 4px;border:1px solid rgba(255,255,255,.15)}
+.capbar .used{background:linear-gradient(90deg,#7c5cff,#e8b64c);min-width:2px}
+.capbar .free{background:repeating-linear-gradient(45deg,rgba(255,255,255,.05) 0 8px,rgba(255,255,255,.1) 8px 16px)}
+.capbar .seg{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;overflow:hidden;white-space:nowrap;border-right:2px solid rgba(10,5,26,.6)}
+.partbar{display:flex;height:44px;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.2);margin:10px 0}
+.partbar .seg{display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#fff;min-width:34px;overflow:hidden;white-space:nowrap;border-right:2px solid rgba(10,5,26,.7);padding:2px}
+.partbar .unalloc{background:repeating-linear-gradient(45deg,rgba(255,255,255,.04) 0 8px,rgba(255,255,255,.1) 8px 16px);color:#b9aede}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:10px 0}
+.kv div{background:rgba(255,255,255,.05);border-radius:10px;padding:8px 10px}.kv small{display:block;color:#b9aede;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+.kv b{font-size:14px}.donutwrap{display:flex;align-items:center;gap:14px}.legend{font-size:12.5px;line-height:1.9}
+details.raw{margin-top:8px}details.raw summary{cursor:pointer;color:#b9aede;font-size:12.5px}
+details.raw pre{font-size:11.5px}
 .fmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px;margin-top:12px}
 .fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
 .fmitem:hover{border-color:#e8b64c}.fmitem .ic{font-size:38px;display:block}
@@ -4077,7 +4176,7 @@ __DOCKER_DOCK__
 <div class=widget data-widget="sysinfo" style=display:none><h3>System info</h3><div id=wSys style="font-size:13px;line-height:1.7">—</div></div>
 <div class=widget data-widget="cpu"><h3>CPU</h3><div class=big id=wCpu>__CPU__%</div><div class=bar><div id=wCpuBar style="width:__CPU__%"></div></div><span class=muted>__CORES__ cores · load</span></div>
 <div class=widget data-widget="memory"><h3>Memory</h3><div class=big id=wMem>__MEMUSED__</div><div class=bar><div id=wMemBar style="width:__MEMPCT__%"></div></div><span class=muted>of __MEMTOTAL__</span></div>
-<div class=widget data-widget="storage"><h3>Storage</h3><div class=big id=wStore>__STOREPCT__%</div><div class=bar><div id=wStoreBar style="width:__STOREPCT__%"></div></div><span class=muted id=wStoreTxt>__STORETXT__</span></div>
+<div class=widget data-widget="storage"><h3>Storage</h3><div class=big id=wStore>__STOREPCT__%</div><div class=bar><div id=wStoreBar style="width:__STOREPCT__%"></div></div><span class=muted id=wStoreTxt>__STORETXT__</span><div id=wStoreVols></div></div>
 <div class=widget data-widget="network"><h3>Network</h3><div class=big id=wNet>↓ __NETRX__</div><span class=muted id=wNetTxt>↑ __NETTX__ · since boot</span></div>
 <div class=widget data-widget="apps"><h3>Apps</h3><div class=big id=wApps>__RUNNING__ running</div><span class=muted>__INSTALLED__ installed · 35 in catalog</span></div>
 <div class=widget data-widget="system"><h3>System</h3><div class=big>__UPTIME__h</div><span class=muted>uptime · Docker __DOCKER__</span></div>
@@ -4127,8 +4226,8 @@ __STORE_BTN__
 <p class=muted>Guide: Mirror = safest for 2 disks (usable = smallest disk). RAIDZ1/RAID5 = usable ≈ (disks−1) × smallest. RAID10 = usable ≈ half. Single = full size, no protection if the disk dies.</p>
 <h2>Disk Manager</h2>
 <p class=muted>Partitions, formatting, wiping, mount/unmount and health — everything in one place. System disk is protected.</p>
-<p><select id=dmDisk></select> <button class=ghost id=dmRefresh>Refresh</button>
-<span class=muted id=dmSmart></span></p>
+<p><select id=dmDisk></select> <button class=ghost id=dmRefresh>Refresh</button></p>
+<div id=dmHead></div><div id=dmBar></div>
 <table><tr><th>Partition</th><th>Size</th><th>Filesystem</th><th>Label</th><th>Mount</th><th>Actions</th></tr>
 <tbody id=dmParts></tbody></table>
 <div class=btnrow>
@@ -4136,7 +4235,7 @@ __STORE_BTN__
 <button class=ghost id=dmWipe>🧹 Wipe whole disk</button>
 </div>
 <div id=dmMsg></div>
-<h2>Volumes</h2><table><tr><th>Volume</th><th>Path</th><th>Used</th><th></th></tr>__VOLS__</table>
+<h2>Volumes</h2>__VOLS__
 </template>
 
 <template id=tpl-files>
@@ -4261,7 +4360,7 @@ __STORE_BTN__
 <pre id=logOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
 <template id=tpl-docker>__NASONLY_NOTE__<h2>Docker Manager <button class=ghost title='Help: how this works' onclick="openHelp('docker')">❓</button></h2><div id=dockerInfo>Loading…</div><pre id=dockerOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
 <template id=tpl-useredit><p class=muted>Loading…</p></template>
-<template id=tpl-shares><h2>Shares <button class=ghost title='Help: how this works' onclick="openHelp('shares')">❓</button></h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
+<template id=tpl-shares><h2>Shares <button class=ghost title='Help: how this works' onclick="openHelp('shares')">❓</button></h2>__SHARES__
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
 <label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
@@ -4623,8 +4722,10 @@ if(q('#nvrDiscover')){let nvrDevs=[];
   toast(r.message||r.error||'');};
  loadNvr();}
 if(q('#bkJobs')){const loadJobs=async()=>{const j=await (await fetch('/api/backup/jobs')).json();
- q('#bkJobs').innerHTML=(j.jobs||[]).length?j.jobs.map(x=>'<div>'+escHtml(x.name)+' · '+escHtml(x.engine)+' · '+escHtml(x.source)+' → '+escHtml(x.dest)+' <button class=ghost onclick="bkJobAct(\'run\',\''+escHtml(x.name)+'\')">Run</button> <button class=ghost onclick="bkJobAct(\'verify\',\''+escHtml(x.name)+'\')">Verify/restore test</button> <button class=ghost onclick="bkJobAct(\'delete\',\''+escHtml(x.name)+'\')">Delete</button></div>').join(''):'No unified jobs yet — add one below.';
- const e=j.e8||{};q('#bkE8').textContent='Essential Eight: regular '+(e.regular_backups?'✓':'✗')+' · scheduled '+(e.scheduled?'✓':'✗')+' · versioned/encrypted '+(e.versioned_or_encrypted?'✓':'✗')+' · off-site '+(e.offsite_cloud?'✓':'✗')+' · restore tested '+(e.restore_tested?'✓':'✗');};
+ q('#bkJobs').innerHTML=(j.jobs||[]).length?j.jobs.map(x=>`<div class=vcard><div class=vhead><b>🔄 ${escHtml(x.name)}</b>${badge(escHtml(x.engine),'info')}${x.encryption?badge('🔐 encrypted','ok'):''}${x.schedule?badge('⏰ '+escHtml(x.schedule),'info'):badge('manual','warn')}</div><div class=muted>${escHtml(x.source)} → ${escHtml(x.dest)}${x.retention_days?' · keep '+x.retention_days+' days':''}</div><div class=btnrow><button class=ghost onclick="bkJobAct('run','${escHtml(x.name)}')">▶ Run</button><button class=ghost onclick="bkJobAct('verify','${escHtml(x.name)}')">✅ Verify/restore test</button><button class=ghost style="color:#ff8fa3" onclick="bkJobAct('delete','${escHtml(x.name)}')">Delete</button></div></div>`).join(''):'<p class=muted>No unified jobs yet — add one below.</p>';
+ const e=j.e8||{};const items=[['Regular backups',e.regular_backups],['Scheduled',e.scheduled],['Versioned / encrypted',e.versioned_or_encrypted],['Off-site copy',e.offsite_cloud],['Restore tested',e.restore_tested]];
+ const done=items.filter(x=>x[1]).length;
+ q('#bkE8').innerHTML=`<div class=vcard><div class=donutwrap>${donutSvg(Math.round(done/items.length*100),'E8 ready')}<div style="flex:1"><b>🛡️ Essential Eight backup</b><div class=legend>${items.map(x=>`${x[1]?'🟢':'🔴'} ${x[0]}`).join('<br>')}</div></div></div></div>`;};
  window.bkJobAct=async(a,n)=>{const r=await post('/api/backup/jobs',{action:a,name:n});toast(r.message||r.error||'');loadJobs();};
  q('#bkJobAdd').onclick=async()=>{const r=await post('/api/backup/jobs',{action:'add',name:q('#bkJobName').value,source:q('#bkJobSrc').value,dest:q('#bkJobDst').value,engine:q('#bkJobEngine').value,encryption:q('#bkJobEnc').checked?'1':'0',retention_days:q('#bkJobRet').value,schedule:q('#bkJobSched').value});toast(r.message||r.error||'');loadJobs();};
  const updDl=()=>{q('#bkWinDl').href='/api/backup/windows-agent.ps1?share='+encodeURIComponent(q('#bkWinShare').value)+'&time='+encodeURIComponent(q('#bkWinTime').value);};
@@ -4810,8 +4911,10 @@ async function initStorage(root){
   const el=document.createElement('div');
   el.className='diskcard'+(d.in_use?' inuse':'')+(selected.has(d.name)?' selected':'');
   el.draggable=!d.in_use; el.dataset.name=d.name;
-  el.innerHTML=`<b>💽 /dev/${esc(d.name)}</b> · ${esc(d.size)}<br><span class=muted>${esc(d.model||'Disk')}${d.serial?' · S/N '+esc(d.serial):''}${d.fstype?' · '+esc(d.fstype):''}</span>`+
-   (d.in_use?`<br><span class=muted>⚠ In use: ${esc(d.in_use)}</span>`:`<br><span class=muted>${inPool?'In new pool — tap to remove':'Free — drag or tap to add'}</span>`);
+  el.innerHTML=`<div class=vhead><b>${d.rota?'💽':'⚡'} /dev/${esc(d.name)}</b>${badge(esc(d.size),'info')}${healthBadge(d.health)}${d.temp_c?badge(d.temp_c+'°C','info'):''}</div>
+   <div>${esc(d.model||d.brand||'Disk')}</div>
+   <div class=muted style="font-size:12px">${[d.brand&&d.model&&!d.model.startsWith(d.brand)?d.brand:'',d.serial?'S/N '+d.serial:'',d.firmware?'FW '+d.firmware:'',d.tran?d.tran.toUpperCase():'',d.rota?'HDD':'SSD',d.power_on_hours?d.power_on_hours+'h powered':''].filter(Boolean).map(esc).join(' · ')}</div>`+
+   (d.in_use?`<div>${badge('⚠ In use','warn')} <span class=muted>${esc(d.in_use)}</span></div>`:`<div class=muted>${inPool?'✅ In new pool — tap to remove':'🟢 Free — drag or tap to add'}</div>`);
   el.onclick=()=>{if(d.in_use)return; selected.has(d.name)?selected.delete(d.name):selected.add(d.name); render();};
   el.ondragstart=e=>e.dataTransfer.setData('text/plain',d.name);
   return el;
@@ -4852,8 +4955,9 @@ async function initStorage(root){
  async function loadPools(){
   const pools=await(await fetch('/api/pools')).json();
   q('#poolList').innerHTML=pools.length?pools.map(p=>
-   `<div class=poolcard><b>${esc(p.name)}</b> · ${esc(p.fs)} ${esc(p.raid)} · disks ${(p.disks||[]).map(d=>'/dev/'+esc(d)).join(', ')}<br>`+
-   `<span class=muted>${esc(p.mountpoint)} — ${p.mounted?'✅ mounted':'⏸ not mounted'}</span> `+
+   `<div class=vcard><div class=donutwrap>${p.total_bytes?donutSvg(p.pct):''}<div style="flex:1;min-width:220px"><div class=vhead><b>🗄️ ${esc(p.name)}</b>${badge(esc((p.fs||'').toUpperCase()),'info')}${p.raid?badge(esc(p.raid),'info'):''}${p.mounted?badge('🟢 mounted','ok'):badge('⏸ not mounted','warn')}</div>`+
+   `<div class=muted>${esc(p.mountpoint)} · disks ${(p.disks||[]).map(d=>'/dev/'+esc(d)).join(', ')||'—'}</div>`+
+   (p.total_bytes?capBar(p.used_bytes,p.total_bytes):'')+`</div></div>`+
    (p.mounted?`<button class=ghost onclick="poolAction('${esc(p.name)}','unmount')">Unmount</button>`
              :`<button class=ghost onclick="poolAction('${esc(p.name)}','mount')">Mount</button>`)+
    ` <button class=ghost onclick="poolMaint('${esc(p.name)}','status')">Status</button>`+
@@ -4867,8 +4971,8 @@ async function initStorage(root){
   const z=await(await fetch('/api/zfs')).json(); const el=q('#zfsMgr'); if(!el)return;
   if(!z.pools.length){el.innerHTML='';return;}
   el.innerHTML='<h3>🗄️ ZFS Manager — health, datasets & snapshots</h3>'+
-   z.pools.map(p=>`<div class=poolcard><b>${esc(p.name)}</b> ${p.health==='ONLINE'?'🟢':'🔴'} ${esc(p.health)} · ${esc(p.alloc)}/${esc(p.size)} (${esc(p.cap)}) frag ${esc(p.frag)}<br><span class=muted>${esc(p.scan)}<br>${esc(p.errors)}</span><br>Scrub schedule: <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button></div>`).join('')+
-   '<h4>Datasets</h4>'+z.datasets.map(d=>`<div class=poolcard><b>${esc(d.name)}</b> · used ${esc(d.used)} avail ${esc(d.avail)} · ${esc(d.mountpoint)}<br><span class=muted>compression ${esc(d.compression)} · quota ${esc(d.quota)} · recordsize ${esc(d.recordsize)} · atime ${esc(d.atime)}</span><br><button class=ghost onclick="zfsSnap('${esc(d.name)}')">📸 Snapshot now</button> <button class=ghost onclick="zfsProps('${esc(d.name)}')">Properties</button> <button class=ghost onclick="zfsSnapSched('${esc(d.name)}')">Snapshot schedule</button></div>`).join('')+
+   z.pools.map(p=>`<div class=vcard><div class=donutwrap>${donutSvg(parseFloat(p.cap)||0)}<div style="flex:1;min-width:220px"><div class=vhead><b>🗄️ ${esc(p.name)}</b>${healthBadge(p.health)}${badge('frag '+esc(p.frag),'info')}</div>${capBar(parseFloat(p.alloc)*({K:1e3,M:1e6,G:1e9,T:1e12}[p.alloc.slice(-1)]||1),parseFloat(p.size)*({K:1e3,M:1e6,G:1e9,T:1e12}[p.size.slice(-1)]||1))}<div class=muted>${esc(p.scan)}<br>${esc(p.errors)}</div></div></div>Scrub schedule: <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button></div>`).join('')+
+   '<h4>Datasets</h4>'+z.datasets.map(d=>`<div class=vcard><div class=vhead><b>📂 ${esc(d.name)}</b>${badge(esc(d.compression),'info')}</div>${kv([['Used',esc(d.used)],['Available',esc(d.avail)],['Mount',esc(d.mountpoint)],['Quota',esc(d.quota)],['Recordsize',esc(d.recordsize)],['atime',esc(d.atime)]])}<button class=ghost onclick="zfsSnap('${esc(d.name)}')">📸 Snapshot now</button> <button class=ghost onclick="zfsProps('${esc(d.name)}')">Properties</button> <button class=ghost onclick="zfsSnapSched('${esc(d.name)}')">Snapshot schedule</button></div>`).join('')+
    `<p><input id=newDs placeholder="tank/photos" size=24> <button class=ghost onclick="zfsAct({action:'dataset-create',dataset:document.getElementById('newDs').value})">Create dataset</button></p>`+
    '<h4>Snapshots</h4>'+(z.snapshots.length?z.snapshots.map(sn=>`<div class=poolcard><b>${esc(sn.name)}</b> · used ${esc(sn.used)} · ${esc(sn.creation)}<br><button class=ghost onclick="zfsClone('${esc(sn.name)}')">Clone</button> <button class=ghost onclick="zfsConfirm('snapshot-rollback','${esc(sn.name)}')">Rollback</button> <button class=ghost style="color:#ff8fa3" onclick="zfsConfirm('snapshot-destroy','${esc(sn.name)}')">Destroy</button></div>`).join(''):'<p class=muted>No snapshots yet.</p>');
  }
@@ -4883,7 +4987,7 @@ async function initStorage(root){
   const z=await(await fetch('/api/btrfs')).json(); const el=q('#btrfsMgr'); if(!el)return;
   if(!z.pools.length){el.innerHTML='';return;}
   el.innerHTML='<h3>🌿 Btrfs Manager — subvolumes, snapshots & compression</h3>'+
-   z.pools.map(p=>`<div class=poolcard><b>${esc(p.name)}</b> · ${esc(p.mountpoint)} · compression ${esc(p.compression)}<br><span class=muted>${esc(p.usage)}<br>Scrub: ${esc(p.scrub)}<br>Balance: ${esc(p.balance)}<br>Quota: ${esc(p.quota)}<br>${esc(p.dedup)}</span><br>Scrub schedule: <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button> Balance schedule: <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button><br><button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-add')">Add disk</button> <button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-remove')">Remove disk</button> <button class=ghost onclick="btrfsReplace('${esc(p.name)}')">Replace disk</button></div>`).join('')+
+   z.pools.map(p=>`<div class=vcard><div class=donutwrap>${p.total_bytes?donutSvg(p.pct):''}<div style="flex:1;min-width:240px"><div class=vhead><b>🌿 ${esc(p.name)}</b>${badge('btrfs','ok')}${badge(esc(p.compression),'info')}${(p.scrub_state||'').includes('no errors')?badge('🟢 scrub clean','ok'):badge('🟠 scrub','warn')}</div><div class=muted>${esc(p.mountpoint)}${p.device_list&&p.device_list.length?' · '+p.device_list.map(esc).join(', '):''}</div>${p.total_bytes?capBar(p.used_bytes,p.total_bytes):''}</div></div>${kv([['Scrub',esc(p.scrub_state||'—')],['Balance',esc(p.balance_state||'—')],['Compression',esc(p.compression)],['Devices',esc((p.device_list||[]).join(', ')||'—')]])}<details class=raw><summary>Technical details</summary><pre>${esc(p.usage)}\nScrub: ${esc(p.scrub)}\nBalance: ${esc(p.balance)}\nQuota: ${esc(p.quota)}\n${esc(p.dedup)}</pre></details>Scrub schedule: <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button> Balance schedule: <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button><br><button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-add')">Add disk</button> <button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-remove')">Remove disk</button> <button class=ghost onclick="btrfsReplace('${esc(p.name)}')">Replace disk</button></div>`).join('')+
    '<h4>Subvolumes & snapshots</h4>'+(z.subvolumes.length?z.subvolumes.map(s=>`<div class=poolcard><b>${esc(s.path)}</b> ${s.readonly?'📸 snapshot (readonly)':'subvolume'}<br>`+(s.readonly?`<button class=ghost onclick="btrfsRollback('${esc(s.path)}')">Rollback</button> <button class=ghost onclick="btrfsSend('${esc(s.path)}')">Replicate (send/receive)</button>`:`<button class=ghost onclick="btrfsSnap('${esc(s.path)}')">📸 Snapshot now</button> <button class=ghost onclick="btrfsProps('${esc(s.path)}')">Compression</button> <button class=ghost onclick="btrfsQuota('${esc(s.path)}')">Quota</button> <button class=ghost onclick="btrfsSnapSched('${esc(s.path)}')">Snapshot schedule</button>`)+` <button class=ghost style="color:#ff8fa3" onclick="btrfsDelete('${esc(s.path)}')">Delete</button></div>`).join(''):'<p class=muted>No subvolumes yet — create one below (e.g. photos, documents) to snapshot them separately.</p>')+
    `<p><input id=newSub placeholder="/srv/tank/photos" size=28> <button class=ghost onclick="btrfsAct({action:'subvolume-create',path:document.getElementById('newSub').value})">Create subvolume</button></p>`;
  }
@@ -4930,8 +5034,12 @@ async function initStorage(root){
   if(cur)sel.value=cur;
   const name=sel.value; if(!name)return;
   const det=await(await fetch('/api/disks/'+name)).json();
-  q('#dmSmart').textContent=det.smart&&det.smart.health?
-   `SMART: ${det.smart.health}${det.smart.temp_c?' · '+det.smart.temp_c+'°C':''}${det.smart.power_on_hours?' · '+det.smart.power_on_hours+'h':''}`:'';
+  const diskMeta=disks.find(d=>d.name===name)||{};
+  q('#dmHead').innerHTML=`<div class=vcard><div class=vhead><b>${(det.rota??diskMeta.rota)?'💽':'⚡'} ${esc(det.model||diskMeta.model||'/dev/'+name)}</b>${badge(esc(det.size||diskMeta.size||''),'info')}${healthBadge(det.smart&&det.smart.health)}${det.smart&&det.smart.temp_c?badge(det.smart.temp_c+'°C','info'):''}</div>${kv([['Brand',esc(det.brand||diskMeta.brand||'—')],['Serial',esc(det.serial||diskMeta.serial||'—')],['Firmware',esc(det.firmware||diskMeta.firmware||'—')],['Interface',esc(((det.tran||diskMeta.tran||'')+'').toUpperCase()||'—')],['Type',(det.rota??diskMeta.rota)?'HDD':'SSD'],['Powered on',det.smart&&det.smart.power_on_hours?det.smart.power_on_hours+' hours':'—']])}</div>`;
+  const cols=['#7c5cff','#e8b64c','#2ec4b6','#ef476f','#4cc9f0','#90be6d','#f9844a'];
+  const total=det.size_bytes||diskMeta.size_bytes||(det.partitions||[]).reduce((a,x)=>a+(x.size_bytes||0),0);
+  const usedParts=(det.partitions||[]).reduce((a,x)=>a+(x.size_bytes||0),0);
+  q('#dmBar').innerHTML=total?`<div class=partbar>`+(det.partitions||[]).map((pt,i)=>`<div class=seg style="width:${Math.max(3,pt.size_bytes/total*100)}%;background:${cols[i%7]}" title="/dev/${esc(pt.name)} ${esc(pt.fstype||'')} ${esc(pt.size)} ${esc(pt.mountpoint||'')}">${esc(pt.name)}<small>${esc(pt.size)} ${esc(pt.fstype||'')}</small></div>`).join('')+(total>usedParts?`<div class="seg unalloc" style="width:${Math.max(3,(total-usedParts)/total*100)}%">unallocated<small>${fmt(total-usedParts)}</small></div>`:'')+`</div><div class=legend>${(det.partitions||[]).map((pt,i)=>`<span style="color:${cols[i%7]}">■</span> /dev/${esc(pt.name)} ${esc(pt.label||pt.fstype||'')} ${esc(pt.size)}${pt.used_bytes!=null?' · '+fmt(pt.used_bytes)+' used':''}${pt.mountpoint?' · '+esc(pt.mountpoint):''}`).join(' &nbsp; ')}</div>`:'';
   q('#dmParts').innerHTML=(det.partitions&&det.partitions.length)?det.partitions.map(pt=>
    `<tr><td>/dev/${esc(pt.name)}</td><td>${esc(pt.size)}</td><td>${esc(pt.fstype||'—')}</td><td>${esc(pt.label||'')}</td><td>${esc(pt.mountpoint||'—')}</td><td>`+
    `<button class=ghost data-fmt="${esc(pt.name)}">Format</button> `+
@@ -5261,10 +5369,18 @@ async function act(id,action){
  pollTaskLog();
  showJobPopup(r.job,verb+' '+id,()=>act(id,action));}
 function fmt(n){if(n==null)return'—';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<4){n/=1024;i++;}return n.toFixed(1)+' '+u[i];}
+function capBar(used,total){if(!total)return'';const pct=Math.min(100,Math.round(used/total*1000)/10);
+ return `<div class=capbar title="${fmt(used)} used of ${fmt(total)}"><div class="seg used" style="width:${pct}%">${pct>=12?pct+'% used':''}</div><div class="seg free" style="width:${100-pct}%">${pct<=88?fmt(total-used)+' free':''}</div></div><div class=muted style="font-size:12px">${fmt(used)} used · ${fmt(total-used)} free · ${fmt(total)} total</div>`;}
+function badge(txt,kind){return `<span class="badge ${kind||'info'}">${txt}</span>`;}
+function healthBadge(h){h=(h||'').toUpperCase();return h.includes('PASS')||h==='OK'||h==='ONLINE'?badge('🟢 '+h,'ok'):h.includes('FAIL')||h.includes('DEGRADED')||h.includes('FAULT')?badge('🔴 '+h,'bad'):badge('🟠 '+(h||'unknown'),'warn');}
+function donutSvg(pct,label){pct=Math.max(0,Math.min(100,pct||0));const c=2*Math.PI*34;
+ return `<svg width="92" height="92" viewBox="0 0 92 92"><circle cx="46" cy="46" r="34" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="13"/><circle cx="46" cy="46" r="34" fill="none" stroke="${pct>90?'#ef476f':pct>75?'#e8b64c':'#2ee66b'}" stroke-width="13" stroke-linecap="round" stroke-dasharray="${c*pct/100} ${c}" transform="rotate(-90 46 46)"/><text x="46" y="45" text-anchor="middle" fill="#f6f2ff" font-size="17" font-weight="750">${pct}%</text><text x="46" y="61" text-anchor="middle" fill="#b9aede" font-size="10">${label||'used'}</text></svg>`;}
+function kv(items){return '<div class=kv>'+items.filter(x=>x[1]!==''&&x[1]!=null).map(x=>`<div><small>${x[0]}</small><b>${x[1]}</b></div>`).join('')+'</div>';}
 async function refresh(){try{const ov=await(await fetch('/api/overview')).json();const apps=await(await fetch('/api/apps')).json();
 document.getElementById('wCpu').textContent=(ov.cpu_pct??'—')+'%';document.getElementById('wCpuBar').style.width=Math.min(ov.cpu_pct||0,100)+'%';
 const mp=ov.mem_total?Math.round(ov.mem_used/ov.mem_total*100):0;
 document.getElementById('wMem').textContent=fmt(ov.mem_used);document.getElementById('wMemBar').style.width=Math.min(mp,100)+'%';
+const sv=document.getElementById('wStoreVols');if(sv)sv.innerHTML=(ov.volumes||[]).filter(x=>x.total).map(x=>`<div style="margin-top:8px"><b style="font-size:13px">💾 ${esc(x.name)}</b> ${badge(x.pct+'%',x.pct>90?'bad':x.pct>75?'warn':'ok')}${capBar(x.used,x.total)}</div>`).join('');
 const v=(ov.volumes||[])[0];if(v&&v.total){document.getElementById('wStore').textContent=v.pct+'%';
 document.getElementById('wStoreBar').style.width=Math.min(v.pct,100)+'%';document.getElementById('wStoreTxt').textContent=fmt(v.used)+' / '+fmt(v.total);}
 if(ov.net_rx!=null){document.getElementById('wNet').textContent='↓ '+fmt(ov.net_rx);
