@@ -7,7 +7,9 @@ HOST="$(hostname 2>/dev/null || echo kirranas)"
 IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | grep -v '^127\.' || true)"
 # Portal is HTTPS once its certificate exists (generated on first start);
 # only claim http if generation has not happened/failed.
-if [ -f /opt/kirranas/cert.pem ] && [ -f /opt/kirranas/key.pem ]; then SCHEME=https; else SCHEME=http; fi
+# Portal self-heals TLS on first start; banner runs after it. Always https.
+SCHEME=https
+LIVE=0; grep -q "boot=live" /proc/cmdline 2>/dev/null && LIVE=1
 OS_NAME=""
 if [ -r /etc/os-release ]; then
   OS_NAME="$(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release | head -1)"
@@ -41,8 +43,16 @@ ART
     echo "    🌍   Web Portal: $SCHEME://$HOST.local:8768/"
   fi
   echo ""
-  echo "  Sign in with your OS user (root or a sudo user), or the portal"
-  echo "  admin account created on first open. No default password."
+  if [ "$LIVE" = 1 ]; then
+    echo "  *** LIVE MODE — nothing is installed yet, changes are lost on reboot. ***"
+    echo "  To install to disk (choose disk + create admin user):"
+    echo "      sudo kirranas-install"
+    echo "  Or reboot and choose 'Install KirraNAS to disk' in the boot menu."
+    echo "  The temporary live console user is not your NAS admin account."
+  else
+    echo "  Sign in with the admin user created during installation"
+    echo "  (portal + SMB login), or root/sudo OS user. No default password."
+  fi
   echo "  LAN only — do not port-forward 8768; use Remote Access (Tailscale/Cloudflare) instead."
   echo "  ----------------------------------------------------------------"
   echo ""

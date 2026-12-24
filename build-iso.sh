@@ -228,12 +228,18 @@ cat > /etc/systemd/system/kirranas-installer.service <<'INST'
 Description=KirraNAS install-to-disk (explicit disk choice, typed confirmation)
 ConditionKernelCommandLine=kirranas_install=1
 After=network-online.target
+# Installer owns tty1: no live auto-login prompt racing it.
+Before=getty@tty1.service
+Conflicts=getty@tty1.service
 [Service]
-Type=idle
+Type=simple
 ExecStart=/usr/local/sbin/kirranas-install
-StandardInput=tty
+StandardInput=tty-force
 StandardOutput=tty
+StandardError=tty
 TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
 [Install]
 WantedBy=multi-user.target
 INST
@@ -244,7 +250,7 @@ chmod +x /etc/update-motd.d/99-kirranas /opt/kirranas/scripts/kirranas-banner.sh
 cat > /etc/systemd/system/kirranas-banner.service <<'BANNER'
 [Unit]
 Description=KirraNAS console banner (portal address)
-After=network-online.target
+After=network-online.target kirranas.service
 Wants=network-online.target
 Before=getty@tty1.service
 [Service]
