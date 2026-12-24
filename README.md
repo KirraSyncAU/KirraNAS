@@ -1,13 +1,13 @@
-# KirraNAS OS
+<p align="center">
+  <img src="docs/security-banner.svg" alt="KirraNAS OS — one login for everything, Essential Eight aligned" width="880">
+</p>
 
-![KirraNAS icon](assets/icon.webp)
-
-![Essential Eight aligned](https://img.shields.io/badge/Essential%20Eight-aligned-7c5cff)
-![SSO](https://img.shields.io/badge/SSO-OIDC%20%2B%202FA%20%2B%20Passkeys-e8b64c)
-![License MIT](https://img.shields.io/badge/license-MIT-green)
-![No subscription](https://img.shields.io/badge/no%20limitations-no%20subscription-blue)
-
-![KirraNAS security](docs/security-banner.svg)
+<p align="center">
+  <img src="https://img.shields.io/badge/Essential%20Eight-aligned-7c5cff" alt="Essential Eight aligned">
+  <img src="https://img.shields.io/badge/SSO-OIDC%20%2B%202FA%20%2B%20Passkeys-e8b64c" alt="SSO">
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="License MIT">
+  <img src="https://img.shields.io/badge/no%20limitations-no%20subscription-blue" alt="No subscription">
+</p>
 
 **The security-first, open-source NAS operating system on Debian/Ubuntu —
 one login for everything, no limitations, no subscription.**
