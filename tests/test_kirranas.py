@@ -462,10 +462,16 @@ class PhotosScanTests(unittest.TestCase):
     """Rasel 25 Dec: KirraPhotos empty, no scan option visible."""
     def test_scan_ui_and_endpoint_present(self):
         src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
-        for need in ("scanPhotos", "🔍 Scan photos", "🔍 Scan / Index photos",
+        for need in ("scanPhotos", "🔍 Scan / Index photos",
                      "/api/photos/index", "/api/photos/status",
-                     "\"photoprism\",\"index\"", "no add-folder step"):
+                     "\"photoprism\",\"index\"", "no add-folder step",
+                     "PHOTOPRISM_INDEX_SCHEDULE=@every 3h",
+                     "auto-index on install"):
             self.assertIn(need, src)
+        # Rasel 25 Dec: no Scan button on dashboard Installed Apps;
+        # manual scan stays on the App Store KirraPhotos card only.
+        self.assertNotIn('">🔍 Scan photos</button>', src)
+        self.assertEqual(src.count('onclick=\\"scanPhotos()\\">🔍 Scan'), 1)
     def test_index_admin_only(self):
         if app.DEMO:
             self.skipTest("demo")
