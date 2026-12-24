@@ -2464,13 +2464,92 @@ def system_info():
             "kernel": os.uname().release if hasattr(os, "uname") else "",
             "uptime": round((overview().get("uptime_s") or 0)/3600,1), "gpu": gpu}
 
-def rclone_remotes():
+def _rclone_config_paths():
+    """All rclone.conf locations to look in. Portal runs as root, but users
+    often add remotes as themselves (SSH/terminal), so root-only
+    `rclone listremotes` misses theirs — scan every user's config."""
+    paths=[]; seen=set()
+    def add(path,owner):
+        try: path=str(path)
+        except Exception: return
+        if path and path not in seen:
+            seen.add(path); paths.append((path,owner))
+    if os.environ.get("RCLONE_CONFIG"): add(os.environ["RCLONE_CONFIG"],"env")
+    home=os.path.expanduser("~")
+    add(Path(home)/".config"/"rclone"/"rclone.conf", Path(home).name or "root")
+    add("/root/.config/rclone/rclone.conf","root")
+    add("/etc/rclone/rclone.conf","system")
     try:
-        r = subprocess.run(["rclone", "listremotes"], capture_output=True,
-                           text=True, timeout=20)
-        return {"remotes": [x.strip() for x in r.stdout.splitlines() if x.strip()]}
-    except Exception as e:
-        return {"remotes": [], "error": str(e)}
+        for d in sorted(Path("/home").iterdir()):
+            if d.is_dir(): add(d/".config"/"rclone"/"rclone.conf", d.name)
+    except Exception: pass
+    # passwd homes outside /home (e.g. /var/home, custom)
+    try:
+        for pw in pwd.getpwall():
+            if 1000<=pw.pw_uid<60000 and pw.pw_dir and pw.pw_dir!="/nonexistent":
+                add(Path(pw.pw_dir)/".config"/"rclone"/"rclone.conf", pw.pw_name)
+    except Exception: pass
+    return paths
+
+def _parse_rclone_config(path,owner):
+    """Remote names + types only — never secret values."""
+    out=[]; cur=None
+    try: lines=Path(path).read_text(errors="replace").splitlines()
+    except Exception: return out
+    for line in lines:
+        line=line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            cur={"name":line[1:-1].strip(),"type":"","owner":owner,"config":str(path)}
+            if cur["name"]: out.append(cur)
+        elif cur is not None and line.lower().startswith("type"):
+            parts=line.split("=",1)
+            if len(parts)==2: cur["type"]=parts[1].strip()
+    return out
+
+def rclone_remote_details():
+    details=[]; seen=set()
+    for path,owner in _rclone_config_paths():
+        for d in _parse_rclone_config(path,owner):
+            key=(d["name"].lower(),d["config"])
+            if key in seen: continue
+            seen.add(key); details.append(d)
+    # fallback: ask rclone itself (covers exotic config locations)
+    if not details:
+        try:
+            r=subprocess.run(["rclone","listremotes"],capture_output=True,text=True,timeout=20)
+            for x in r.stdout.splitlines():
+                name=x.strip().rstrip(":")
+                if name: details.append({"name":name,"type":"","owner":"root","config":""})
+        except Exception: pass
+    return details
+
+def rclone_remotes():
+    details=rclone_remote_details()
+    return {"remotes":[d["name"]+":" for d in details],"details":details,
+            "configs_checked":[p for p,_ in _rclone_config_paths()],
+            "note":"Remotes from root and every user account are shown. "
+                   "Press Refresh after adding one in Shell/SSH."}
+
+def rclone_config_for(endpoint):
+    """Config file holding the remote in endpoint like gdrive:Backups.
+    Root/shared config wins; otherwise the owning user's config, so jobs
+    run by the root portal can use remotes added as a normal user."""
+    m=re.match(r"^([A-Za-z0-9_-]+):",str(endpoint or ""))
+    if not m: return None
+    name=m.group(1).lower(); matches=[d for d in rclone_remote_details()
+                                      if d["name"].lower()==name and d["config"]]
+    if not matches: return None
+    for pref in ("root","system","env"):
+        for d in matches:
+            if d["owner"]==pref: return d["config"]
+    return matches[0]["config"]
+
+def rclone_cmd(args, *endpoints):
+    cmd=["rclone"]
+    for ep in endpoints:
+        cfg=rclone_config_for(ep)
+        if cfg: cmd+=["--config",cfg]; break
+    return cmd+list(args)
 
 def privilege_status():
     euid = os.geteuid() if hasattr(os, "geteuid") else None
@@ -4109,11 +4188,11 @@ def backup_job_command(job, stamp="latest"):
     eng=job.get("engine","rclone-versioned"); src=job["source"]; dst=job["dest"]
     if eng=="duplicati": return ["docker","exec","duplicati-duplicati-1","duplicati-cli","backup",dst,src,"--encryption-module=aes","--compression-module=zip","--dblock-size=50mb",f"--retention-policy={int(job.get('retention_days',30))}D"]
     if eng=="urbackup": return ["urbackupclientctl","start","-f","-d",src]
-    if eng=="rclone-sync": return ["rclone","sync",src,dst,"--transfers","4","--checkers","8"]
-    return ["rclone","copy",src,dst,"--backup-dir",dst.rstrip("/")+"/.kirra-versions/"+stamp,"--transfers","4","--checkers","8"]
+    if eng=="rclone-sync": return rclone_cmd(["sync",src,dst,"--transfers","4","--checkers","8"],dst,src)
+    return rclone_cmd(["copy",src,dst,"--backup-dir",dst.rstrip("/")+"/.kirra-versions/"+stamp,"--transfers","4","--checkers","8"],dst,src)
 def backup_verify_command(job):
     if job.get("engine")=="duplicati": return ["docker","exec","duplicati-duplicati-1","duplicati-cli","test",job["dest"],"all"]
-    return ["rclone","check",job["source"],job["dest"],"--one-way"]
+    return rclone_cmd(["check",job["source"],job["dest"],"--one-way"],job["dest"],job["source"])
 def backup_path_capacity(path):
     """Capacity of the filesystem holding a local path (walk up to an
     existing ancestor); cloud remotes report kind=remote, no fake numbers."""
@@ -4875,13 +4954,13 @@ __STORE_BTN__
 <table><tr><th></th><th>Service</th><th>State</th><th>PID</th><th>At boot</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
 <template id=tpl-backup><h2>🔄 KirraBackup & Sync <button class=ghost title='Help: how this works' onclick="openHelp('backup')">❓</button></h2>
 <p class=muted>Powered by <b>rclone</b> — sync to local folders, NAS shares and 70+ cloud storages (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP and more).</p>
-<h3>Cloud remotes</h3><div id=bkRemotes class=muted>Loading…</div>
+<h3>Cloud remotes <button class=ghost id=bkRefreshRemotes>↻ Refresh remotes</button></h3><div id=bkRemotes class=muted>Loading…</div>
 <div class=btnrow><input id=bkRemoteName placeholder="Remote name e.g. gdrive" style=flex:1>
 <select id=bkRemoteType><option>drive</option><option>onedrive</option><option>s3</option>
 <option>b2</option><option>webdav</option><option>sftp</option><option>smb</option>
 <option>dropbox</option><option>box</option><option>pcloud</option></select>
 <button class=ghost id=bkAddRemote>➕ Add remote</button></div>
-<p class=muted>Adding a remote opens rclone config in the Shell for sign-in; then it appears here and can be used as source/destination like <code>gdrive:Backups</code>.</p>
+<p class=muted>Adding a remote opens rclone config in the Shell for sign-in; then press <b>↻ Refresh remotes</b> and it appears here, usable as source/destination like <code>gdrive:Backups</code>. Remotes added as your own user (SSH/terminal) and as root are both shown, with the owning account.</p>
 <h3>Connect a network share</h3>
 <p class=muted>Step by step: choose type, enter details, test, pick the share, connect — it mounts under /mnt and appears in File Manager and sync jobs.</p>
 <div class=btnrow><button class=ghost onclick="shareWizard('smb')">🪟 SMB / Windows share</button>
@@ -5376,13 +5455,17 @@ function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
 function wireForms(root){const q=s=>root.querySelector(s);
 if(q('#poolForm'))initStorage(root);
-if(q('#bkRemotes')){fetch('/api/rclone/remotes').then(r=>r.json()).then(j=>{
-  q('#bkRemotes').innerHTML=(j.remotes||[]).length?
-   j.remotes.map(r=>'<span class=badge>'+esc(r)+'</span>').join(' '):
-   'No cloud remotes yet — add one below.';});
- q('#bkAddRemote').onclick=()=>{openModule('shell','Shell',980,640);
-  toast('In Shell run: rclone config create '+q('#bkRemoteName').value+' '+
-        q('#bkRemoteType').value);}; }
+if(q('#bkRemotes')){const loadRemotes=async()=>{q('#bkRemotes').textContent='Loading remotes…';
+   try{const j=await(await fetch('/api/rclone/remotes?ts='+Date.now(),{cache:'no-store'})).json();
+    const ds=j.details&&j.details.length?j.details:(j.remotes||[]).map(r=>({name:String(r).replace(/:$/,''),type:'',owner:''}));
+    q('#bkRemotes').innerHTML=ds.length?ds.map(d=>'<span class=badge title="'+escHtml(d.config||'')+'">☁️ '+escHtml(d.name)+':'+(d.type?' <span class=muted>'+escHtml(d.type)+'</span>':'')+(d.owner?' <span class=muted>('+escHtml(d.owner)+')</span>':'')+'</span>').join(' '):
+     'No cloud remotes yet — add one below, then press ↻ Refresh remotes.';}
+   catch(e){q('#bkRemotes').textContent='Could not load remotes — press ↻ Refresh remotes.';}};
+  loadRemotes();
+  if(q('#bkRefreshRemotes'))q('#bkRefreshRemotes').onclick=loadRemotes;
+  q('#bkAddRemote').onclick=()=>{openModule('shell','Shell',980,640);
+   toast('In Shell run: rclone config create '+q('#bkRemoteName').value+' '+
+         q('#bkRemoteType').value+' — then come back and press Refresh remotes');}; }
 if(q('#bkRun')){q('#bkRun').onclick=async()=>{
   const r=await post('/api/backup',{source:q('#bkSrc').value,dest:q('#bkDst').value,
    mode:q('#bkMode').value,delete:q('#bkDelete').checked?'1':'0'});
@@ -6946,8 +7029,8 @@ management, and NAS mounts are not visible to those users.</p>
             mode = form.get("mode", ["sync"])[0]
             if mode not in ("sync", "copy", "move", "check"):
                 mode = "sync"
-            cmd = ["rclone", mode, str(src), str(dst),
-                   "--transfers", "4", "--checkers", "8"]
+            cmd = rclone_cmd([mode, str(src), str(dst),
+                   "--transfers", "4", "--checkers", "8"], dst, src)
             audit("backup.sync", f"{src} -> {dst}")
             def _run():
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=86400)

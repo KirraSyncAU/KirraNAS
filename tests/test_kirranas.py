@@ -522,3 +522,39 @@ class PhotosScanTests(unittest.TestCase):
         st = app.photos_status()
         for k in ("running", "pools", "homes", "pool_photos", "home_photos", "guidance"):
             self.assertIn(k, st)
+
+
+class RcloneRemoteTests(unittest.TestCase):
+    """Rasel 25 Dec: remote added but not showing in KirraBackup.
+    Portal runs as root; user-added remotes live in their own config."""
+    def test_parse_user_config_names_types_only(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "rclone.conf"
+            cfg.write_text("[gdrive]\ntype = drive\ntoken = SECRET\n"
+                           "[nas-backup]\ntype = sftp\npass = SECRET2\n")
+            ds = app._parse_rclone_config(cfg, "netadmin")
+            self.assertEqual([(d["name"], d["type"], d["owner"]) for d in ds],
+                             [("gdrive", "drive", "netadmin"),
+                              ("nas-backup", "sftp", "netadmin")])
+            self.assertNotIn("SECRET", str(ds))
+    def test_config_for_user_remote_and_cmd(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "rclone.conf"
+            cfg.write_text("[gdrive]\ntype = drive\n")
+            orig = app._rclone_config_paths
+            app._rclone_config_paths = lambda: [(str(cfg), "netadmin")]
+            try:
+                self.assertEqual(app.rclone_config_for("gdrive:Backups"), str(cfg))
+                cmd = app.rclone_cmd(["copy", "/srv/x", "gdrive:Backups"],
+                                     "gdrive:Backups")
+                self.assertEqual(cmd[:3], ["rclone", "--config", str(cfg)])
+                self.assertEqual(app.rclone_remotes()["remotes"], ["gdrive:"])
+            finally:
+                app._rclone_config_paths = orig
+    def test_refresh_button_present(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("bkRefreshRemotes", "Refresh remotes", "loadRemotes",
+                     "_rclone_config_paths", "/home"):
+            self.assertIn(need, src)
