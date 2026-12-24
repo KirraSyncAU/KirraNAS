@@ -371,7 +371,9 @@ install_casaos() {
       PANEL_CASAOS="FAILED (services missing) — re-run installer to retry"; return 0
     fi
   fi
-  # KirraNAS links CasaOS on 3868 (its default-style port), not port 80.
+  # CasaOS itself serves HTTP on 3868 (its default-style port, not 80).
+  # KirraNAS fronts it with an HTTPS reverse proxy on 8447 (KirraNAS cert);
+  # the gate links https://<host>:8447 and HTTP 3868 stays LAN fallback.
   if [ "$DRY_RUN" = 0 ] && [ -f /etc/casaos/gateway.ini ]; then
     if grep -q '^HttpPort' /etc/casaos/gateway.ini; then
       sed -i 's/^HttpPort.*/HttpPort = 3868/' /etc/casaos/gateway.ini || true
@@ -382,7 +384,7 @@ install_casaos() {
   panel_progress 4 "CasaOS: enabling at boot and starting (port 3868)"
   if [ "$DRY_RUN" = 1 ]; then
     echo "[dry-run] set CasaOS gateway HttpPort=3868; systemctl enable --now casaos-* units (gateway last)"
-    PANEL_CASAOS="would install + enable (http://<host>:3868)"
+    PANEL_CASAOS="would install + enable (https://<host>:8447 via KirraNAS proxy; http://<host>:3868 LAN fallback)"
   else
     systemctl daemon-reload || true
     for unit in casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do
@@ -395,7 +397,7 @@ install_casaos() {
     done
     # Gateway reads gateway.ini at start; restart so 3868 takes effect.
     systemctl restart casaos-gateway 2>/dev/null || true
-    PANEL_CASAOS="$(systemctl is-enabled casaos-gateway 2>/dev/null || echo unknown), $(systemctl is-active casaos-gateway 2>/dev/null || echo unknown) — http://<host>:3868"
+    PANEL_CASAOS="$(systemctl is-enabled casaos-gateway 2>/dev/null || echo unknown), $(systemctl is-active casaos-gateway 2>/dev/null || echo unknown) — https://<host>:8447 via KirraNAS proxy; http://<host>:3868 LAN fallback"
   fi
 }
 
@@ -455,7 +457,8 @@ cat <<EOF
 
 $APP_NAME installed.
   Dashboard : https://$IP:$PORT/  (self-signed certificate - accept the browser warning once)
-  CasaOS    : http://$IP:3868/  ($PANEL_CASAOS)
+  CasaOS    : https://$IP:8447/  (KirraNAS HTTPS proxy, same certificate; $PANEL_CASAOS)
+              LAN fallback only: http://$IP:3868/ — never port-forward CasaOS
   Webmin    : https://$IP:10000/  ($PANEL_WEBMIN)
   Service   : systemctl status $APP
   Logs      : journalctl -u $APP -f

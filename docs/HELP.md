@@ -356,7 +356,7 @@ Admin-only terminal in the browser (real shell on the NAS).
 *Installed Apps — CasaOS, Webmin, Dockhand, Cosmos*
 
 KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):
-- **CasaOS ★ Recommended** (port 3868): friendly app store for most users.
+- **CasaOS ★ Recommended** (HTTPS port 8447 via KirraNAS proxy; CasaOS itself is HTTP 3868, kept as LAN fallback — never port-forward either): friendly app store for most users.
 - **Webmin** (10000): deep system administration.
 - **Dockhand** (3000): Docker management with native **Continue with KirraNAS** login.
 - **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.

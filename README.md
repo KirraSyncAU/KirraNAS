@@ -39,8 +39,11 @@ itself, not bolted on per app:
   dashboard widget wizard, themes, PWA mobile install.
 - 🌐 **Choice beside it** — CasaOS (default alternative panel, recommended
   for most users) and Webmin installed alongside by default; Dockhand and
-  Cosmos (advanced/optional) available as bundles. All credited upstream.
-  We prewire great apps; we never fork or rebrand them.
+  Cosmos (advanced/optional) available as bundles. CasaOS only serves HTTP,
+  so KirraNAS fronts it with an HTTPS reverse proxy on port 8447 using the
+  KirraNAS certificate — the gate opens `https://<nas>:8447`, with plain
+  HTTP 3868 kept as LAN fallback (never port-forward either). All credited
+  upstream. We prewire great apps; we never fork or rebrand them.
 
 Install on existing Debian/Ubuntu:
 

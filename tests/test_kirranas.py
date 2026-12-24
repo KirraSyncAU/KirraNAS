@@ -321,6 +321,34 @@ class KirraNVRTests(unittest.TestCase):
             self.assertIn("<svg",gate["icon_svg"],app_id)
         for a in app.CATALOG:
             self.assertIn("<svg",app.app_icon_svg(a["id"],a["name"],a["category"]))
+    def test_casaos_https_proxy_gate(self):
+        # Rasel 25 Dec: CasaOS is HTTP-only; gate must open the KirraNAS
+        # HTTPS proxy (8447, KirraNAS cert), HTTP 3868 = LAN fallback.
+        gate=app.gate_app("casaos")
+        self.assertEqual((gate["port"],gate["scheme"]),(8447,"https"))
+        self.assertEqual(app.gate_url(gate,"nas","sso"),"https://nas:8447/")
+        self.assertEqual(app.gate_url(gate,"nas","app"),"https://nas:8447/")
+        self.assertEqual(app.CASAOS_HTTP_PORT,3868)
+        req,upgrade=app._rewrite_proxy_request(
+            b"GET / HTTP/1.1\r\nHost: nas:8447\r\nConnection: keep-alive","10.0.0.5")
+        self.assertFalse(upgrade)
+        self.assertIn(b"Host: 127.0.0.1:3868",req)
+        self.assertIn(b"X-Forwarded-Proto: https",req)
+        resp=app._rewrite_proxy_response(
+            b"HTTP/1.1 302 Found\r\nLocation: http://nas:3868/login\r\nSet-Cookie: a=b; Path=/")
+        self.assertIn(b"Location: https://nas:8447/login",resp)
+        self.assertIn(b"Secure",resp)
+        # old saved HTTP default migrates; custom URL untouched
+        orig=app.config
+        try:
+            app.config=lambda: {"system_links":{"casaos":"http://{host}:3868"}}
+            self.assertEqual(app.system_links()["casaos"],"https://{host}:8447")
+            app.config=lambda: {"system_links":{"casaos":"http://example:9999"}}
+            self.assertEqual(app.system_links()["casaos"],"http://example:9999")
+        finally:
+            app.config=orig
+        app.DEMO=True
+        self.assertIsNone(app.start_casaos_https_proxy())
     def test_help_topic(self):
         self.assertTrue(any(t[0]=="kirranvr" for t in app.HELP_TOPICS))
     def test_dashboard_shows_kirranvr_before_install(self):
