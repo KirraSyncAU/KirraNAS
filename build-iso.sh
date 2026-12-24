@@ -4,13 +4,35 @@
 # live-build installed. --dry-run prints the config/steps only.
 set -euo pipefail
 
-VERSION="${KIRRANAS_VERSION:-0.3.0}"
-OUT="kirranas-${VERSION}-amd64.iso"
-WORK="${KIRRANAS_ISO_WORK:-$PWD/iso-build}"
+VERSION="${KIRRANAS_VERSION:-0.3.1}"
+ARCH="${KIRRANAS_ARCH:-amd64}"          # amd64 | i386
+UEFI="${KIRRANAS_UEFI:-1}"              # 1 = add GRUB EFI boot (amd64)
+INSTALLER="${KIRRANAS_INSTALLER:-1}"    # 1 = install-to-disk option
+for arg in "$@"; do
+  case "$arg" in
+    --arch=*) ARCH="${arg#--arch=}";;
+    --uefi) UEFI=1;; --no-uefi) UEFI=0;;
+    --installer) INSTALLER=1;; --no-installer) INSTALLER=0;;
+    --version=*) VERSION="${arg#--version=}";;
+  esac
+done
+case "$ARCH" in amd64|i386) ;; *) echo "Unsupported arch: $ARCH (amd64|i386)" >&2; exit 1;; esac
+# Debian 13 (trixie) dropped i386 as a release architecture (no installer/
+# live images), so the 32-bit NAS-only build uses bookworm. 32-bit has no
+# Docker: app.py detects the arch and hides Docker/App Store/bundles/panels.
+if [ "$ARCH" = i386 ]; then
+  DIST="${KIRRANAS_DIST:-bookworm}"; FLAVOUR=686-pae; UEFI=0
+else
+  DIST="${KIRRANAS_DIST:-trixie}"; FLAVOUR=amd64
+fi
+OUT="kirranas-${VERSION}-${ARCH}.iso"
+WORK="${KIRRANAS_ISO_WORK:-$PWD/iso-build-$ARCH}"
+# Resolve before cd "$WORK" below, or the repo fallback points at iso-build/.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  echo "Usage: sudo ./build-iso.sh [--dry-run]"
+  echo "Usage: sudo ./build-iso.sh [--dry-run] [--arch=amd64|i386] [--uefi|--no-uefi] [--installer|--no-installer] [--version=X.Y.Z]"
   echo "Builds $OUT with Debian live-build. See docs/ISO.md."
   exit 0
 fi
@@ -34,8 +56,8 @@ fi
 log "Writing live-build config in $WORK"
 if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] mkdir -p $WORK/config/{package-lists,hooks/live,includes.chroot/opt/kirranas}"
-  echo "[dry-run] lb config --distribution trixie --architectures amd64 --binary-images iso-hybrid"
-  echo "[dry-run] package list: python3 docker.io docker-compose openssh-server samba nfs-kernel-server smartmontools rclone ffmpeg"
+  echo "[dry-run] lb config --distribution $DIST --architectures $ARCH --binary-images iso-hybrid (UEFI=$UEFI installer=$INSTALLER)"
+  echo "[dry-run] packages: python3 samba nfs rclone $([ "$ARCH" = amd64 ] && echo docker.io docker-compose || echo '(no Docker on 32-bit)')"
   echo "[dry-run] hook: copy KirraNAS to /opt/kirranas, enable kirranas.service (port 8768)"
   echo "[dry-run] lb build  ->  $OUT"
   exit 0
@@ -44,34 +66,115 @@ fi
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo ./build-iso.sh" >&2; exit 1; }
 
 mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
-         "$WORK/config/includes.chroot/opt/kirranas"
+         "$WORK/config/includes.chroot/opt/kirranas" \
+         "$WORK/config/bootloaders/isolinux"
 cd "$WORK"
-lb config --distribution trixie --architectures amd64 \
-  --binary-images iso-hybrid --debian-installer live \
-  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours amd64
+# NOTE: live-build 3.0~a57 (Ubuntu) predates trixie. Its debian-installer
+# stage tries to install lilo/grub/linux-image-2.6-amd64, none of which
+# exist in trixie, so the installer is disabled (live image only) and the
+# bootloader is pinned to syslinux. memtest/win32-loader are off for the
+# same reason (win32-loader only makes sense with an installer).
+lb config --distribution "$DIST" --architectures "$ARCH" \
+  --binary-images iso-hybrid --debian-installer false \
+  --bootloader syslinux --memtest none --win32-loader false \
+  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours "$FLAVOUR" --firmware-chroot false --firmware-binary false --initsystem systemd
 
-cat > config/package-lists/kirranas.list.chroot <<'EOF'
+# Custom isolinux bootloader dir: the stock live-build 3.0 theme symlinks
+# to pre-2013 syslinux paths (/usr/lib/syslinux/isolinux.bin, vesamenu.c32)
+# and renders splash.svg.in with the long-gone `rsvg` binary, so it cannot
+# build against trixie. These symlinks point at the trixie locations inside
+# the chroot and are dereferenced there by lb_binary_syslinux. isolinux 6.x
+# also needs ldlinux.c32 beside isolinux.bin at boot time.
+cat > config/bootloaders/isolinux/isolinux.cfg <<'EOF'
+include live.cfg
+default live-$ARCH
+prompt 0
+timeout 50
+EOF
+# NB: @FLAVOUR@ expands empty under live-build 3.0, so hardcode amd64
+# (the only architecture this script builds) to match isolinux.cfg default.
+cat > config/bootloaders/isolinux/live.cfg.in <<EOF
+label live-$ARCH
+	menu label ^Live KirraNAS ($ARCH)
+	menu default
+	kernel @KERNEL@
+	append initrd=@INITRD@ boot=live config @LB_BOOTAPPEND_LIVE@
+
+label install-$ARCH
+	menu label ^Install KirraNAS to disk (erases chosen disk only)
+	kernel @KERNEL@
+	append initrd=@INITRD@ boot=live config kirranas_install=1 @LB_BOOTAPPEND_LIVE@
+
+label live-$ARCH-failsafe
+	menu label ^Live ($ARCH failsafe)
+	kernel @KERNEL@
+	append initrd=@INITRD@ boot=live config @LB_BOOTAPPEND_LIVE@ @LB_BOOTAPPEND_FAILSAFE@
+EOF
+ln -sf /usr/lib/ISOLINUX/isolinux.bin config/bootloaders/isolinux/isolinux.bin
+for mod in ldlinux.c32 vesamenu.c32 libcom32.c32 libutil.c32; do
+  ln -sf "/usr/lib/syslinux/modules/bios/$mod" "config/bootloaders/isolinux/$mod"
+done
+# lb_binary_syslinux unconditionally unpacks/repacks a gfxboot "bootlogo"
+# cpio archive in the bootloader dir; provide a valid empty one.
+printf '' | cpio --quiet -o > config/bootloaders/isolinux/bootlogo
+
+cat > config/package-lists/kirranas.list.chroot <<EOF
 python3
-docker.io
-docker-compose
+python3-cryptography
 openssh-server
 samba
 nfs-kernel-server
+nfs-common
+smbclient
+cifs-utils
 smartmontools
 btrfs-progs
 libpam0g
+acl
+rsync
 rclone
 ffmpeg
 curl
 ca-certificates
+openssl
+gdisk
+parted
+dosfstools
+ntfs-3g
+xfsprogs
+keepassxc
+squashfs-tools
+grub-common
+isolinux
+syslinux
+syslinux-common
+syslinux-utils
+genisoimage
+xorriso
+mtools
 EOF
+if [ "$ARCH" = amd64 ]; then
+  cat >> config/package-lists/kirranas.list.chroot <<'EOF'
+docker.io
+docker-compose
+grub-efi-amd64-bin
+grub-pc-bin
+zfsutils-linux
+EOF
+fi
+# Last five are binary-stage build tools: old live-build checks for them
+# inside the chroot (isolinux.bin, isohybrid, genisoimage) but queues the
+# wrong package names for trixie, so pre-install them here.
 
 # Bake KirraNAS itself into the image (no config.json, no passwords).
 REPO_DIR="${KIRRANAS_REPO_DIR:-/root/kirranas}"
-[ -d "$REPO_DIR" ] || REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_DIR"/LICENSE "$REPO_DIR"/VERSION config/includes.chroot/opt/kirranas/ && cp -a "$REPO_DIR"/assets "$REPO_DIR"/scripts config/includes.chroot/opt/kirranas/
+[ -d "$REPO_DIR" ] || REPO_DIR="$SCRIPT_DIR"
+cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_DIR"/LICENSE "$REPO_DIR"/VERSION config/includes.chroot/opt/kirranas/
+cp -a "$REPO_DIR"/assets "$REPO_DIR"/scripts config/includes.chroot/opt/kirranas/
 
-cat > config/hooks/live/0100-kirranas.hook.chroot <<'EOF'
+# live-build 3.0 runs config/hooks/*.chroot; newer live-build runs
+# config/hooks/live/*.hook.chroot. Write both (hook is idempotent).
+cat > config/hooks/0100-kirranas.hook.chroot <<'EOF'
 #!/bin/sh
 set -e
 # Service runs as root (NAS appliance model): storage pools/filesystems
@@ -93,7 +196,24 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl enable kirranas docker || true
+systemctl enable kirranas || true
+systemctl enable docker 2>/dev/null || true
+install -m 0755 /opt/kirranas/scripts/kirranas-install.sh /usr/local/sbin/kirranas-install || true
+cat > /etc/systemd/system/kirranas-installer.service <<'INST'
+[Unit]
+Description=KirraNAS install-to-disk (explicit disk choice, typed confirmation)
+ConditionKernelCommandLine=kirranas_install=1
+After=network-online.target
+[Service]
+Type=idle
+ExecStart=/usr/local/sbin/kirranas-install
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+[Install]
+WantedBy=multi-user.target
+INST
+systemctl enable kirranas-installer || true
 mkdir -p /etc/update-motd.d
 cp /opt/kirranas/scripts/kirranas-banner.sh /etc/update-motd.d/99-kirranas || true
 chmod +x /etc/update-motd.d/99-kirranas /opt/kirranas/scripts/kirranas-banner.sh || true
@@ -114,11 +234,66 @@ systemctl enable kirranas-banner || true
 sh /opt/kirranas/scripts/kirranas-banner.sh --issue || true
 # No default credentials: first-boot wizard creates the admin account.
 EOF
-chmod +x config/hooks/live/0100-kirranas.hook.chroot
+cp config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.chroot
+chmod +x config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.chroot
 
 log "Building ISO (this takes a while)"
 lb build
-mv -f live-image-amd64.hybrid.iso "$REPO_DIR/$OUT" 2>/dev/null || true
+# live-build 3.0 names it binary.hybrid.iso, newer versions
+# live-image-amd64.hybrid.iso.
+for img in "live-image-$ARCH.hybrid.iso" binary.hybrid.iso; do
+  if [ -f "$img" ]; then mv -f "$img" "$REPO_DIR/$OUT"; break; fi
+done
+[ -f "$REPO_DIR/$OUT" ] || { echo "ERROR: ISO image not produced" >&2; exit 1; }
+
+if [ "$UEFI" = 1 ] && [ "$ARCH" = amd64 ]; then
+  log "Adding GRUB EFI boot (hybrid BIOS+UEFI)"
+  command -v xorriso >/dev/null && command -v grub-mkstandalone >/dev/null || {
+    echo "xorriso/grub-efi-amd64-bin missing on build host; ISO left BIOS-only" >&2; }
+  if command -v xorriso >/dev/null && command -v grub-mkstandalone >/dev/null; then
+    EFIWORK="$(mktemp -d)"
+    xorriso -osirrox on -indev "$REPO_DIR/$OUT" -extract / "$EFIWORK/iso" >/dev/null 2>&1
+    KERNEL="$(cd "$EFIWORK/iso" && ls live/vmlinuz-* 2>/dev/null | head -1)"
+    INITRD="$(cd "$EFIWORK/iso" && ls live/initrd.img-* 2>/dev/null | head -1)"
+    [ -n "$KERNEL" ] && [ -n "$INITRD" ] || { echo "kernel/initrd not found in ISO" >&2; exit 1; }
+    mkdir -p "$EFIWORK/iso/EFI/BOOT" "$EFIWORK/grub"
+    cat > "$EFIWORK/grub/grub.cfg" <<GRUBCFG
+set timeout=5
+set default=0
+menuentry "Live KirraNAS (amd64)" {
+  linux /$KERNEL boot=live config quiet
+  initrd /$INITRD
+}
+menuentry "Install KirraNAS to disk (erases chosen disk only)" {
+  linux /$KERNEL boot=live config kirranas_install=1 quiet
+  initrd /$INITRD
+}
+menuentry "Live KirraNAS (failsafe)" {
+  linux /$KERNEL boot=live config noapic noapm nodma nomce nolapic nomodeset nosmp vga=normal
+  initrd /$INITRD
+}
+GRUBCFG
+    grub-mkstandalone -O x86_64-efi -o "$EFIWORK/iso/EFI/BOOT/BOOTX64.EFI" \
+      "boot/grub/grub.cfg=$EFIWORK/grub/grub.cfg"
+    # FAT EFI system image containing the same BOOTX64.EFI
+    dd if=/dev/zero of="$EFIWORK/efiboot.img" bs=1M count=8 2>/dev/null
+    mkfs.vfat "$EFIWORK/efiboot.img" >/dev/null
+    mmd -i "$EFIWORK/efiboot.img" ::/EFI ::/EFI/BOOT
+    mcopy -i "$EFIWORK/efiboot.img" "$EFIWORK/iso/EFI/BOOT/BOOTX64.EFI" ::/EFI/BOOT/
+    cp "$EFIWORK/efiboot.img" "$EFIWORK/iso/EFI/BOOT/efiboot.img"
+    xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames \
+      -volid KIRRANAS -output "$REPO_DIR/$OUT.uefi" \
+      -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
+      -eltorito-boot isolinux/isolinux.bin -eltorito-catalog isolinux/boot.cat \
+      -no-emul-boot -boot-load-size 4 -boot-info-table \
+      -eltorito-alt-boot -e EFI/BOOT/efiboot.img -no-emul-boot \
+      -isohybrid-gpt-basdat -append_partition 2 0xef "$EFIWORK/efiboot.img" \
+      "$EFIWORK/iso"
+    mv -f "$REPO_DIR/$OUT.uefi" "$REPO_DIR/$OUT"
+    rm -rf "$EFIWORK"
+    log "UEFI boot added: EFI/BOOT/BOOTX64.EFI + efiboot.img"
+  fi
+fi
 log "Done: $OUT"
 sha256sum "$REPO_DIR/$OUT" || true
 echo "Write to USB with balenaEtcher / dd, boot, follow the first-boot wizard."

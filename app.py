@@ -5,7 +5,7 @@ Overview/storage/shares/users management (config-recorded, snippets for admin
 to apply) and a Docker Compose app store. We do not recreate Immich,
 Jellyfin, Nextcloud or OnlyOffice — KirraNAS installs and manages them.
 """
-import argparse, collections, ctypes, grp, hashlib, hmac, html, json, os, pwd, re, secrets, shlex, shutil, socket, subprocess, sys, threading, time
+import argparse, collections, ctypes, grp, hashlib, hmac, html, json, os, platform, pwd, re, secrets, shlex, shutil, socket, struct, subprocess, sys, threading, time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,6 +16,20 @@ CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 APPS_DIR = ROOT / "apps"
 DEMO = False
+# 32-bit machines (i386 etc.) cannot run Docker, so KirraNAS runs in
+# NAS-only mode there: users, disks/pools, shares, File Manager, network,
+# services, scheduler, logs, Web Shell and backup stay; Docker, the App
+# Store, bundles and alternative panels are hidden and refused server-side.
+MACHINE = platform.machine().lower()
+NAS_ONLY = (os.environ.get("KIRRANAS_NAS_ONLY") == "1"
+            or MACHINE in ("i386", "i486", "i586", "i686", "armv6l", "armv7l")
+            or struct.calcsize("P") * 8 == 32)
+NAS_ONLY_MSG = ("32-bit NAS-only mode: Docker, the App Store, bundles and "
+                "alternative panels are unavailable on this architecture. "
+                "Users, disks, pools, shares, File Manager, network, "
+                "services, scheduler, logs, shell and backup remain available.")
+def nas_only_error():
+    return {"ok": False, "error": NAS_ONLY_MSG, "nas_only": True, "arch": MACHINE}
 HISTORY = collections.deque(maxlen=180)  # ~15 min at 5s samples
 _LAST_NET = {}
 
@@ -142,7 +156,8 @@ def overview():
             "mem_pct": mem_pct, "history": list(HISTORY),
             "mem_total": mem_total, "mem_used": (mem_total - mem_avail) if mem_total and mem_avail else None,
             "uptime_s": uptime, "volumes": vols,
-            "docker": bool(shutil.which("docker")), "demo": DEMO,
+            "docker": bool(shutil.which("docker")) and not NAS_ONLY, "demo": DEMO,
+            "arch": MACHINE, "nas_only": NAS_ONLY,
             "privilege": privilege_status()}
 
 def fmt_bytes(n):
@@ -162,6 +177,7 @@ def nfs_snippet(share):
     return f"{share['path']} 192.168.0.0/16({mode},sync,no_subtree_check)\n"
 
 def install_app(app_id, apps_dir=None):
+    if NAS_ONLY: return nas_only_error()
     app = next((a for a in all_apps()+BUNDLES if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
@@ -196,6 +212,7 @@ def install_app(app_id, apps_dir=None):
     return {"ok": True, "message": f"Compose written to {compose}. Docker not available here — run: docker compose -f {compose} up -d"}
 
 def app_action(app_id, action):
+    if NAS_ONLY: return nas_only_error()
     app = next((a for a in all_apps()+BUNDLES if a["id"] == app_id), None)
     if not app:
         return {"ok": False, "error": "unknown app"}
@@ -400,6 +417,7 @@ def oidc_id_token(client_id, username, base, nonce="", role="user"):
                                hashlib.sha256).digest())
         return f"{header}.{payload}.{sig}"
 def install_default_apps():
+    if NAS_ONLY: return nas_only_error()
     """Default KirraNAS apps: Nextcloud+OnlyOffice (documents/PDF/files)
     and Immich (photos), auto-configured."""
     results = []
@@ -748,6 +766,9 @@ def logs_view(form):
     return {"ok": True, "message": r.stdout[-12000:] or "(no log lines)"}
 
 def docker_info():
+    if NAS_ONLY:
+        return {"available": False, "nas_only": True, "arch": MACHINE,
+                "message": NAS_ONLY_MSG, "containers": [], "images": []}
     if DEMO or not shutil.which("docker"):
         return {"available": bool(shutil.which("docker")) and not DEMO,
                 "containers": [], "images": []}
@@ -762,6 +783,7 @@ def docker_info():
     return {"available": True, "containers": containers, "images": images}
 
 def docker_action(form):
+    if NAS_ONLY: return nas_only_error()
     name = form.get("name", [""])[0].strip()
     action = form.get("action", [""])[0]
     if not re.match(r"^[a-zA-Z0-9_.-]+$", name):
@@ -1141,6 +1163,7 @@ def all_apps():
     return CATALOG + custom_apps()
 
 def create_custom_app(form):
+    if NAS_ONLY: return nas_only_error()
     name = form.get("name", [""])[0].strip()
     image = form.get("image", [""])[0].strip()
     if not name or not image:
@@ -1179,6 +1202,7 @@ def create_custom_app(form):
             "message": f"Custom app {name} created. " + result.get("message", "")}
 
 def create_custom_yaml(form):
+    if NAS_ONLY: return nas_only_error()
     name = form.get("name", [""])[0].strip()
     yml = form.get("yaml", [""])[0]
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,40}$", name):
@@ -2052,6 +2076,7 @@ def mirror_panel_login(username, password):
     return results
 
 def install_bundle(bundle_id):
+    if NAS_ONLY: return nas_only_error()
     text=bundle_compose(bundle_id)
     if not text: return {"ok":False,"error":"unknown bundle"}
     folder=APPS_DIR/bundle_id; folder.mkdir(parents=True,exist_ok=True)
@@ -2367,8 +2392,9 @@ def page(username="admin"):
                  f"<p class=desc>{e(a.get('description',''))}</p>"
                  f"<p class=muted>{'✅ ' if rec.get('installed') else ''}{status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
-    installed_apps = [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
-    bundle_apps=[b for b in BUNDLES if st.get(b["id"],{}).get("installed")
+    if NAS_ONLY: apps = ""
+    installed_apps = [] if NAS_ONLY else [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
+    bundle_apps=[] if NAS_ONLY else [b for b in BUNDLES if st.get(b["id"],{}).get("installed")
                  or (APPS_DIR/b["id"]/"docker-compose.yml").exists()]
     https_ports={8443,8444,8445,8446,10000}
     icons={"nextcloud":"cloud","kirraoffice":"cloud","immich":"camera",
@@ -2397,7 +2423,7 @@ def page(username="admin"):
                 f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ▶ Start</button>")
     panels=[]
     import socket as _sock
-    for _pn,_pp,_pid in [("CasaOS",3868,"casaos"),("Webmin",10000,"webmin")]:
+    for _pn,_pp,_pid in ([] if NAS_ONLY else [("CasaOS",3868,"casaos"),("Webmin",10000,"webmin")]):
         try:
             with _sock.create_connection(("127.0.0.1",_pp),timeout=1): panels.append(_open_btn(_pn,_pp,_pid))
         except Exception: pass
@@ -2406,8 +2432,9 @@ def page(username="admin"):
         + "".join(_open_btn(b["name"], 8445 if b["id"]=="kirrateam-vault" else
                             8443 if b["id"]=="nextcloud-onlyoffice" else 8446 if b["id"]=="kirraphotos" else b["port"], b["id"])
                   for b in bundle_apps)
-        ) or "<span class=muted>No apps installed yet — open the App Store.</span>"
-    bundles_html = ''.join(
+        ) or ("<span class=muted>32-bit NAS-only mode — no Docker apps on this machine.</span>" if NAS_ONLY
+              else "<span class=muted>No apps installed yet — open the App Store.</span>")
+    bundles_html = '' if NAS_ONLY else ''.join(
         f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>★</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>Zero-config bundle · Port {b['port']}</p></div></div>"
         f"<p class=desc>{b['description']}</p><div class=btnrow><button onclick=bundle('{b['id']}')>Install bundle</button>"
@@ -2494,7 +2521,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 .pickrow:hover{background:rgba(255,255,255,.05)}
 
 </style></head><body>
-<div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____PRIV__
+<div id=topbar><img src=/icon.webp><b>KirraNAS</b><span class=pill>__HOST__</span>__DEMO____NASONLY____PRIV__
 <span class=sp></span><span id=clock></span><button class=pill style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
@@ -2502,7 +2529,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=files onclick="openModule('files','File Manager',1200,800,true)"><span class=ic>🗂️</span>Files</button>
 <button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
-<button class=dockbtn data-win=store onclick="openModule('store','App Store',980,680)"><span class=ic>🛍️</span>App Store</button>
+__STORE_DOCK__
 <button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System</button>
 <button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
 <button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
@@ -2513,7 +2540,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 <button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
-<button class=dockbtn data-win=docker onclick="openModule('docker','Docker Manager',980,680)"><span class=ic>🐳</span>Docker</button>
+__DOCKER_DOCK__
 </nav>
 <main id=desktop>
 <h1>Welcome, __USER__</h1><p class=sub>Your NAS desktop — apps and management in windows, no console needed.</p>
@@ -2537,7 +2564,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <h2 style="margin-top:22px">Installed Apps</h2>
 <div class=quick id=installedApps>__INSTALLED_APPS__</div>
 <div class=quick>
-<button onclick="openModule('store','App Store',980,680)">🛍️ App Store</button>
+__STORE_BTN__
 <button class=ghost onclick="openModule('files','File Manager',1200,800,true)">🗂️ File Manager</button>
 <button class=ghost onclick="openModule('storage','Storage & Disks',1200,800,true)">💾 Disk Setup</button>
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
@@ -2675,7 +2702,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <input name=search placeholder="Search text"><input name=lines value=200 style="width:80px">
 <button>View logs</button></form>
 <pre id=logOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
-<template id=tpl-docker><h2>Docker Manager</h2><div id=dockerInfo>Loading…</div><pre id=dockerOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
+<template id=tpl-docker>__NASONLY_NOTE__<h2>Docker Manager</h2><div id=dockerInfo>Loading…</div><pre id=dockerOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
 <template id=tpl-useredit><p class=muted>Loading…</p></template>
 <template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
@@ -2709,7 +2736,7 @@ pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:1
 <div id=userMsg></div>
 </template>
 
-<template id=tpl-store><h2>Default Apps</h2>
+<template id=tpl-store>__NASONLY_NOTE__<h2>Default Apps</h2>
 <p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
 <p><button onclick="if(confirm('Install default apps (Nextcloud+OnlyOffice, Immich)?'))post('/api/apps/default',{})">Install default apps</button></p>
 <p class=muted>🔐 <b>Single sign-on:</b> your KirraNAS/OS login works across the built-in apps (KirraOffice and other OIDC-capable bundles) — one account, no per-app passwords.</p>
@@ -2737,20 +2764,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button>Create &amp; install custom app</button></form>
 <p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Open loads the app in a window; if an app blocks embedding, use ↗ in the window title bar.</p></template>
 
-<template id=tpl-system><h2>System Tools</h2>
-<div class=appgrid>
-<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>
-<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>
-<div class=btnrow><button onclick="openLink('Webmin','__WEBMIN__')">Open in window</button></div>
-<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>
-<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Alternative panel</p></div></div>
-<p class=desc>App store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; synced login planned (Cosmos is its own identity provider).</p>
-<div class=btnrow><button onclick="openExt('__COSMOS__')">Open ↗</button></div></div>
-<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>
-<p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>
-<div class=btnrow><button onclick="openLink('CasaOS','__CASAOS__')">Open in window</button></div>
-<p class=muted>Install guidance: curl -fsSL https://get.casaos.io | sudo bash — use a different port to KirraNAS.</p></div>
-</div></template>
+<template id=tpl-system><h2>System Tools</h2>__NASONLY_NOTE____SYSTEM_PANELS__</template>
 
 <template id=tpl-settings><h2>Settings</h2>
 <form id=settingsForm>
@@ -3464,6 +3478,12 @@ refresh();setInterval(refresh,10000);
             "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),
+            "__NASONLY__": ("<span class=pill style='background:#7a4a1f' title='" + NAS_ONLY_MSG + "'>32-bit NAS-only</span>" if NAS_ONLY else ""),
+            "__NASONLY_NOTE__": (f"<p class=muted>⚠ {NAS_ONLY_MSG}</p>" if NAS_ONLY else ""),
+            "__STORE_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=store onclick=\"openModule('store','App Store',980,680)\"><span class=ic>🛍️</span>App Store</button>"),
+            "__DOCKER_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=docker onclick=\"openModule('docker','Docker Manager',980,680)\"><span class=ic>🐳</span>Docker</button>"),
+            "__STORE_BTN__": ("" if NAS_ONLY else "<button onclick=\"openModule('store','App Store',980,680)\">🛍️ App Store</button>"),
+            "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Alternative panel</p></div></div>\n<p class=desc>App store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; synced login planned (Cosmos is its own identity provider).</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>\n<p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Install guidance: curl -fsSL https://get.casaos.io | sudo bash — use a different port to KirraNAS.</p></div>\n</div>'),
             "__WEBMIN__": e(links["webmin"]), "__COSMOS__": e(links.get("cosmos","http://{host}:8084")), "__CASAOS__": e(links["casaos"])}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)
