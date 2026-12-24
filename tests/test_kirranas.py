@@ -3,7 +3,7 @@
 Run from the repo root:  python3 -m unittest discover -s tests -v
 """
 import sys
-import unittest
+import pathlib, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -471,6 +471,13 @@ class PhotosScanTests(unittest.TestCase):
             self.skipTest("demo")
         r = app.start_photos_index(role="user")
         self.assertFalse(r["ok"]); self.assertIn("admin only", r["error"])
+    def test_photoprism_sso_autologin_and_roles(self):
+        a = app.gate_app("kirraphotos")
+        self.assertTrue(app.gate_url(a, "nas", "sso").endswith("/api/v1/oidc/login"))
+        self.assertTrue(app.gate_url(a, "nas", "app").endswith("/library/login"))
+        src = pathlib.Path(app.__file__).read_text()
+        self.assertIn("PHOTOPRISM_OIDC_REDIRECT=true", src)
+        self.assertIn("promote_photoprism_sso_users", src)
     def test_photos_status_shape(self):
         st = app.photos_status()
         for k in ("running", "pools", "homes", "pool_photos", "home_photos", "guidance"):

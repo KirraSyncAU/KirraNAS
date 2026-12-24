@@ -777,7 +777,9 @@ def oidc_client_for(app_id):
 # Apps that accept OIDC via environment at install time.
 SSO_ENV_TEMPLATES={
  "photoprism":{"PHOTOPRISM_OIDC_URI":"{issuer}","PHOTOPRISM_OIDC_CLIENT":"{client_id}",
-               "PHOTOPRISM_OIDC_SECRET":"{client_secret}","PHOTOPRISM_OIDC_SCOPES":"openid profile email"},
+               "PHOTOPRISM_OIDC_SECRET":"{client_secret}","PHOTOPRISM_OIDC_SCOPES":"openid profile email",
+               "PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_OIDC_REGISTER":"true",
+               "PHOTOPRISM_OIDC_PROVIDER":"KirraNAS","PHOTOPRISM_OIDC_USERNAME":"preferred_username"},
  "vaultwarden":{"SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"{issuer}",
                 "SSO_CLIENT_ID":"{client_id}","SSO_CLIENT_SECRET":"{client_secret}"},
  "gitea":{"GITEA__oauth2_client__ENABLE_AUTO_REGISTRATION":"true",
@@ -2960,6 +2962,9 @@ def bundle_compose(bundle_id):
     image: redis:7-alpine
     restart: unless-stopped
 """
+    if bundle_id=="kirraphotos":
+        upd(85,"Auto-configuring KirraPhotos (SSO auto-login, roles)…")
+        time.sleep(5); msg+=" "+promote_photoprism_sso_users()
     if bundle_id=="dockhand":
         return """services:
   dockhand:
@@ -2983,6 +2988,7 @@ def bundle_compose(bundle_id):
       - PHOTOPRISM_OIDC_URI=https://{host}:8768
       - PHOTOPRISM_OIDC_PROVIDER=KirraNAS
       - PHOTOPRISM_OIDC_REGISTER=true
+      - PHOTOPRISM_OIDC_REDIRECT=true
       - PHOTOPRISM_OIDC_CLIENT={client['client_id']}
       - PHOTOPRISM_OIDC_SECRET={client['client_secret']}
       - PHOTOPRISM_OIDC_SCOPES=openid profile email
@@ -3243,8 +3249,9 @@ def gate_app(app_id):
                     "sso_path":SSO_OPEN_PATHS.get(app_id)}
     return None
 
+APP_LOGIN_PATHS={"kirraphotos":"/library/login","photoprism":"/library/login"}
 def gate_url(app, host, go, username=""):
-    path="/"
+    path=APP_LOGIN_PATHS.get(app["id"],"/") if go=="app" else "/"
     if go=="sso" and app["sso_path"]:
         path=app["sso_path"]
         if app["id"] in ("kirrateam-vault","vaultwarden") and username:
@@ -3653,6 +3660,41 @@ def _count_photos(root, cap=20000):
         pass
     return n
 
+def promote_photoprism_sso_users():
+    """PhotoPrism registers OIDC users as Guest (no library access).
+    Promote: KirraNAS admins -> Admin, other SSO users -> User."""
+    cont=photoprism_container()
+    if not cont: return ""
+    try:
+        r=subprocess.run(["docker","exec",cont,"photoprism","users","ls"],
+                         capture_output=True,text=True,timeout=120)
+    except Exception:
+        return ""
+    import grp as _grp, pwd as _pwd
+    admins=set()
+    for g in ("sudo","admin","wheel"):
+        try: admins.update(_grp.getgrnam(g).gr_mem)
+        except Exception: pass
+    try:
+        admins.update(e.pw_name for e in _pwd.getpwall() if e.pw_uid==0)
+    except Exception: pass
+    done=[]
+    for line in r.stdout.splitlines():
+        cells=[c.strip() for c in line.split("│")]
+        # cells: ['',uid,username,email,role,auth,super,web,webdav,mcp,path,'']
+        if len(cells)<7 or cells[5]!="OIDC" or cells[4] not in ("Guest","Viewer"):
+            continue
+        user=cells[2]
+        base="".join(ch for ch in user if not ch.isdigit()) or user
+        role="admin" if user in admins or base in admins else "user"
+        try:
+            subprocess.run(["docker","exec",cont,"photoprism","users","mod",
+                            "-r",role,user],capture_output=True,text=True,timeout=120)
+            done.append(f"{user}->{role}")
+        except Exception: pass
+    if done: audit("photos.promote",",".join(done))
+    return ("SSO users promoted: "+", ".join(done)) if done else ""
+
 def photos_status():
     """Where KirraPhotos looks, how many photos are there, container state."""
     pools=sorted(d.name for d in Path("/srv").iterdir() if d.is_dir()) \
@@ -3727,6 +3769,7 @@ def start_photos_index(role="admin"):
                         message=f"Photo scan failed: {ex}")
             return
         if rc==0:
+            promote_photoprism_sso_users()
             _job_update(job_id,pct=100,done=True,ok=True,stage="Done",
                         message="✅ Scan complete. Open KirraPhotos — new photos "
                                 "appear in Search / Library. Still empty? Put photos "
