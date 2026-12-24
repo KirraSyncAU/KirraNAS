@@ -10,7 +10,7 @@
 - [x] App Store 35 apps, bundles Nextcloud+OnlyOffice/Immich/AdGuard, custom Docker, installed apps, open tab/window
 - [x] Users host pickup, create/edit/delete/lock, ACLs
 - [x] Web shell, audit log
-- [x] Webmin + CasaOS default alternative panels
+- [x] CasaOS (default/recommended) + Webmin default alternative panels; Cosmos advanced/optional bundle
 - [x] curl installer, ISO scaffold, boot banner
 
 ## Building now (no prompting needed)

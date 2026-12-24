@@ -22,7 +22,7 @@ INSTALL_DIR="${KIRRA_INSTALL_DIR:-/opt/$APP}"
 # features being unavailable.
 SERVICE_USER="${KIRRA_SERVICE_USER:-root}"
 WITH_DOCKER="1"
-WITH_PANELS="1"  # Webmin + CasaOS alternative panels by default
+WITH_PANELS="1"  # CasaOS (default/recommended) + Webmin alternative panels by default; Cosmos is an opt-in advanced bundle
 DRY_RUN=0
 UNINSTALL=0
 PURGE=0
@@ -39,7 +39,7 @@ Usage:
 Options:
   --with-docker   Install Docker Engine + Compose plugin if missing
   --no-docker     Do not install Docker
-  --no-panels     Do not install Webmin + CasaOS alternative panels (default: install)
+  --no-panels     Do not install CasaOS + Webmin alternative panels (default: install)
   --branch NAME   GitHub branch to install (default: main)
   --dry-run       Print what would happen, change nothing
   --uninstall     Stop/remove the systemd service (keeps $INSTALL_DIR data)

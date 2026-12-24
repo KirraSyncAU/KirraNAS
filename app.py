@@ -1871,7 +1871,7 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffic
 {"id":"kirraphotos","name":"KirraPhotos (PhotoPrism)","port":2342,"description":"Photo browser bundle, upstream PhotoPrism auto-configured."},
 {"id":"jellyfin","name":"Jellyfin Media","port":8096,"description":"Movies, TV and music streaming."},
 {"id":"kirrateam-vault","name":"KirraTeam Vault (Vaultwarden)","port":8222,"description":"Team password manager: organizations, shared collections, admin reset. Login: click Use single sign-on, enter <kirranas-username>@kirranas.local"},
-{"id":"cosmos","name":"Cosmos Cloud","port":8444,"description":"Alternative panel with app store and reverse proxy. Cosmos is its own identity provider, so it uses its own login (use the same username/password as KirraNAS); open it at the NAS LAN IP it was set up with."}]
+{"id":"cosmos","name":"Cosmos Cloud (advanced)","port":8444,"description":"Advanced/optional alternative panel with app store and reverse proxy. Cosmos is its own identity provider, so it uses its own login (use the same username/password as KirraNAS); open it at the NAS LAN IP it was set up with."}]
 # --- KirraNAS gatekeeper landing (/gate/<app>) ---
 # Design (Rasel, 24 Dec 2026): every app opens through a KirraNAS landing
 # page with two choices:
@@ -2514,7 +2514,7 @@ def page(username="admin"):
                 f"{dot} <i data-lucide=\"{icon}\" class=licon></i> {e(name)} ▶ Start</button>")
     panels=[]
     import socket as _sock
-    for _pn,_pp,_pid in ([] if NAS_ONLY else [("CasaOS",3868,"casaos"),("Webmin",10000,"webmin")]):
+    for _pn,_pp,_pid in ([] if NAS_ONLY else [("CasaOS ★ Recommended",3868,"casaos"),("Webmin",10000,"webmin")]):
         try:
             with _sock.create_connection(("127.0.0.1",_pp),timeout=1): panels.append(_open_btn(_pn,_pp,_pid))
         except Exception: pass
@@ -2861,8 +2861,8 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <form id=settingsForm>
 <p><label>KirraNAS portal port (default 8768 — changing restarts the portal, reconnect at the new port)<br><input name=kirranas_port type=number min=1024 max=65535 value="8768"></label></p>
 <p><label>Webmin URL<br><input name=webmin size=44 value="__WEBMIN__"></label></p>
-<p><label>Cosmos URL<br><input name=cosmos size=44 value="__COSMOS__"></label></p>
-<p><label>CasaOS URL<br><input name=casaos size=44 value="__CASAOS__"></label></p>
+<p><label>CasaOS URL (default alternative panel — recommended)<br><input name=casaos size=44 value="__CASAOS__"></label></p>
+<p><label>Cosmos URL (advanced/optional)<br><input name=cosmos size=44 value="__COSMOS__"></label></p>
 <p class=muted>{host} is replaced with this NAS address automatically.</p>
 <button>Save settings</button></form>
 <h3>About KirraNAS OS</h3>
@@ -3574,7 +3574,7 @@ refresh();setInterval(refresh,10000);
             "__STORE_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=store onclick=\"openModule('store','App Store',980,680)\"><span class=ic>🛍️</span>App Store</button>"),
             "__DOCKER_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=docker onclick=\"openModule('docker','Docker Manager',980,680)\"><span class=ic>🐳</span>Docker</button>"),
             "__STORE_BTN__": ("" if NAS_ONLY else "<button onclick=\"openModule('store','App Store',980,680)\">🛍️ App Store</button>"),
-            "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Alternative panel</p></div></div>\n<p class=desc>App store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; Cosmos is its own identity provider — sign in with its own login (same username/password as KirraNAS recommended); open via the LAN IP used at setup, other addresses are rejected by Cosmos.</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS</h3><p class=muted>Alternative shell</p></div></div>\n<p class=desc>Optional alternative desktop shell. KirraNAS remains the NAS layer for disks, shares and bundles; CasaOS can run beside it for its app ecosystem.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Install guidance: curl -fsSL https://get.casaos.io | sudo bash — use a different port to KirraNAS.</p></div>\n</div>'),
+                        "__SYSTEM_PANELS__": ("" if NAS_ONLY else '<div class=appgrid>\n<div class=appcard><div class=apphead><div class=appicon style="background:#7c5cff">⌂</div><div><h3>CasaOS ★ Recommended</h3><p class=muted>Default alternative panel</p></div></div>\n<p class=desc>Simple, friendly alternative desktop with its own app store, installed by default beside KirraNAS. KirraNAS remains the NAS layer for disks, shares and bundles.</p>\n<div class=btnrow><button onclick="openLink(\'CasaOS\',\'__CASAOS__\')">Open in window</button></div>\n<p class=muted>Installed by default by the KirraNAS installer (--no-panels to skip).</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#2ec4b6">W</div><div><h3>Webmin</h3><p class=muted>Device management</p></div></div>\n<p class=desc>Full Linux administration: services, users, disks, RAID, network.</p>\n<div class=btnrow><button onclick="openLink(\'Webmin\',\'__WEBMIN__\')">Open in window</button></div>\n<p class=muted>Install: apt install webmin (Webmin repo) — then set URL in Settings.</p></div>\n<div class=appcard><div class=apphead><div class=appicon style="background:#4cc9f0">🌌</div><div><h3>Cosmos Cloud</h3><p class=muted>Advanced / optional</p></div></div>\n<p class=desc>Advanced optional panel: app store, Docker, reverse proxy and user management beside KirraNAS. Install from the App Store bundle; Cosmos is its own identity provider — sign in with its own login (same username/password as KirraNAS recommended); open via the LAN IP used at setup, other addresses are rejected by Cosmos.</p>\n<div class=btnrow><button onclick="openExt(\'__COSMOS__\')">Open ↗</button></div></div>\n</div>'),
             "__WEBMIN__": e(links["webmin"]), "__COSMOS__": e(links.get("cosmos","https://{host}:8444")), "__CASAOS__": e(links["casaos"])}
     for k, v in repl.items():
         tpl = tpl.replace(k, v)

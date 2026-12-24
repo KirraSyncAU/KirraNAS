@@ -35,9 +35,10 @@ itself, not bolted on per app:
   storages, with a step-by-step share connect wizard.
 - 🛍️ **App Store + custom Docker** (form/YAML), Docker manager, Web Shell,
   dashboard widget wizard, themes, PWA mobile install.
-- 🌐 **Choice beside it** — Webmin, CasaOS, Dockhand and Cosmos alternative
-  panels installed alongside, credited upstream. We prewire great apps;
-  we never fork or rebrand them.
+- 🌐 **Choice beside it** — CasaOS (default alternative panel, recommended
+  for most users) and Webmin installed alongside by default; Dockhand and
+  Cosmos (advanced/optional) available as bundles. All credited upstream.
+  We prewire great apps; we never fork or rebrand them.
 
 Install on existing Debian/Ubuntu:
 
