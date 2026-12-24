@@ -172,9 +172,17 @@ docker.io
 docker-compose
 grub-efi-amd64-bin
 grub-pc-bin
-zfsutils-linux
 EOF
 fi
+# ZFS: zfsutils alone ships no kernel module. zfs-dkms must build it in the
+# chroot, which needs dkms + headers matching the live kernel flavour, or
+# zfs-load-module.service fails at boot (seen on Proxmox, 24 Dec 2026).
+cat >> config/package-lists/kirranas.list.chroot <<EOF
+zfsutils-linux
+zfs-dkms
+dkms
+linux-headers-$FLAVOUR
+EOF
 # Last five are binary-stage build tools: old live-build checks for them
 # inside the chroot (isolinux.bin, isohybrid, genisoimage) but queues the
 # wrong package names for trixie, so pre-install them here.
@@ -248,6 +256,19 @@ WantedBy=multi-user.target
 BANNER
 systemctl enable kirranas-banner || true
 sh /opt/kirranas/scripts/kirranas-banner.sh --issue || true
+# Verify DKMS actually built the ZFS module for the image kernel; fail the
+# build loudly rather than shipping an ISO where ZFS cannot load.
+KVER="$(ls /lib/modules | head -1)"
+if ! find "/lib/modules/$KVER" -name 'zfs.ko*' | grep -q .; then
+  dkms autoinstall -k "$KVER" || true
+fi
+find "/lib/modules/$KVER" -name 'zfs.ko*' | grep -q . || { echo "ERROR: zfs kernel module not built for $KVER" >&2; exit 1; }
+depmod "$KVER" || true
+# Only import from cache when a cache exists (fresh install/live: no pools,
+# no FAILED units on console). Pools created later write the cache.
+mkdir -p /etc/systemd/system/zfs-import-cache.service.d
+printf '[Unit]\nConditionPathExists=/etc/zfs/zpool.cache\n' > /etc/systemd/system/zfs-import-cache.service.d/kirranas.conf
+systemctl enable zfs-load-module zfs-import-cache zfs-mount zfs-zed 2>/dev/null || true
 # No default credentials: first-boot wizard creates the admin account.
 EOF
 cp config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.chroot
