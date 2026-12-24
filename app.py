@@ -2594,6 +2594,51 @@ def system_links():
     links.update(config().get("system_links", {}) or {})
     return links
 
+
+# --- in-portal Help / How-to (mirrors docs/HELP.md) ---
+HELP_TOPICS = [('getting-started', 'Start here', 'Getting started with KirraNAS', 'first setup login portal address install', 'Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.\n1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).\n2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.\n3. The Desktop shows system widgets and Installed Apps. The dock on the left opens every module.\n4. New NAS? Follow this order: create users → create a storage pool → add shares → install apps → set up backup.\n**Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.'), ('desktop', 'Start here', 'Desktop, widgets and windows', 'dashboard widgets theme minimise maximise', '- **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.\n- **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.\n- **Installed Apps:** green dot = running, red dot = stopped (click ▶ Start). Clicking a running app opens the KirraNAS sign-in choice page (gatekeeper).\n- **Themes:** pick an accent in My Profile; the portal remembers it.\n- **Phone:** open the portal in your phone browser and choose **Add to Home Screen** — KirraNAS installs as a full-screen app (PWA).'), ('users', 'People', 'Users and roles', 'create user admin password host smb ssh', 'KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.\n1. Open **Users** (admin only).\n2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.\n3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).\n- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.\n- Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.'), ('security', 'People', 'Security: 2FA, passkeys, lockout', 'totp authenticator passkey essential eight audit', 'KirraNAS is Essential Eight aligned. Protect your login:\n1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.\n2. **Passkey:** My Profile → Register passkey, then use **Sign in with passkey** (fingerprint/face/PIN). Needs HTTPS on this NAS address.\n3. **Lockout:** 5 failed logins = 5-minute lock for that user/address. Sessions expire after 12 hours.\n4. **Audit Log** (dock) records logins and changes; admins can export it.\n- SSO apps inherit this protection: one strong KirraNAS login guards everything.\n- Keep automatic security updates on (System Tools) and check the Audit Log weekly if the portal is reachable remotely.'), ('pools', 'Storage', 'Creating a storage pool', 'btrfs zfs raid mirror raidz format wizard', 'A pool combines disks into one storage space with protection if a disk dies.\n1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.\n2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).\n3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).\n4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.\n- Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.\n- Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.'), ('disk-manager', 'Storage', 'Disk Manager: partitions and health', 'partition format wipe smart mount fsck label', "Disk Manager is the one place for individual disks (Storage module, lower half).\n1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.\n2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.\n3. **Mount/unmount** partitions; mounts persist across reboots.\n4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.\n- SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.\n- New disk not visible? Check cables/power, then Refresh. USB disks appear here too."), ('shares', 'Storage', 'Shares: SMB and NFS', 'samba windows mac linux share readonly', 'Shares make a folder available to other computers on your network.\n1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.\n2. Connect from Windows: `\\<nas-address>\\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.\n- SMB uses mandatory signing and encryption where supported.\n- Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.'), ('acl', 'Storage', 'Folder permissions (ACLs)', 'permissions access rwx family group', 'ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.\n1. Open **Users → ACL setup**. Browse to the folder.\n2. Who: `u:username` or `g:groupname`. Permissions: `rwx` full, `r-x` read+enter, `rw-` read/write files, `---` no access.\n3. Tick **recursive** to apply to existing contents, **default** so new files inherit it → **Set ACL**.\n4. **View ACL** shows current entries; **Remove entry** deletes one.\n- Tip: share the folder (Shares) + ACL per user = private family folders on one share.'), ('files', 'Files & apps', 'File Manager', 'upload download drag drop viewer editor rename', "Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).\n- **Upload:** drag & drop files anywhere in the grid, or use Upload. **Download/rename/delete** from each file tile.\n- **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.\n- **New folder** and inline rename — windows stay open, nothing reloads.\n- Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user."), ('app-store', 'Files & apps', 'App Store and bundles', 'install apps catalog docker bundle zero config', '- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.\n- **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.\n- Installs can take a few minutes (image downloads). Green dot on the Desktop = running.\n- Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.\n- 32-bit NAS-only mode has no App Store/Docker (see that topic).'), ('gatekeeper', 'Files & apps', 'KirraNAS sign-in choice (gatekeeper)', 'continue with kirranas sso login app account mounts', "Clicking an installed app opens a choice page with the app icon:\n- **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.\n- **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.\nThis gives flexibility: family uses KirraNAS login, guests can use app accounts.\n- Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience."), ('kirraoffice', 'Files & apps', 'KirraOffice (documents & files)', 'nextcloud onlyoffice documents pdf home folder', "KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.\n1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.\n2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.\n3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.\n4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.\n- Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps."), ('photos-media', 'Files & apps', 'KirraPhotos and Jellyfin', 'photoprism photos jellyfin movies music', '- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools; originals stay in place. First login if asked: admin / kirraphotos — change it in Settings → Account.\n- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).\n- New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism → Library → Index.'), ('vault', 'Files & apps', 'KirraVault (personal passwords)', 'keepass kdbx master password entries', 'Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.\n1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.\n2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.\n3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).\n- Back up the .kdbx file with KirraBackup like any important file.'), ('team-vault', 'Files & apps', 'KirraTeam Vault (shared passwords)', 'vaultwarden organisations collections emergency', 'KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.\n1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).\n2. First time: create your **master password** — SSO proves who you are; the master password encrypts your vault. Never share it.\n3. Create an **Organisation** + collections, invite members, assign who sees what. Admins can manage members and recovery.\n4. Browser/mobile Bitwarden-compatible apps connect to `https://<nas>:8445`.\n- Stuck on login page? See Troubleshooting: login & SSO (cache/redirect).'), ('backup', 'Backup', 'KirraBackup & Sync', 'rclone sync copy mirror schedule cloud drive', 'Powered by rclone: local folders, NAS shares and 70+ clouds (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP…).\n1. **Cloud remotes:** name + type → Add remote → sign in when prompted. Use it like `gdrive:Backups`.\n2. **Sync job:** Browse source and destination (local path or `remote:path`).\n3. Mode: **Sync** mirror (destination matches source), **Copy** add/update only, **Move**, **Check** verify. Mirror-delete is optional — test with Copy first.\n4. **Run now**, or schedule visually: Daily/Weekly/Monthly/Hourly, pick days + time → Schedule.\n- 3-2-1 rule: 3 copies, 2 media, 1 off-site (cloud remote counts). Test a restore occasionally.'), ('connect-share', 'Backup', 'Connect another NAS / network share', 'smb nfs sftp webdav mount wizard remote', 'Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).\n1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.\n2. Enter address, username, password → **Test** → pick from the listed shares → **Connect**.\n3. Mount persists across reboots; credentials are stored root-only.\n- Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.'), ('network', 'System', 'Network settings', 'hostname static ip dhcp dns gateway', 'Open **Network** to see interfaces, IP, MAC, DNS and gateway.\n- **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.\n- **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.\n- Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.'), ('services', 'System', 'Services', 'systemd start stop restart enable smbd', "Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).\n- Enable = starts at boot. Restart after config changes if an app asks.\n- Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.\n- Service keeps failing? Check Logs for that unit."), ('scheduler', 'System', 'Scheduler (tasks & cron)', 'cron schedule script run command', 'Open **Scheduler** to automate jobs.\n1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.\n2. **Run script/command now** tests a command immediately and shows output.\n- Backup jobs scheduled in KirraBackup appear here too.\n- Commands run as root — double-check paths; test manually first.'), ('logs-audit', 'System', 'Logs and Audit Log', 'journalctl search errors audit history', '- **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.\n- **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.\n- Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.'), ('shell', 'System', 'Web Shell', 'terminal command line ssh admin', 'Admin-only terminal in the browser (real shell on the NAS).\n- Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.\n- Use for advanced tasks only — the portal covers normal work safely. Destructive commands (`rm`, `mkfs`, `dd`) have no undo.\n- Prefer SSH from your computer for long jobs; the shell is for quick fixes.'), ('docker', 'System', 'Docker Manager & custom apps', 'containers images logs compose yaml custom', "- **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.\n- **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.\n- SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.\n- Container won't start? Docker logs first — usually port clash or missing volume folder."), ('panels', 'System', 'Alternative panels', 'casaos webmin cosmos dockhand recommended', 'KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):\n- **CasaOS ★ Recommended** (port 3868): friendly app store for most users.\n- **Webmin** (10000): deep system administration.\n- **Dockhand** (3000): Docker management with native **Continue with KirraNAS** login.\n- **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.\nPanels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.'), ('remote-access', 'System', 'Remote Access (from anywhere)', 'tailscale cloudflare tunnel ssl domain ddns vpn', "Settings → 🌐 Remote Access wizard. Safest first:\n1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.\n2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.\n3. **Real SSL:** Let's Encrypt DNS-01 or bring-your-own certificate — removes browser warnings.\n4. **DDNS + port forward:** last resort only, with real SSL + 2FA/passkeys + updates.\nStatus is readable by all users; changes are admin only. Full guide: docs/REMOTE-ACCESS.md in the repo."), ('settings-updates', 'System', 'Settings, updates and about', 'portal port theme version upgrade install', '- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.\n- **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.\n- Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.\n- About shows version, GitHub/releases links and KirraSyncAU credit.'), ('nas-only', 'System', '32-bit NAS-only mode', 'i386 old pc no docker limitations', "On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:\n- **Available:** users, disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.\n- **Hidden:** App Store, bundles, Docker, alternative panels.\nEverything else — including SSO identity for other machines — works the same. Perfect second life for an old PC."), ('trouble-login', 'Troubleshooting', 'Troubleshooting: login problems', 'password locked cache certificate 2fa passkey', "- **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.\n- **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.\n- **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.\n- **Certificate warning:** expected with self-signed on LAN — accept once, or install real SSL (Remote Access).\n- **Page stuck/old:** hard-refresh (Ctrl+Shift+R). KirraNAS login now clears its own cache; one manual clear may be needed after very old versions.\n- **Can't reach portal:** NAS powered? Same network/VPN? Correct IP:8768? Try the IP from the boot banner/console."), ('trouble-sso', 'Troubleshooting', 'Troubleshooting: app sign-in / SSO', 'gate continue kirranas redirect vaultwarden nextcloud 504', "- **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.\n- **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).\n- **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.\n- **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.\n- **SSO broke after IP/domain/port change:** Settings → Remote Access shows the new issuer; re-run bundle setup/update app OIDC issuer; keep NAS address stable (DHCP reservation)."), ('trouble-storage', 'Troubleshooting', 'Troubleshooting: disks, pools, shares', 'smart failing mount share not visible permission full', "- **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.\n- **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.\n- **Pool not mounted:** Storage → mount; if it refuses, check Logs (disk errors) before forcing anything.\n- **Share not visible/connect fails:** same network, `\\\\\\\\<nas>\\<share>` spelling, KirraNAS username/password (SMB password set at user create/reset), service `smbd` running.\n- **Permission denied:** ACL/share read-only setting; check Users → View ACL on the folder.\n- **Pool full:** File Manager largest folders, empty app trash (Nextcloud), expand pool with larger disks per filesystem rules — backup first."), ('trouble-apps', 'Troubleshooting', 'Troubleshooting: apps and Docker', 'container stopped port logs install failed update', '- **Red dot / stopped:** click ▶ Start on Desktop; if it stops again, Docker Manager → logs.\n- **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.\n- **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.\n- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.\n- **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.')]
+def _md_lite(text):
+    import re as _re, html as _html
+    def inline(s):
+        s = _html.escape(s)
+        s = _re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+        s = _re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+        return s
+    out, in_list = [], None
+    for line in text.strip().splitlines():
+        line = line.rstrip()
+        kind = "ul" if line.startswith("- ") else "ol" if _re.match(r"\d+\. ", line) else None
+        if kind != in_list:
+            if in_list: out.append(f"</{in_list}>")
+            if kind: out.append(f"<{kind}>")
+            in_list = kind
+        if kind == "ul": out.append(f"<li>{inline(line[2:])}</li>")
+        elif kind == "ol": out.append(f"<li>{inline(_re.sub(r'^[0-9]+[.] ', '', line))}</li>")
+        elif line: out.append(f"<p>{inline(line)}</p>")
+    if in_list: out.append(f"</{in_list}>")
+    return "".join(out)
+
+def help_html():
+    from html import escape as _esc
+    cats, seen = [], []
+    for tid, cat, title, kw, body in HELP_TOPICS:
+        if cat not in seen: seen.append(cat); cats.append((cat, []))
+        cats[-1][1].append((tid, title, kw, body))
+    nav, articles = "", ""
+    for cat, items in cats:
+        nav += f"<h3>{_esc(cat)}</h3>"
+        for tid, title, kw, body in items:
+            nav += (f"<p class=helpnav data-search=\"{_esc((title+' '+kw+' '+cat).lower())}\">"
+                    f"<button class=ghost style='width:100%;text-align:left' onclick=\"showHelp('{tid}')\">{_esc(title)}</button></p>")
+            articles += (f"<article class=helpart id=help-{tid} style=display:none>"
+                         f"<p class=muted>{_esc(cat)}</p><h2>{_esc(title)}</h2>{_md_lite(body)}</article>")
+    return (f"<h2>❓ Help — How-to Guide</h2><p class=muted>{len(HELP_TOPICS)} topics covering everything KirraNAS does. "
+            "Search, pick a topic, follow the steps. Full guide also at docs/HELP.md in the repo.</p>"
+            "<p><input id=helpSearch placeholder='Search help… e.g. share, pool, 2fa, backup' style='width:100%' oninput=filterHelp()></p>"
+            f"<div style='display:grid;grid-template-columns:260px 1fr;gap:18px;align-items:start'>"
+            f"<div id=helpNav>{nav}<p class=muted id=helpNone style=display:none>No topics match — try fewer words.</p></div>"
+            f"<div id=helpBody><p class=muted>👈 Choose a topic. New here? Start with <b>Getting started</b>.</p>{articles}</div></div>")
+
 def page(username="admin"):
     ov = overview(); cfg = config(); st = state().get("apps", {})
     e = html.escape; links = system_links()
@@ -2777,6 +2822,7 @@ __STORE_DOCK__
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 <button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
+<button class=dockbtn data-win=help onclick="openModule('help','Help — How-to Guide',1100,760,true)"><span class=ic>❓</span>Help</button>
 __DOCKER_DOCK__
 </nav>
 <main id=desktop>
@@ -2811,7 +2857,7 @@ __STORE_BTN__
 <div id=toast></div>
 
 <template id=tpl-storage>
-<h2>Storage Pools</h2><div id=poolList><p class=muted>Loading pools…</p></div>
+<h2>Storage Pools <button class=ghost title='Help: how this works' onclick="openHelp('pools')">❓</button></h2><div id=poolList><p class=muted>Loading pools…</p></div>
 <h2>Create a Pool — guided</h2>
 <p class=muted>Step 1: drag disks into the pool (or tap to select). Disks already in use are marked and cannot be selected. Step 2: choose filesystem + protection. Step 3: name it and confirm. <b>Creating a pool formats the selected disks.</b></p>
 <div class=wizgrid>
@@ -2850,7 +2896,7 @@ __STORE_BTN__
 </template>
 
 <template id=tpl-files>
-<h2>File Manager</h2>
+<h2>File Manager <button class=ghost title='Help: how this works' onclick="openHelp('files')">❓</button></h2>
 <p class=muted>Browse pools, mounts and home folders (/srv, /mnt, /home). Drag & drop files anywhere in the grid to upload.</p>
 <div class=btnrow>
 <button class=ghost onclick="fmGo('/srv')">💾 /srv (pools)</button>
@@ -2865,23 +2911,23 @@ __STORE_BTN__
 </template>
 
 <template id=tpl-shell>
-<h2>Shell</h2><p class=muted>Host shell (admin only). Runs as the KirraNAS service user on this machine.</p>
+<h2>Shell <button class=ghost title='Help: how this works' onclick="openHelp('shell')">❓</button></h2><p class=muted>Host shell (admin only). Runs as the KirraNAS service user on this machine.</p>
 <pre id=shellOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:380px;overflow:auto;white-space:pre-wrap;font:13px/1.45 monospace;color:#d7f9e3"></pre>
 <form id=shellForm style="display:flex;gap:8px;margin-top:8px">
 <input id=shellIn placeholder="Type a command and press Enter…" autocomplete=off style="flex:1">
 <button>Run</button><button type=button class=ghost id=shellCtrlC>Ctrl+C</button>
 <button type=button class=ghost id=shellRestart>Restart shell</button></form>
 </template>
-<template id=tpl-network><h2>Network</h2><div id=netInfo>Loading…</div>
+<template id=tpl-network><h2>Network <button class=ghost title='Help: how this works' onclick="openHelp('network')">❓</button></h2><div id=netInfo>Loading…</div>
 <h3>Hostname</h3><form class=inline id=hostForm><input name=hostname placeholder="kirranas" required><button>Set hostname</button></form>
 <h3>Static IP / DHCP</h3><form class=inline id=staticForm>
 <input name=interface placeholder="eth0" required><input name=address placeholder="192.168.1.50/24" required>
 <input name=gateway placeholder="Gateway"><input name=dns placeholder="DNS e.g. 1.1.1.1">
 <button>Apply static IP</button><button type=button class=ghost id=dhcpBtn>Use DHCP</button></form>
 <p class=muted>Changing IP may disconnect this session — reconnect at the new address:8768.</p><div id=netMsg></div></template>
-<template id=tpl-services><h2>Services</h2><p><input id=svcSearch placeholder="Filter services…"></p>
+<template id=tpl-services><h2>Services <button class=ghost title='Help: how this works' onclick="openHelp('services')">❓</button></h2><p><input id=svcSearch placeholder="Filter services…"></p>
 <table><tr><th>Service</th><th>State</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
-<template id=tpl-backup><h2>🔄 KirraBackup & Sync</h2>
+<template id=tpl-backup><h2>🔄 KirraBackup & Sync <button class=ghost title='Help: how this works' onclick="openHelp('backup')">❓</button></h2>
 <p class=muted>Powered by <b>rclone</b> — sync to local folders, NAS shares and 70+ cloud storages (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP and more).</p>
 <h3>Cloud remotes</h3><div id=bkRemotes class=muted>Loading…</div>
 <div class=btnrow><input id=bkRemoteName placeholder="Remote name e.g. gdrive" style=flex:1>
@@ -2915,7 +2961,7 @@ __STORE_BTN__
 <button class=ghost id=bkAddSched>⏰ Schedule</button></div>
 <pre id=bkOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre>
 </template>
-<template id=tpl-vault><h2>🔐 KirraVault</h2>
+<template id=tpl-vault><h2>🔐 KirraVault <button class=ghost title='Help: how this works' onclick="openHelp('vault')">❓</button></h2>
 <p class=muted>Your KeePass vault (KDBX, KeePassXC compatible), behind your KirraNAS login + 2FA/passkey. Master password is never stored. Vault file lives in your home folder, so desktop/mobile KeePass apps can open the same file.</p>
 <div class=btnrow><input id=vaultPw type=password placeholder="Vault master password" style=flex:1>
 <button onclick="vaultAct('create')">Create vault</button>
@@ -2926,7 +2972,7 @@ __STORE_BTN__
 <button onclick="vaultAdd()">➕ Save entry</button></div>
 <pre id=vaultOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap"></pre>
 </template>
-<template id=tpl-tasks><h2>Tasks & Cron Jobs</h2>
+<template id=tpl-tasks><h2>Tasks & Cron Jobs <button class=ghost title='Help: how this works' onclick="openHelp('scheduler')">❓</button></h2>
 <table><tr><th>Schedule</th><th>Command</th><th></th></tr><tbody id=cronList></tbody></table>
 <h3>Add scheduled task</h3><form class=inline id=cronForm>
 <input name=schedule placeholder="0 3 * * *" required><input name=command placeholder="/opt/kirranas/backup.sh" required style="min-width:280px">
@@ -2934,21 +2980,21 @@ __STORE_BTN__
 <h3>Run script/command now</h3><form class=inline id=runForm>
 <input name=command placeholder="command to run" required style="min-width:320px"><button>Run</button></form>
 <pre id=taskOut class=muted></pre></template>
-<template id=tpl-logs><h2>Log Management</h2>
+<template id=tpl-logs><h2>Log Management <button class=ghost title='Help: how this works' onclick="openHelp('logs-audit')">❓</button></h2>
 <form class=inline id=logForm><input name=unit placeholder="Service (optional, e.g. smbd)">
 <input name=search placeholder="Search text"><input name=lines value=200 style="width:80px">
 <button>View logs</button></form>
 <pre id=logOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;height:420px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
-<template id=tpl-docker>__NASONLY_NOTE__<h2>Docker Manager</h2><div id=dockerInfo>Loading…</div><pre id=dockerOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
+<template id=tpl-docker>__NASONLY_NOTE__<h2>Docker Manager <button class=ghost title='Help: how this works' onclick="openHelp('docker')">❓</button></h2><div id=dockerInfo>Loading…</div><pre id=dockerOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:360px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre></template>
 <template id=tpl-useredit><p class=muted>Loading…</p></template>
-<template id=tpl-shares><h2>Shares</h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
+<template id=tpl-shares><h2>Shares <button class=ghost title='Help: how this works' onclick="openHelp('shares')">❓</button></h2><table><tr><th>Name</th><th>Path</th><th>Protocol</th><th>Access</th></tr>__SHARES__</table>
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
 <label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
 <p class=muted>SMB shares are written to Samba config and reloaded automatically.</p></template>
 
 <template id=tpl-users>
-<h2>Users</h2>
+<h2>Users <button class=ghost title='Help: how this works' onclick="openHelp('users')">❓</button></h2>
 <p class=muted>Host system users are picked up automatically — the same accounts log in to KirraNAS, SMB and SSH. Portal-only users are marked.</p>
 <table><tr><th>Name</th><th>UID</th><th>Role</th><th>Groups</th><th>Shell</th><th>Source</th><th>Actions</th></tr>
 <tbody id=userList></tbody></table>
@@ -2973,7 +3019,7 @@ __STORE_BTN__
 <div id=userMsg></div>
 </template>
 
-<template id=tpl-store>__NASONLY_NOTE__<h2>Default Apps</h2>
+<template id=tpl-store>__NASONLY_NOTE__<h2>Default Apps <button class=ghost title='Help: how this works' onclick="openHelp('app-store')">❓</button></h2>
 <p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
 <p><button onclick="if(confirm('Install default apps (Nextcloud+OnlyOffice, Immich)?'))post('/api/apps/default',{})">Install default apps</button></p>
 <p class=muted>🔐 <b>Single sign-on:</b> your KirraNAS/OS login works across the built-in apps (KirraOffice and other OIDC-capable bundles) — one account, no per-app passwords.</p>
@@ -3001,9 +3047,9 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button>Create &amp; install custom app</button></form>
 <p class=muted>Docker is the default install method; LXC is an advanced option; Kirra apps are built in. Open loads the app in a window; if an app blocks embedding, use ↗ in the window title bar.</p></template>
 
-<template id=tpl-system><h2>System Tools</h2>__NASONLY_NOTE____SYSTEM_PANELS__</template>
+<template id=tpl-system><h2>System Tools <button class=ghost title='Help: how this works' onclick="openHelp('panels')">❓</button></h2>__NASONLY_NOTE____SYSTEM_PANELS__</template>
 
-<template id=tpl-settings><h2>Settings</h2>
+<template id=tpl-settings><h2>Settings <button class=ghost title='Help: how this works' onclick="openHelp('settings-updates')">❓</button></h2>
 <form id=settingsForm>
 <p><label>KirraNAS portal port (default 8768 — changing restarts the portal, reconnect at the new port)<br><input name=kirranas_port type=number min=1024 max=65535 value="8768"></label></p>
 <p><label>Webmin URL<br><input name=webmin size=44 value="__WEBMIN__"></label></p>
@@ -3046,7 +3092,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 🏢 KirraSyncAU: <a href="https://github.com/KirraSyncAU" target=_blank style="color:#e8b64c">github.com/KirraSyncAU</a></p>
 <p class=muted>KirraNAS OS is a KirraSyncAU product, conceived and led by Rasel Mahmud (Founder — concept, vision, project direction) and developed by the KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants). Upstream apps credited in the App Store; Kirra bundles prewire, never fork.</p></template>
 
-<template id=tpl-profile><h2>My Profile</h2>
+<template id=tpl-profile><h2>My Profile <button class=ghost title='Help: how this works' onclick="openHelp('security')">❓</button></h2>
 <p class=muted>Signed in as <b>__USER__</b> · session via secure cookie · __HOST__</p>
 <form id=profileForm>
 <p><label>Display name<br><input name=display_name size=36 value="__DISPLAY__" placeholder="Your name"></label></p>
@@ -3070,6 +3116,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button type=button onclick="passkeyRegister()">Register passkey</button></template>
 
 <template id=tpl-audit><h2>Audit Log</h2><pre>__AUDIT__</pre></template>
+<template id=tpl-help>__HELP__</template>
 
 <script>
 let zTop=300, winSeq=0; const wins={};
@@ -3188,6 +3235,13 @@ addEventListener('mousemove',mv);addEventListener('mouseup',up);});
 renderTasks();focusWin(id);return win;}
 function openModule(id,title,w,h,max){const win=makeWin(id,title,w,h);if(max)win.classList.add('max');const body=win.querySelector('.winbody');
 if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wireForms(body);}focusWin(id);}
+function showHelp(tid){document.querySelectorAll('.helpart').forEach(a=>a.style.display='none');
+const el=document.getElementById('help-'+tid);if(el){el.style.display='block';el.scrollIntoView({block:'start'});}}
+function filterHelp(){const q=(document.getElementById('helpSearch').value||'').toLowerCase().trim();let any=false;
+document.querySelectorAll('.helpnav').forEach(p=>{const hit=!q||p.dataset.search.includes(q);p.style.display=hit?'':'none';if(hit)any=true;});
+document.getElementById('helpNone').style.display=any?'none':'block';}
+function openHelp(tid){openModule('help','Help — How-to Guide',1100,760,true);setTimeout(()=>showHelp(tid),60);}
+
 function openLink(title,url){url=url.replaceAll('{host}',location.hostname);const id='ext-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
 const win=makeWin(id,title,1020,700);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
 if(!body.dataset.loaded){body.innerHTML='';const f=document.createElement('iframe');f.src=url;f.title=title;body.appendChild(f);body.dataset.loaded=1;
@@ -3765,6 +3819,7 @@ refresh();setInterval(refresh,10000);
             "__NETRX__": fmt_bytes(ov.get("net_rx")), "__NETTX__": fmt_bytes(ov.get("net_tx")),
             "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
             "__INSTALLED_APPS__": installed_html, "__BUNDLES__": bundles_html, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
+            "__HELP__": help_html(),
             "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),

@@ -164,3 +164,13 @@ class RemoteAccessTests(unittest.TestCase):
         app.DEMO=False
         r=app.remote_access_action({"action":["tailscale-install"]},"user")
         self.assertFalse(r["ok"]); self.assertIn("admin only",r["error"])
+
+class HelpTests(unittest.TestCase):
+    def test_help_topics_complete_and_unique(self):
+        ids=[t[0] for t in app.HELP_TOPICS]
+        self.assertEqual(len(ids),len(set(ids))); self.assertGreaterEqual(len(ids),30)
+        for need in ("getting-started","pools","shares","backup","remote-access","trouble-sso"):
+            self.assertIn(need,ids)
+    def test_help_html_searchable(self):
+        h=app.help_html()
+        self.assertIn("helpSearch",h); self.assertIn("Creating a storage pool",h)

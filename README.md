@@ -55,6 +55,10 @@ Web desktop: dock, live widgets, draggable/resizable windows with embedded apps 
 
 ## Remote Access wizard
 Settings → Remote Access guides normal users step by step: **Tailscale** (recommended — private, no open ports, MagicDNS), **Cloudflare Tunnel** (your hostname, no port forwarding, token stored mode-600), **real SSL** (Let's Encrypt DNS-01 guidance or bring-your-own certificate, validated before install), and DDNS/port-forwarding warnings as last resort. Domain/IP/port changes refresh `/etc/hosts` and show the new SSO issuer to update in apps. Status is readable by all signed-in users; changes are admin only. Full user guide: [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
+## Help / How-to guide
+
+In-portal **❓ Help** (dock) covers everything step by step for normal users — getting started, users, pools, partitions, shares/ACLs, File Manager, apps/gatekeeper SSO, KirraOffice/Photos/Vault/Team Vault, backup, network, services, scheduler, logs, shell, Docker, panels, Remote Access, security, updates and troubleshooting — searchable, with ❓ links inside each module. Mirror: [docs/HELP.md](docs/HELP.md).
+
 
 ## Screenshots
 
