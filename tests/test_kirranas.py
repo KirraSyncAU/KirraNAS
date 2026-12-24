@@ -412,6 +412,19 @@ class TlsTests(unittest.TestCase):
         self.assertIn("https://$IP:$PORT", install)
         self.assertNotIn("http://$IP:$PORT", install)
 
+    def test_installer_installs_panels_by_default(self):
+        # Rasel Mint 25 Dec: panels were only enabled if present, never
+        # installed, so a fresh machine showed "not installed (skipped)".
+        install = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
+        self.assertIn('WITH_PANELS="1"', install)
+        self.assertIn("--no-panels", install)
+        self.assertIn("webmin-setup-repo.sh", install)
+        self.assertIn("apt-get install -y --install-recommends webmin", install)
+        self.assertIn("https://get.casaos.io", install)
+        self.assertIn("HttpPort = 3868", install)
+        self.assertIn("systemctl enable --now webmin", install)
+        self.assertNotIn("not installed (skipped)", install)
+
 
 class UserDirectoryTests(unittest.TestCase):
     def setUp(self):

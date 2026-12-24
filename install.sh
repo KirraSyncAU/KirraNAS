@@ -7,6 +7,7 @@
 #
 # Idempotent: safe to re-run to update. Existing config.json/state are kept.
 # Docker is installed by default so the app store works out of the box; use --no-docker to skip it.
+# CasaOS + Webmin alternative panels are installed by default; use --no-panels to skip them.
 set -euo pipefail
 
 APP="kirranas"
@@ -272,20 +273,141 @@ elif [ -d /etc/pam.d ]; then
   fi
 fi
 
-# --- Alternative panels: Webmin + CasaOS are systemd services (not Docker).
-# Enable them at boot and start now when installed; never fail the install.
-if [ "$WITH_PANELS" = 1 ] && command -v systemctl >/dev/null 2>&1; then
-  log "Enabling alternative panels at boot (Webmin, CasaOS — systemd services)"
-  for unit in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do
-    if [ "$DRY_RUN" = 1 ]; then
-      echo "[dry-run] systemctl enable --now $unit (if installed)"
-    elif systemctl cat "$unit" >/dev/null 2>&1; then
-      systemctl enable --now "$unit" || true
-      echo "  $unit: $(systemctl is-enabled "$unit" 2>/dev/null || echo unknown), $(systemctl is-active "$unit" 2>/dev/null || echo unknown)"
-    else
-      echo "  $unit: not installed (skipped)"
+# --- Alternative panels: CasaOS + Webmin are systemd services (not Docker).
+# Install them by default (upstream installers, credited — never forked),
+# enable at boot and start now. A panel failure warns but never loses the
+# KirraNAS install itself; re-running this installer retries the panels.
+PANEL_WEBMIN="skipped (--no-panels)"
+PANEL_CASAOS="skipped (--no-panels)"
+panel_progress() { printf '  [%s/4] %s\n' "$1" "$2"; }
+unit_exists() { command -v systemctl >/dev/null 2>&1 && systemctl cat "$1" >/dev/null 2>&1; }
+
+install_webmin() {
+  panel_progress 1 "Webmin: checking"
+  if unit_exists webmin; then
+    echo "  Webmin already installed."
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] download official webmin-setup-repo.sh, run it with --force, then install webmin package"
+  else
+    case "$PKG" in
+      apt|dnf|zypper)
+        panel_progress 2 "Webmin: adding official Webmin repository"
+        local tmp; tmp="$(mktemp -d)"
+        if ! curl -fsSL https://raw.githubusercontent.com/webmin/webmin/master/webmin-setup-repo.sh -o "$tmp/webmin-setup-repo.sh"; then
+          echo "  WARNING: could not download Webmin repository setup script." >&2
+          rm -rf "$tmp"; PANEL_WEBMIN="FAILED (download) — re-run installer to retry"; return 0
+        fi
+        if ! sh "$tmp/webmin-setup-repo.sh" --force; then
+          echo "  WARNING: Webmin repository setup failed." >&2
+          rm -rf "$tmp"; PANEL_WEBMIN="FAILED (repository setup) — re-run installer to retry"; return 0
+        fi
+        rm -rf "$tmp"
+        panel_progress 3 "Webmin: installing package (this can take a few minutes)"
+        local ok=1
+        case "$PKG" in
+          apt) apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --install-recommends webmin || ok=0 ;;
+          dnf) dnf install -y webmin || ok=0 ;;
+          zypper) zypper --non-interactive install webmin || ok=0 ;;
+        esac
+        if [ "$ok" != 1 ] || ! unit_exists webmin; then
+          echo "  WARNING: Webmin package install did not complete." >&2
+          PANEL_WEBMIN="FAILED (package install) — re-run installer to retry"; return 0
+        fi
+        ;;
+      *)
+        echo "  WARNING: Webmin auto-install is not supported with package manager '${PKG:-none}'." >&2
+        PANEL_WEBMIN="not supported on this distro — install Webmin manually"
+        return 0 ;;
+    esac
+  fi
+  panel_progress 4 "Webmin: enabling at boot and starting"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] systemctl enable --now webmin"
+    PANEL_WEBMIN="would install + enable (https://<host>:10000)"
+  elif unit_exists webmin; then
+    systemctl daemon-reload || true
+    systemctl enable --now webmin || true
+    PANEL_WEBMIN="$(systemctl is-enabled webmin 2>/dev/null || echo unknown), $(systemctl is-active webmin 2>/dev/null || echo unknown) — https://<host>:10000"
+    echo "  webmin: $PANEL_WEBMIN"
+  else
+    PANEL_WEBMIN="FAILED (service missing) — re-run installer to retry"
+  fi
+}
+
+install_casaos() {
+  panel_progress 1 "CasaOS: checking"
+  local arch; arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64|aarch64|arm64|armv7l|armv7*) ;;
+    *)
+      echo "  CasaOS does not support architecture '$arch' (32-bit NAS-only mode); skipping CasaOS."
+      PANEL_CASAOS="unsupported on $arch (CasaOS needs amd64/arm64/armv7)"
+      return 0 ;;
+  esac
+  if [ "$WITH_DOCKER" != 1 ] && ! command -v docker >/dev/null 2>&1; then
+    echo "  CasaOS needs Docker, but --no-docker was given; skipping CasaOS."
+    PANEL_CASAOS="skipped (needs Docker; --no-docker given)"
+    return 0
+  fi
+  if unit_exists casaos-gateway; then
+    echo "  CasaOS already installed."
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] download official CasaOS installer https://get.casaos.io and run it"
+  else
+    panel_progress 2 "CasaOS: downloading official installer"
+    local tmp; tmp="$(mktemp -d)"
+    if ! curl -fsSL https://get.casaos.io -o "$tmp/casaos-install.sh"; then
+      echo "  WARNING: could not download CasaOS installer." >&2
+      rm -rf "$tmp"; PANEL_CASAOS="FAILED (download) — re-run installer to retry"; return 0
     fi
-  done
+    panel_progress 3 "CasaOS: installing services (this can take a few minutes)"
+    if ! bash "$tmp/casaos-install.sh"; then
+      echo "  WARNING: CasaOS installer reported a failure." >&2
+      rm -rf "$tmp"; PANEL_CASAOS="FAILED (upstream installer) — re-run installer to retry"; return 0
+    fi
+    rm -rf "$tmp"
+    if ! unit_exists casaos-gateway; then
+      echo "  WARNING: CasaOS services were not found after install." >&2
+      PANEL_CASAOS="FAILED (services missing) — re-run installer to retry"; return 0
+    fi
+  fi
+  # KirraNAS links CasaOS on 3868 (its default-style port), not port 80.
+  if [ "$DRY_RUN" = 0 ] && [ -f /etc/casaos/gateway.ini ]; then
+    if grep -q '^HttpPort' /etc/casaos/gateway.ini; then
+      sed -i 's/^HttpPort.*/HttpPort = 3868/' /etc/casaos/gateway.ini || true
+    else
+      printf '\nHttpPort = 3868\n' >> /etc/casaos/gateway.ini || true
+    fi
+  fi
+  panel_progress 4 "CasaOS: enabling at boot and starting (port 3868)"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "[dry-run] set CasaOS gateway HttpPort=3868; systemctl enable --now casaos-* units (gateway last)"
+    PANEL_CASAOS="would install + enable (http://<host>:3868)"
+  else
+    systemctl daemon-reload || true
+    for unit in casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do
+      if unit_exists "$unit"; then
+        systemctl enable --now "$unit" || true
+        echo "  $unit: $(systemctl is-enabled "$unit" 2>/dev/null || echo unknown), $(systemctl is-active "$unit" 2>/dev/null || echo unknown)"
+      else
+        echo "  $unit: not present after CasaOS install (check CasaOS installer output above)"
+      fi
+    done
+    # Gateway reads gateway.ini at start; restart so 3868 takes effect.
+    systemctl restart casaos-gateway 2>/dev/null || true
+    PANEL_CASAOS="$(systemctl is-enabled casaos-gateway 2>/dev/null || echo unknown), $(systemctl is-active casaos-gateway 2>/dev/null || echo unknown) — http://<host>:3868"
+  fi
+}
+
+if [ "$WITH_PANELS" = 1 ]; then
+  log "Installing alternative panels by default: CasaOS + Webmin (use --no-panels to skip)"
+  install_casaos
+  install_webmin
+  echo "  Panels summary:"
+  echo "    CasaOS: $PANEL_CASAOS"
+  echo "    Webmin: $PANEL_WEBMIN"
+else
+  log "Skipping alternative panels (--no-panels)"
 fi
 
 # --- Login banner: branding + portal address on console before/after login
@@ -323,7 +445,7 @@ fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 # kirranas hosts: hostname must resolve to LAN IP, not 127.0.1.1 (SSO)
-if [ -n "$IP" ] && [ "$(id -u)" = 0 ]; then
+if [ -n "$IP" ] && [ "$(id -u)" = 0 ] && [ "$DRY_RUN" = 0 ]; then
   HN="$(hostname)"
   sed -i "/[[:space:]]$HN\([[:space:]]\|$\)/d" /etc/hosts 2>/dev/null || true
   echo "$IP $HN kirranas" >> /etc/hosts
@@ -333,6 +455,8 @@ cat <<EOF
 
 $APP_NAME installed.
   Dashboard : https://$IP:$PORT/  (self-signed certificate - accept the browser warning once)
+  CasaOS    : http://$IP:3868/  ($PANEL_CASAOS)
+  Webmin    : https://$IP:10000/  ($PANEL_WEBMIN)
   Service   : systemctl status $APP
   Logs      : journalctl -u $APP -f
   Update    : re-run this installer (config/state are preserved)
