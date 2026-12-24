@@ -29,3 +29,7 @@
 - [ ] Desktop sync clients guidance (Nextcloud/Syncthing bundle)
 - [ ] Directory & Domain (Samba AD DC) — later phase
 - [ ] ISO build + test, README open-source promise, CI
+
+## Disk management (WebZFS-inspired, clean-room)
+Adopted: ZFS Manager in Storage — pool health/errors/capacity/frag/last scrub, scrub scheduling (weekly/monthly), dataset create + properties (compression/quota/recordsize/atime), snapshot create/clone/rollback/destroy (typed confirmation), snapshot scheduling with keep-count retention. Reference only; no WebZFS code/branding (MIT upstream).
+Roadmap: replication send/receive (local + SSH remote), snapshot diff, vdev add/attach/replace wizard, ARC/IO stats, SMART test scheduling, pool import/export, encryption key management, fleet view.
