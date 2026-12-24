@@ -252,6 +252,10 @@ cp config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.c
 chmod +x config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.chroot
 
 log "Building ISO (this takes a while)"
+# Clear previous chroot/binary stage stamps (apt/bootstrap cache kept), or
+# live-build skips every stage as "already done" and produces no ISO, and
+# updated includes.chroot files would never enter the image.
+lb clean --all || true
 lb build
 # live-build 3.0 names it binary.hybrid.iso, newer versions
 # live-image-amd64.hybrid.iso.
@@ -274,10 +278,10 @@ if [ "$UEFI" = 1 ] && [ "$ARCH" = amd64 ]; then
     exit 1
   fi
   if true; then
-    EFIWORK="$(mktemp -d)"
+    EFIWORK="$REPO_DIR/.efi-work"; rm -rf "$EFIWORK"; mkdir -p "$EFIWORK"
     xorriso -osirrox on -indev "$REPO_DIR/$OUT" -extract / "$EFIWORK/iso" >/dev/null 2>&1
-    KERNEL="$(cd "$EFIWORK/iso" && ls live/vmlinuz-* 2>/dev/null | head -1)"
-    INITRD="$(cd "$EFIWORK/iso" && ls live/initrd.img-* 2>/dev/null | head -1)"
+    KERNEL="$(cd "$EFIWORK/iso" && ls live/vmlinuz* 2>/dev/null | head -1)"
+    INITRD="$(cd "$EFIWORK/iso" && ls live/initrd.img* 2>/dev/null | head -1)"
     [ -n "$KERNEL" ] && [ -n "$INITRD" ] || { echo "kernel/initrd not found in ISO" >&2; exit 1; }
     mkdir -p "$EFIWORK/iso/EFI/BOOT" "$EFIWORK/grub"
     cat > "$EFIWORK/grub/grub.cfg" <<GRUBCFG
