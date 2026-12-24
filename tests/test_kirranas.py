@@ -209,3 +209,17 @@ class BtrfsTests(unittest.TestCase):
     def test_btrfs_delete_needs_confirm(self):
         r = app.btrfs_action(form(action="subvolume-delete", path="/srv/tank/photos", confirm="no"))
         self.assertFalse(r["ok"])
+
+
+class AppActionJobTests(unittest.TestCase):
+    def test_start_returns_progress_job(self):
+        app.DEMO = True
+        r = app.app_action("jellyfin", "start")
+        self.assertTrue(r["ok"]); self.assertIn("job", r)
+        import time
+        for _ in range(50):
+            if app.JOBS[r["job"]]["done"]: break
+            time.sleep(0.2)
+        self.assertTrue(app.JOBS[r["job"]]["ok"])
+    def test_unknown_action_rejected(self):
+        self.assertFalse(app.app_action("jellyfin", "explode")["ok"])
