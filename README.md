@@ -31,7 +31,7 @@ itself, not bolted on per app:
   auto-configured with SSO, PDF viewer, external storage and home folders.
   Normal users never hit setup pain: bundles self-configure and
   health-check before reporting ready.
-- 🔄 **KirraBackup & Sync** — rclone GUI for local, NAS and 70+ cloud
+- 🔄 **KirraBackup & Sync (rclone + Duplicati + UrBackup, [design](docs/KIRRABACKUP.md))** — rclone GUI for local, NAS and 70+ cloud
   storages, with a step-by-step share connect wizard.
 - 🛍️ **App Store + custom Docker** (form/YAML), Docker manager, Web Shell,
   dashboard widget wizard, themes, PWA mobile install.

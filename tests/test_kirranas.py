@@ -174,3 +174,23 @@ class HelpTests(unittest.TestCase):
     def test_help_html_searchable(self):
         h=app.help_html()
         self.assertIn("helpSearch",h); self.assertIn("Creating a storage pool",h)
+
+class KirraBackupTests(unittest.TestCase):
+    def test_validate_and_command(self):
+        job={"name":"Photos","source":"/srv/tank/photos","dest":"gdrive:Backups","engine":"rclone-versioned","retention_days":30}
+        self.assertIsNone(app.backup_job_validate(job))
+        self.assertIn("--backup-dir",app.backup_job_command(job,"2026-12-24"))
+        self.assertIn("check",app.backup_verify_command(job))
+    def test_encryption_requires_crypt(self):
+        job={"name":"x","source":"/srv/a","dest":"gdrive:B","engine":"rclone-versioned","retention_days":30,"encryption":"1"}
+        self.assertIn("crypt",app.backup_job_validate(job))
+    def test_windows_agent_and_e8(self):
+        ps=app.windows_agent_script("muse-vm","backups")
+        self.assertIn("Register-ScheduledTask",ps); self.assertIn("rclone copy",ps)
+        e8=app.backup_e8_checklist([{"schedule":"0 2 * * *","engine":"duplicati","dest":"gdrive:B","last_verify_ok":True}])
+        self.assertTrue(all(e8[k] for k in ("regular_backups","scheduled","versioned_or_encrypted","offsite_cloud","restore_tested")))
+    def test_bundles_gate(self):
+        ids=[b["id"] for b in app.BUNDLES]
+        self.assertIn("duplicati",ids); self.assertIn("urbackup",ids)
+        self.assertIsNotNone(app.gate_app("duplicati")); self.assertIn("duplicati/duplicati",app.bundle_compose("duplicati"))
+        self.assertIn("urbackup-server",app.bundle_compose("urbackup"))

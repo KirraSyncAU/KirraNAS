@@ -230,12 +230,11 @@ KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.
 
 *KirraBackup & Sync — rclone jobs and visual scheduling*
 
-Powered by rclone: local folders, NAS shares and 70+ clouds (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP…).
-1. **Cloud remotes:** name + type → Add remote → sign in when prompted. Use it like `gdrive:Backups`.
-2. **Sync job:** Browse source and destination (local path or `remote:path`).
-3. Mode: **Sync** mirror (destination matches source), **Copy** add/update only, **Move**, **Check** verify. Mirror-delete is optional — test with Copy first.
-4. **Run now**, or schedule visually: Daily/Weekly/Monthly/Hourly, pick days + time → Schedule.
-- 3-2-1 rule: 3 copies, 2 media, 1 off-site (cloud remote counts). Test a restore occasionally.
+Powered by three upstream engines (credited, never forked): **rclone** sync/mount to 70+ clouds, **Duplicati** encrypted deduplicated versioned backup, **UrBackup** PC file+whole-disk image backup.
+1. **Unified job:** name, source, destination (pool/share or `remote:path`), engine, encryption (rclone crypt remote), retention days, schedule → Add job, Run, Verify (restore test).
+2. **Bundles:** install Duplicati/UrBackup from App Store; open via gate (Continue with KirraNAS front door, then app admin).
+3. **Windows agent:** download the PowerShell script — installs rclone, connects to KirraNAS SMB, versioned copy + daily Scheduled Task; optional rclone mount as drive K: (WinFsp).
+- **Essential Eight:** regular scheduled backups, versioned/encrypted, offline or immutable copy ransomware cannot reach, test restores (Verify). 3-2-1: 3 copies, 2 media, 1 off-site. Design: docs/KIRRABACKUP.md.
 
 
 ### Connect another NAS / network share
