@@ -88,6 +88,10 @@ All screenshots use demo/sample data.
 
 *KirraBackup & Sync: rclone GUI with visual scheduling, cloud remotes and network-share connect wizard.*
 
+![KirraBackup unified jobs and Essential Eight checklist](docs/screenshot-kirrabackup-essential-eight.svg)
+
+*Unified backup jobs (rclone + Duplicati + UrBackup), Essential Eight checklist and Windows agent. Test guide: [kirrabackup TESTING.md](https://github.com/KirraSyncAU/kirrabackup/blob/main/TESTING.md).*
+
 ![KirraVault](docs/screenshot-vault.svg)
 
 *KirraVault: per-user KeePass vault behind your KirraNAS login; KirraTeam Vault (Vaultwarden) for teams with SSO.*
