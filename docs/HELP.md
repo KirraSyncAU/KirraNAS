@@ -257,7 +257,7 @@ Powered by three upstream engines (credited, never forked): **rclone** sync/moun
 
 Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).
 1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.
-2. Enter address, username, password → **Test** → pick from the listed shares → **Connect**.
+2. Enter server IP/hostname, username, password → **1️⃣ Test connection** (status shows while testing) → available shares are listed in a window → pick one → **2️⃣ Connect / Mount**. Success shows the `/mnt` path. No shares listed? Check credentials and that SMB is enabled on that server.
 3. Mount persists across reboots; credentials are stored root-only.
 - Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.
 
