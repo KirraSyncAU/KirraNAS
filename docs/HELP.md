@@ -85,6 +85,18 @@ A pool combines disks into one storage space with protection if a disk dies.
 - Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.
 
 
+
+### Btrfs Manager: subvolumes, snapshots, compression
+
+![Btrfs Manager](screenshot-storage.svg)
+
+Storage module, Btrfs Manager section (parity with ZFS Manager):
+- **Subvolumes:** create per-folder subvolumes (photos, documents) so each snapshots separately. Delete needs typed path confirmation.
+- **Snapshots:** Snapshot now (readonly, in `.kirra-snapshots`), schedule hourly/daily/weekly with keep-count retention, rollback (previous version kept as `.pre-rollback`), delete. Instant/space-efficient, same pool — keep KirraBackup off-site too.
+- **Compression:** zstd:3 default; per subvolume up to zstd:15, lzo, or none. Defrag recompresses existing files.
+- **Quota:** enable + per-subvolume limits. **Scrub/balance:** status + schedules.
+- **Disks:** Add/Remove/Replace with typed confirmation. **Replication:** send/receive snapshot to another pool/NAS folder.
+
 ### Disk Manager: partitions and health
 
 ![Disk Manager — partitions, formatting and SMART health](screenshot-storage.svg)

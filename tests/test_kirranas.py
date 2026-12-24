@@ -194,3 +194,18 @@ class KirraBackupTests(unittest.TestCase):
         self.assertIn("duplicati",ids); self.assertIn("urbackup",ids)
         self.assertIsNotNone(app.gate_app("duplicati")); self.assertIn("duplicati/duplicati",app.bundle_compose("duplicati"))
         self.assertIn("urbackup-server",app.bundle_compose("urbackup"))
+
+
+class BtrfsTests(unittest.TestCase):
+    def test_btrfs_demo_overview(self):
+        app.DEMO = True
+        ov = app.btrfs_overview()
+        self.assertTrue(ov["pools"]); self.assertTrue(ov["subvolumes"])
+    def test_btrfs_path_validation(self):
+        self.assertIsNone(app._btrfs_path("/etc/passwd"))
+        self.assertIsNone(app._btrfs_path("/srv/tank/../etc"))
+        r = app.btrfs_action(form(action="props", path="/etc", compression="zstd:3"))
+        self.assertFalse(r["ok"])
+    def test_btrfs_delete_needs_confirm(self):
+        r = app.btrfs_action(form(action="subvolume-delete", path="/srv/tank/photos", confirm="no"))
+        self.assertFalse(r["ok"])
