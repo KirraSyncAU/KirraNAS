@@ -295,6 +295,7 @@ class KirraNVRTests(unittest.TestCase):
             cam=app.nvr_preview_cam(r["preview_url"].split("/")[4])
             self.assertEqual(cam["username"],"u")
             body,ctype=app.nvr_snapshot(cam); self.assertTrue(body)
+            self.assertTrue(r["preview_snapshot_url"].endswith("/snapshot"))
         finally: app.DEMO=old
     def test_bundle_and_gate(self):
         self.assertTrue(any(b["id"]=="kirranvr" and b["port"]==8770 for b in app.BUNDLES))

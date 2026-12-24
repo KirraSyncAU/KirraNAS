@@ -4154,15 +4154,51 @@ def nvr_snapshot(cam):
     ffmpeg=shutil.which("ffmpeg")
     if not ffmpeg: return None,None
     from urllib.parse import quote as _q
-    url=cam.get("sub_rtsp") or cam["main_rtsp"]
-    if cam.get("username") and "@" not in url.split("://",1)[1].split("/",1)[0]:
-        url=url.replace("rtsp://",f"rtsp://{_q(cam['username'],safe='')}:{_q(cam.get('password',''),safe='')}@",1)
-    try:
-        r=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
-            "-i",url,"-frames:v","1","-f","image2","-"],capture_output=True,timeout=12)
-        if r.returncode==0 and r.stdout: return r.stdout,"image/jpeg"
-    except Exception: pass
+    urls=[]
+    for u in (cam.get("sub_rtsp"),cam.get("main_rtsp")):
+        if u and u not in urls: urls.append(u)
+    for raw in urls:  # sub first, main fallback (Tapo stream2 can refuse); H.264/H.265 -> MJPEG
+        url=raw
+        if cam.get("username") and "@" not in url.split("://",1)[1].split("/",1)[0]:
+            url=url.replace("rtsp://",f"rtsp://{_q(cam['username'],safe='')}:{_q(cam.get('password',''),safe='')}@",1)
+        try:
+            r=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
+                "-i",url,"-an","-vf","scale=960:-2","-frames:v","1","-pix_fmt","yuvj420p",
+                "-c:v","mjpeg","-f","image2","-"],capture_output=True,timeout=8)
+            if r.returncode==0 and r.stdout[:2]==b"\xff\xd8": return r.stdout,"image/jpeg"
+        except Exception: pass
     return None,None
+def nvr_test_stream(url,username="",password="",sub_rtsp="",name="Camera"):
+    """Real authenticated probe (ffprobe) — OPTIONS alone answers even on 401."""
+    if DEMO:
+        pv=nvr_make_preview(url,username,password,sub_rtsp,name)
+        return {"ok":True,"message":"DEMO: stream looks good (simulated) h264 1920x1080 — live preview below","preview_url":pv,"preview_snapshot_url":pv.replace("/live","/snapshot")}
+    if not url.startswith("rtsp://"): return {"ok":False,"error":"Invalid RTSP URL"}
+    from urllib.parse import quote as _q
+    full=url
+    if username and "@" not in url.split("://",1)[1].split("/",1)[0]:
+        full=url.replace("rtsp://",f"rtsp://{_q(username,safe='')}:{_q(password,safe='')}@",1)
+    ffprobe=shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            r=subprocess.run([ffprobe,"-v","error","-rtsp_transport","tcp","-show_entries",
+                "stream=codec_name,width,height","-of","json",full],capture_output=True,text=True,timeout=12)
+            streams=(json.loads(r.stdout or "{}").get("streams") or [])
+            if streams:
+                s=streams[0]; pv=nvr_make_preview(url,username,password,sub_rtsp,name)
+                return {"ok":True,"codec":s.get("codec_name"),"resolution":f"{s.get('width')}x{s.get('height')}",
+                        "message":f"✅ Stream works ({s.get('codec_name')} {s.get('width')}x{s.get('height')}) — live preview below",
+                        "preview_url":pv,"preview_snapshot_url":pv.replace("/live","/snapshot")}
+            err=r.stderr or ""
+            if "401" in err:
+                return {"ok":False,"error":"Camera rejected the username/password (401). Use the camera-account credentials (Tapo app → Advanced → Camera Account), not your Tapo/cloud login."}
+            return {"ok":False,"error":"No video stream found. Check camera account and stream path. "+err.strip()[-200:]}
+        except subprocess.TimeoutExpired:
+            return {"ok":False,"error":"Camera did not answer the stream probe in time — check camera-account username/password (Tapo delays/rejects wrong logins) and that RTSP is enabled."}
+        except Exception as ex:
+            return {"ok":False,"error":f"Probe failed: {ex}"}
+    return {"ok":False,"error":"ffmpeg/ffprobe not installed on this NAS — install it (or the KirraNVR bundle) to test and preview cameras."}
+
 def nvr_state():
     cfg=config(); nvr=cfg.get("nvr",{})
     cams=[{k:v for k,v in c.items() if k!="password"} for c in nvr.get("cameras",[])]
@@ -4217,21 +4253,8 @@ def nvr_action(form, role="admin"):
         if not DEMO: save_json(CONFIG_PATH,cfg)
         return {"ok":True,"message":"KirraNVR settings saved"}
     if act=="test":
-        url=form.get("url",[""])[0].strip()
-        if DEMO: return {"ok":True,"message":"DEMO: stream looks good (simulated) h264 1920x1080 — live preview below","preview_url":nvr_make_preview(url,form.get("username",[""])[0],form.get("password",[""])[0],form.get("sub_rtsp",[""])[0],form.get("name",["Camera"])[0])}
-        m=re.match(r"rtsp://([^:/@]+)(?::(\d+))?",url)
-        if not m: return {"ok":False,"error":"Invalid RTSP URL"}
-        import socket as _s
-        try:
-            with _s.create_connection((m.group(1),int(m.group(2) or 554)),timeout=2) as sock:
-                sock.sendall(f"OPTIONS {url} RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
-                data=sock.recv(1024).decode("utf-8","ignore")
-            ok="RTSP" in data
-            out={"ok":ok,"message":((data.splitlines()[0] if data else "No answer")+" — live preview below") if ok else "No RTSP answer"}
-            if ok: out["preview_url"]=nvr_make_preview(url,form.get("username",[""])[0],form.get("password",[""])[0],form.get("sub_rtsp",[""])[0],form.get("name",["Camera"])[0])
-            return out
-        except OSError as ex:
-            return {"ok":False,"error":f"Cannot reach camera RTSP: {ex}"}
+        return nvr_test_stream(form.get("url",[""])[0].strip(),form.get("username",[""])[0],
+            form.get("password",[""])[0],form.get("sub_rtsp",[""])[0],form.get("name",["Camera"])[0])
     return {"ok":False,"error":"Unknown KirraNVR action"}
 
 
@@ -5181,10 +5204,16 @@ if(q('#nvrDiscover')){let nvrDevs=[];
     '<button class=ghost onclick="nvrTestSugg('+di+','+si+')">Test</button></div>'+
     '<div class=muted>'+escHtml(sg.main_rtsp)+(sg.note?' · '+escHtml(sg.note):'')+'</div>').join('')+
    '<div id=nvrMsg-'+di+' class=muted></div></div>').join('')||'<p class=muted>No cameras found — same network? Or manual add.</p>';};
- window.nvrShowPreview=(el,r)=>{el.innerHTML='';const d=document.createElement('div');d.textContent=r.message||r.error||'';el.appendChild(d);
-  if(r.ok&&r.preview_url){const img=document.createElement('img');img.src=r.preview_url;img.alt='Live camera preview';
-   img.style.cssText='width:100%;max-width:640px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#000;margin-top:8px';
-   img.onerror=()=>{d.textContent+=' (preview could not load — check camera account/password, or install KirraNVR bundle)';};el.appendChild(img);}};
+ window.nvrShowPreview=(el,r)=>{if(el._pvTimer)clearInterval(el._pvTimer);el.innerHTML='';const d=document.createElement('div');d.textContent=r.message||r.error||'';el.appendChild(d);
+  if(r.ok&&(r.preview_snapshot_url||r.preview_url)){const snap=r.preview_snapshot_url||r.preview_url.replace(/\/live$/,'/snapshot');
+   const img=document.createElement('img');img.alt='Live camera preview';
+   img.style.cssText='width:100%;max-width:640px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#241a45;margin-top:8px';
+   const note=document.createElement('div');note.textContent='Loading live preview…';el.appendChild(img);el.appendChild(note);
+   let fails=0;const load=()=>{img.src=snap+'?t='+Date.now();};
+   img.onload=()=>{fails=0;note.textContent='Live preview (refreshes every 2s)';};
+   img.onerror=()=>{fails++;note.textContent='⚠️ Preview unavailable — camera did not return a frame. Check camera-account username/password, then Test again.'+(fails<3?' Retrying…':'');
+    if(fails>=3&&el._pvTimer){clearInterval(el._pvTimer);el._pvTimer=null;}};
+   load();el._pvTimer=setInterval(load,2000);}};
  window.nvrTestSugg=async(di,si)=>{const sg=nvrDevs[di].suggestions[si];
   q('#nvrMsg-'+di).textContent='Testing stream…';
   const r=await post('/api/nvr',{action:'test',url:sg.main_rtsp,sub_rtsp:sg.sub_rtsp,name:sg.name_suggestion,username:q('#nvrUn-'+di+'-'+si).value,password:q('#nvrPw-'+di+'-'+si).value});
@@ -6328,15 +6357,17 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_response(200);self.send_header("Content-Type",ctype)
                 self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(body)))
                 self.end_headers();self.wfile.write(body);return
-            # MJPEG live: repeated snapshots (demo/ffmpeg); bundle gives full-rate live
+            # MJPEG live: repeated snapshots; first frame checked so failure is a
+            # clear 502, never an empty 200 that renders as a black screen.
+            body,ctype=nvr_snapshot(cam)
+            if not body: return self.send_json({"error":"Preview unavailable — camera did not return a frame. Check camera-account username/password."},502)
             self.send_response(200);self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control","no-store");self.end_headers()
             try:
                 for _ in range(120):
-                    body,ctype=nvr_snapshot(cam)
                     if not body: break
                     self.wfile.write(b"--frame\r\nContent-Type: "+ctype.encode()+b"\r\n\r\n"+body+b"\r\n")
-                    time.sleep(1)
+                    time.sleep(1); body,ctype=nvr_snapshot(cam)
             except (BrokenPipeError,ConnectionResetError): pass
             return
         elif path == "/api/nvr":
