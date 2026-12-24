@@ -4435,6 +4435,12 @@ background:linear-gradient(90deg,rgba(124,92,255,.5),rgba(232,182,76,.28));borde
 .winbtn{width:30px;height:28px;padding:0;border-radius:8px;background:rgba(255,255,255,.14);color:#fff}
 .winbtn.close:hover{background:#ef476f}.winbody{flex:1;overflow:auto;padding:18px}.winbody iframe{width:100%;height:100%;border:0;background:#fff}
 .winbody.iframewrap{padding:0}.resize{position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize}
+.dlgwin{min-height:0}.dlgwin .winbody{display:flex;flex-direction:column;gap:10px}
+.dlgexplain{color:#d9d0ff;line-height:1.5;margin:0}.dlgfield label{display:block;font-weight:650;margin-bottom:4px}
+.dlgfield input,.dlgfield select{width:100%;box-sizing:border-box;margin:0}
+.dlghelp{color:#b9aede;font-size:12.5px;margin:4px 0 0;line-height:1.45}
+.dlgerr{display:none;color:#ff8fa3;font-weight:650}.dlgbtns{display:flex;gap:10px;justify-content:flex-end;margin-top:6px}
+button.danger{background:#ef476f;color:#fff}
 #taskbar{position:fixed;left:0;right:0;bottom:0;height:52px;z-index:500;display:flex;align-items:center;gap:8px;padding:6px 12px;
 background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.12);overflow-x:auto}
 .task{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);white-space:nowrap}
@@ -4798,7 +4804,7 @@ __STORE_BTN__
 
 <template id=tpl-store>__NASONLY_NOTE__<h2>Default Apps <button class=ghost title='Help: how this works' onclick="openHelp('app-store')">❓</button></h2>
 <p class=muted>KirraNAS defaults: Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured, single sign-on with your KirraNAS login, openable in a separate tab.</p>
-<p><button onclick="if(confirm('Install default apps (Nextcloud+OnlyOffice, Immich)?'))post('/api/apps/default',{})">Install default apps</button></p>
+<p><button onclick="installDefaultApps()">Install default apps</button></p>
 <p class=muted>🔐 <b>Single sign-on:</b> your KirraNAS/OS login works across the built-in apps (KirraOffice and other OIDC-capable bundles) — one account, no per-app passwords.</p>
 <p class=muted>Default logins — <b>KirraPhotos:</b> admin / kirraphotos (change in PhotoPrism Settings → Account).
 <b>Jellyfin:</b> first-run wizard creates your admin. <b>KirraOffice:</b> KirraNAS SSO, fallback admin below.</p>
@@ -5038,6 +5044,77 @@ const mv=e=>{win.style.width=Math.max(340,sw+e.clientX-sx)+'px';win.style.height
 const up=()=>{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);};
 addEventListener('mousemove',mv);addEventListener('mouseup',up);});
 renderTasks();focusWin(id);return win;}
+
+let dlgSeq=0;
+function kirraDialog(o){return new Promise(resolve=>{
+ const id='dlg-'+(++dlgSeq);
+ const win=makeWin(id,(o.icon?o.icon+' ':'')+o.title,540,420);
+ win.classList.add('dlgwin');
+ win.style.height='auto';win.style.maxHeight='calc(100vh - 120px)';
+ win.style.left='max(92px,calc(50vw - 270px))';win.style.top='max(56px,12vh)';
+ const body=win.querySelector('.winbody');body.innerHTML='';
+ if(o.explain){const ex=document.createElement('p');ex.className='dlgexplain';ex.textContent=o.explain;body.appendChild(ex);}
+ const inputs={};
+ (o.fields||[]).forEach(f=>{
+  const wrap=document.createElement('div');wrap.className='dlgfield';
+  const lab=document.createElement('label');lab.textContent=f.label;wrap.appendChild(lab);
+  let inp;
+  if(f.type==='select'){inp=document.createElement('select');
+   (f.options||[]).forEach(op=>{const v=Array.isArray(op)?op[0]:op;
+    const el=document.createElement('option');el.value=v;
+    el.textContent=Array.isArray(op)?op[1]:op;
+    if(Array.isArray(op)&&op[2])el.dataset.help=op[2];
+    inp.appendChild(el);});
+   if(f.value!=null)inp.value=f.value;
+  }else{inp=document.createElement('input');inp.type=f.type||'text';
+   if(f.value!=null)inp.value=f.value;
+   if(f.placeholder)inp.placeholder=f.placeholder;
+   if(f.type==='number'){inp.min=f.min??'';inp.max=f.max??'';}}
+  inp.name=f.name;wrap.appendChild(inp);inputs[f.name]={f,inp};
+  const help=document.createElement('p');help.className='dlghelp';wrap.appendChild(help);
+  const showHelp=()=>{const sel=inp.selectedOptions&&inp.selectedOptions[0];
+   help.textContent=(sel&&sel.dataset.help)||f.help||'';
+   help.style.display=help.textContent?'block':'none';};
+  inp.addEventListener('change',showHelp);showHelp();
+  body.appendChild(wrap);});
+ const err=document.createElement('div');err.className='dlgerr';body.appendChild(err);
+ const btns=document.createElement('div');btns.className='dlgbtns';body.appendChild(btns);
+ let done=false;
+ const finish=v=>{if(done)return;done=true;
+  document.removeEventListener('keydown',keys,true);
+  win.remove();delete wins[id];renderTasks();resolve(v);};
+ if(o.cancelLabel!==null){const c=document.createElement('button');
+  c.className='ghost';c.textContent=o.cancelLabel||'Cancel';
+  c.onclick=()=>finish(null);btns.appendChild(c);}
+ const ok=document.createElement('button');
+ ok.textContent=o.okLabel||'OK';if(o.danger)ok.className='danger';
+ ok.onclick=()=>{const vals={};
+  for(const name in inputs){const {f,inp}=inputs[name];const v=inp.value.trim();vals[name]=v;
+   if(f.required&&!v){err.textContent='⚠️ '+f.label+' is required.';err.style.display='block';inp.focus();return;}
+   if(f.match!=null&&v!==f.match){err.textContent='⚠️ That does not match — type exactly: '+f.match;
+    err.style.display='block';inp.focus();inp.select();return;}}
+  finish(vals);};
+ btns.appendChild(ok);
+ win.querySelector('.winbtn.close').onclick=()=>finish(null);
+ const keys=e=>{if(win.style.display==='none')return;
+  if(e.key==='Escape'){e.preventDefault();finish(null);}
+  else if(e.key==='Enter'&&e.target.tagName!=='SELECT'&&e.target.tagName!=='BUTTON'){
+   e.preventDefault();ok.onclick();}};
+ document.addEventListener('keydown',keys,true);
+ focusWin(id);
+ const first=body.querySelector('input,select');(first||ok).focus();
+ if(first&&first.select)first.select();
+});}
+async function kirraConfirm(title,explain,okLabel,danger,icon){
+ const r=await kirraDialog({title,explain,icon:icon||(danger?'⚠️':'❓'),
+  okLabel:okLabel||'Yes, continue',danger:!!danger});
+ return r!==null;}
+async function kirraAlert(title,explain,icon){
+ await kirraDialog({title,explain,icon:icon||'ℹ️',okLabel:'OK',cancelLabel:null});}
+async function installDefaultApps(){
+ if(await kirraConfirm('Install default apps',
+  'Installs Nextcloud + OnlyOffice (documents, PDF reader, file browser) and Immich (photos), auto-configured with KirraNAS single sign-on. Downloads can take a few minutes; progress shows in the task bar.',
+  'Install','', '📦'))post('/api/apps/default',{});}
 function openModule(id,title,w,h,max){const win=makeWin(id,title,w,h);if(max)win.classList.add('max');const body=win.querySelector('.winbody');
 if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wireForms(body);}focusWin(id);}
 function showHelp(tid){document.querySelectorAll('.helpart').forEach(a=>a.style.display='none');
@@ -5092,7 +5169,7 @@ if(q('#nvrDiscover')){let nvrDevs=[];
   const r=await post('/api/nvr',{action:'update',id,record_mode:q('#nvrMode-'+id).value,retention_days:q('#nvrRet-'+id).value,
    schedule_hours:hours,detect_motion:q('#nvrMot-'+id).checked?'1':'0',detect_person:q('#nvrPer-'+id).checked?'1':'0',
    detect_vehicle:q('#nvrVeh-'+id).checked?'1':'0'});toast(r.message||r.error||'');loadNvr();};
- window.nvrDelCam=async id=>{if(confirm('Remove camera? Recordings kept.')){await post('/api/nvr',{action:'delete',id});loadNvr();}};
+ window.nvrDelCam=async id=>{if(await kirraConfirm('Remove camera?','The camera stops recording and leaves the live view. Existing recordings are kept on disk.','Remove camera',true,'📷')){await post('/api/nvr',{action:'delete',id});loadNvr();}};
  q('#nvrDiscover').onclick=async()=>{q('#nvrMsg').textContent='Searching ONVIF + mDNS + network…';
   const r=await post('/api/nvr',{action:'discover',cidr:q('#nvrCidr').value});nvrDevs=r.devices||[];
   q('#nvrMsg').textContent=r.message||r.error||'';
@@ -5159,7 +5236,7 @@ async function initNetwork(root){const q=s=>root.querySelector(s);
  q('#hostForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='hostname';
   const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Done';};
  q('#staticForm').onsubmit=async e=>{e.preventDefault();const d=Object.fromEntries(new FormData(e.target));d.action='static';
-  if(confirm('Apply static IP '+d.address+' on '+d.interface+'?')){const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Applied';}};
+  if(await kirraConfirm('Apply static IP?','Set '+d.interface+' to '+d.address+'. This session will disconnect — reconnect at the new address on port 8768. Make sure no other device uses this address.','Apply static IP',false,'🌐')){const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Applied';}};
  q('#dhcpBtn').onclick=async()=>{const iface=q('#staticForm').interface.value;
   const r=await post('/api/network',{action:'dhcp',interface:iface});q('#netMsg').textContent=r.message||r.error||'DHCP applied';};}
 async function initServices(root){const q=s=>root.querySelector(s);let all=[];
@@ -5175,7 +5252,7 @@ async function initServices(root){const q=s=>root.querySelector(s);let all=[];
    `<td class=muted>${escHtml(x.desc||'')}</td><td>`+
    ['start','stop','restart','enable','disable'].map(a=>`<button class=ghost data-svc="${escHtml(x.name)}" data-act="${a}">${a}</button>`).join(' ')+'</td></tr>').join('');
   root.querySelectorAll('[data-svc]').forEach(b=>b.onclick=async()=>{
-   if(b.dataset.act==='stop'&&!confirm('Stop service '+b.dataset.svc+'?'))return;
+   if(b.dataset.act==='stop'&&!await kirraConfirm('Stop service?','Stop '+b.dataset.svc+' now. Anything using it stops working until you start it again. If it is enabled, it still starts at boot.','Stop service',true,'⚙️'))return;
    const r=await post('/api/services',{name:b.dataset.svc,action:b.dataset.act});
    if(r.job){showJobPopup(r.job,b.dataset.act+' service '+b.dataset.svc);pollJobDone(r.job,load);}
    else q('#svcMsg').textContent='❌ '+(r.error||r.message||'Failed');});}
@@ -5206,7 +5283,7 @@ async function initDocker(root){const q=s=>root.querySelector(s);
   '</table><h3>Images</h3><table><tr><th>Repository</th><th>Tag</th><th>Size</th></tr>'+
   d.images.map(i=>`<tr><td>${escHtml(i.repo)}</td><td>${escHtml(i.tag)}</td><td>${escHtml(i.size)}</td></tr>`).join('')+'</table>';
  root.querySelectorAll('[data-c]').forEach(b=>b.onclick=async()=>{
-  if(b.dataset.a==='rm'&&!confirm('Remove container '+b.dataset.c+'?'))return;
+  if(b.dataset.a==='rm'&&!await kirraConfirm('Remove container?','Remove container '+b.dataset.c+'. The app stops; its data volumes are kept, so reinstalling brings data back.','Remove container',true,'🐳'))return;
   if(b.dataset.a==='logs'){openLogWindow(b.dataset.c);return;}
   const r=await post('/api/docker',{name:b.dataset.c,action:b.dataset.a});
   q('#dockerOut').textContent=r.message||r.error||'(no output)';
@@ -5301,8 +5378,10 @@ async function initUsers(root){
   });
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
    const name=b.dataset.del;
-   const c=prompt('Delete user '+name+'? Home folder is kept. Type the username to confirm:');
-   if(c!==name)return;
+   const v=await kirraDialog({title:'Delete user '+name,icon:'👤',danger:true,okLabel:'Delete user',
+    explain:'Deletes the account '+name+' (portal, SMB and SSH login). The home folder is kept on disk. This cannot be undone — type the username to confirm.',
+    fields:[{name:'confirm',label:'Type the username to confirm',match:name,placeholder:name}]});
+   if(!v)return;const c=v.confirm;
    const r=await post('/api/users',{action:'delete',name,confirm:c,keep_home:'1'});
    q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();});
  }
@@ -5415,11 +5494,39 @@ async function initStorage(root){
    '<h4>Snapshots</h4>'+(z.snapshots.length?z.snapshots.map(sn=>`<div class=poolcard><b>${esc(sn.name)}</b> · used ${esc(sn.used)} · ${esc(sn.creation)}<br><button class=ghost onclick="zfsClone('${esc(sn.name)}')">Clone</button> <button class=ghost onclick="zfsConfirm('snapshot-rollback','${esc(sn.name)}')">Rollback</button> <button class=ghost style="color:#ff8fa3" onclick="zfsConfirm('snapshot-destroy','${esc(sn.name)}')">Destroy</button></div>`).join(''):'<p class=muted>No snapshots yet.</p>');
  }
  window.zfsAct=async data=>{const r=await post('/api/zfs/action',data);q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';loadZfs();};
- window.zfsSnap=ds=>{const l=prompt('Snapshot label for '+ds+':','manual-'+new Date().toISOString().slice(0,10));if(l)zfsAct({action:'snapshot-create',dataset:ds,label:l});};
- window.zfsProps=ds=>{const c=prompt('Compression (lz4/zstd/gzip/off):','lz4');if(!c)return;const quota=prompt('Quota (none/500G/2T):','none');const rs=prompt('Recordsize (128K, 1M for media):','128K');zfsAct({action:'dataset-props',dataset:ds,compression:c,quota:quota||'',recordsize:rs||''});};
- window.zfsSnapSched=ds=>{const w=prompt('Snapshot schedule (hourly/daily/weekly/off):','daily');if(!w)return;const k=w==='off'?'':prompt('Keep how many auto snapshots?','14');zfsAct({action:'snapshot-schedule',dataset:ds,schedule:w,keep:k||''});};
- window.zfsClone=sn=>{const t=prompt('Clone '+sn+' to new dataset:','');if(t)zfsAct({action:'snapshot-clone',snapshot:sn,target:t});};
- window.zfsConfirm=(a,sn)=>{const c=prompt(a+' '+sn+'? Type the full snapshot name to confirm:');if(c===sn)zfsAct({action:a,snapshot:sn,confirm:c});};
+ window.zfsSnap=async ds=>{const v=await kirraDialog({title:'Snapshot '+ds,icon:'📸',okLabel:'Create snapshot',explain:'A snapshot is an instant, space-efficient copy of this dataset as it is right now. It lives on the same pool — keep KirraBackup off-site too.',fields:[{name:'label',label:'Snapshot label',value:'manual-'+new Date().toISOString().slice(0,10),required:true,help:'Short name, e.g. before-upgrade. Letters, numbers and dashes.'}]});if(v)zfsAct({action:'snapshot-create',dataset:ds,label:v.label});};
+ window.zfsProps=async ds=>{const v=await kirraDialog({title:'Dataset properties — '+ds,icon:'🗄️',okLabel:'Apply properties',
+ explain:'Compression saves space transparently and usually speeds up reads. Changes apply to new data; existing data is rewritten gradually as it changes.',
+ fields:[{name:'compression',label:'Compression',type:'select',value:'lz4',options:[
+   ['lz4','lz4 — recommended','Fastest, very low CPU. Best all-round choice for a NAS.'],
+   ['zstd','zstd — smaller files','Better compression ratio than lz4, a bit more CPU. Good for documents/backups.'],
+   ['gzip','gzip — maximum ratio','Slowest, highest CPU. Only for cold/archive data.'],
+   ['off','off — no compression','For already-compressed media (video/photos) where compression gains nothing.']]},
+  {name:'quota',label:'Quota',value:'none',help:'Maximum space for this dataset, e.g. 500G or 2T. none = no limit.'},
+  {name:'recordsize',label:'Record size',type:'select',value:'128K',options:[
+   ['128K','128K — general files','Default. Good for documents and mixed files.'],
+   ['1M','1M — media / large files','Better for movies, ISOs and backups.'],
+   ['16K','16K — databases / VMs','Small random writes (databases, virtual disks).'],
+   ['64K','64K','Middle ground for mixed workloads.'],
+   ['512K','512K','Large sequential files.']]}]});
+ if(v)zfsAct({action:'dataset-props',dataset:ds,compression:v.compression,quota:v.quota||'',recordsize:v.recordsize||''});};
+ window.zfsSnapSched=async ds=>{const v=await kirraDialog({title:'Snapshot schedule — '+ds,icon:'📸',okLabel:'Save schedule',
+ explain:'Automatic snapshots protect against accidental deletes and ransomware. Old auto snapshots beyond the keep count are deleted automatically.',
+ fields:[{name:'schedule',label:'Take a snapshot',type:'select',value:'daily',options:[
+   ['hourly','Hourly','Best protection for busy folders; snapshots are space-efficient.'],
+   ['daily','Daily — recommended','Good balance for home/family data.'],
+   ['weekly','Weekly','Light protection, minimal space.'],
+   ['off','Off','No automatic snapshots. Manual snapshots still work.']]},
+  {name:'keep',label:'Keep how many auto snapshots',type:'number',value:'14',min:1,help:'Older auto snapshots are pruned. Ignored when schedule is Off.'}]});
+ if(v)zfsAct({action:'snapshot-schedule',dataset:ds,schedule:v.schedule,keep:v.schedule==='off'?'':v.keep});};
+ window.zfsClone=async sn=>{const v=await kirraDialog({title:'Clone snapshot',icon:'📂',okLabel:'Clone',explain:'Creates a writable copy of '+sn+' as a new dataset. It starts sharing the snapshot data, so it uses almost no extra space until files change.',fields:[{name:'target',label:'New dataset name',required:true,placeholder:'tank/photos-copy',help:'Full dataset path: pool/name.'}]});if(v)zfsAct({action:'snapshot-clone',snapshot:sn,target:v.target});};
+ window.zfsConfirm=async(a,sn)=>{const rb=a==='snapshot-rollback';
+ const v=await kirraDialog({title:(rb?'Rollback to snapshot':'Destroy snapshot'),icon:'📸',danger:true,
+  okLabel:rb?'Rollback':'Destroy snapshot',
+  explain:rb?('Returns the dataset to exactly how it was in '+sn+'. Everything changed since — including newer snapshots — is lost. Type the full snapshot name to confirm.')
+            :('Permanently deletes snapshot '+sn+'. The live dataset is not touched, but you lose this restore point. Type the full snapshot name to confirm.'),
+  fields:[{name:'confirm',label:'Type the full snapshot name to confirm',match:sn,placeholder:sn}]});
+ if(v)zfsAct({action:a,snapshot:sn,confirm:v.confirm});};
  loadZfs();
  async function loadBtrfs(){
   const z=await(await fetch('/api/btrfs')).json(); const el=q('#btrfsMgr'); if(!el)return;
@@ -5430,29 +5537,68 @@ async function initStorage(root){
    `<p><input id=newSub placeholder="/srv/tank/photos" size=28> <button class=ghost onclick="btrfsAct({action:'subvolume-create',path:document.getElementById('newSub').value})">Create subvolume</button></p>`;
  }
  window.btrfsAct=async data=>{const r=await post('/api/btrfs/action',data);q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\\n','<br>')+'</p>';loadBtrfs();};
- window.btrfsSnap=p=>{const l=prompt('Snapshot label for '+p+':','manual-'+new Date().toISOString().slice(0,10));if(l)btrfsAct({action:'snapshot-create',path:p,label:l});};
- window.btrfsProps=p=>{const c=prompt('Compression (zstd:3 default, zstd:15 max, lzo, none):','zstd:3');if(c)btrfsAct({action:'props',path:p,compression:c});};
- window.btrfsQuota=p=>{const c=prompt('Quota limit (500G, 2T, none):','none');if(c)btrfsAct({action:'quota',path:p,limit:c});};
- window.btrfsSnapSched=p=>{const w=prompt('Snapshot schedule (hourly/daily/weekly/off):','daily');if(!w)return;const k=w==='off'?'':prompt('Keep how many auto snapshots?','14');btrfsAct({action:'snapshot-schedule',path:p,schedule:w,keep:k||''});};
- window.btrfsDelete=p=>{const c=prompt('Delete '+p+'? Type the full path to confirm:');if(c===p)btrfsAct({action:'subvolume-delete',path:p,confirm:c});};
- window.btrfsRollback=p=>{const t=prompt('Restore snapshot to which subvolume path? (current version is kept as .pre-rollback)','');if(!t)return;const c=prompt('Type the snapshot path to confirm rollback:');if(c===p)btrfsAct({action:'snapshot-rollback',snapshot:p,target:t,confirm:c});};
- window.btrfsSend=p=>{const d=prompt('Replicate to folder on another pool/NAS mount (/srv/... or /mnt/...):','/mnt/backup');if(d)btrfsAct({action:'send-receive',snapshot:p,dest:d});};
- window.btrfsDevice=(pool,a)=>{const d=prompt(a+' — disk name (e.g. sdd). Add formats it into the pool; run Balance after:','');if(!d)return;const c=prompt('Type the disk name to confirm:');if(c===d)btrfsAct({action:a,pool:pool,disk:d,confirm:c});};
- window.btrfsReplace=pool=>{const o=prompt('Replace which old disk? (e.g. sdc)','');if(!o)return;const d=prompt('With which new disk? (e.g. sdd) — it will be formatted:','');if(!d)return;const c=prompt('Type the new disk name to confirm:');if(c===d)btrfsAct({action:'device-replace',pool:pool,old:o,disk:d,confirm:c});};
+ window.btrfsSnap=async p=>{const v=await kirraDialog({title:'Snapshot '+p,icon:'📸',okLabel:'Create snapshot',explain:'A readonly snapshot of this subvolume as it is right now, stored in .kirra-snapshots. Instant and space-efficient — but on the same pool, so keep KirraBackup off-site too.',fields:[{name:'label',label:'Snapshot label',value:'manual-'+new Date().toISOString().slice(0,10),required:true,help:'Short name, e.g. before-upgrade.'}]});if(v)btrfsAct({action:'snapshot-create',path:p,label:v.label});};
+ window.btrfsProps=async p=>{const v=await kirraDialog({title:'Compression — '+p,icon:'🌿',okLabel:'Apply compression',
+ explain:'Compression saves space transparently. It applies to new/changed data; run a defrag to recompress existing files.',
+ fields:[{name:'compression',label:'Compression',type:'select',value:'zstd:3',options:[
+  ['zstd:3','zstd:3 — recommended','KirraNAS default. Good ratio, low CPU.'],
+  ['zstd:1','zstd:1 — fastest zstd','Light compression, minimal CPU.'],
+  ['zstd:15','zstd:15 — maximum','Smallest files, much more CPU. For archives/backups.'],
+  ['lzo','lzo — very fast','Older, faster, lower ratio.'],
+  ['zlib:6','zlib:6','Slow, for cold data only.'],
+  ['none','none — no compression','For already-compressed media (video/photos).']]}]});
+ if(v)btrfsAct({action:'props',path:p,compression:v.compression});};
+ window.btrfsQuota=async p=>{const v=await kirraDialog({title:'Quota — '+p,icon:'🌿',okLabel:'Apply quota',explain:'Caps how much space this subvolume may use, so one folder cannot fill the whole pool.',fields:[{name:'limit',label:'Quota limit',value:'none',help:'e.g. 500G or 2T. none removes the limit.'}]});if(v)btrfsAct({action:'quota',path:p,limit:v.limit});};
+ window.btrfsSnapSched=async p=>{const v=await kirraDialog({title:'Snapshot schedule — '+p,icon:'📸',okLabel:'Save schedule',
+ explain:'Automatic snapshots protect against accidental deletes and ransomware. Old auto snapshots beyond the keep count are deleted automatically.',
+ fields:[{name:'schedule',label:'Take a snapshot',type:'select',value:'daily',options:[
+   ['hourly','Hourly','Best protection for busy folders.'],
+   ['daily','Daily — recommended','Good balance for home/family data.'],
+   ['weekly','Weekly','Light protection, minimal space.'],
+   ['off','Off','No automatic snapshots. Manual snapshots still work.']]},
+  {name:'keep',label:'Keep how many auto snapshots',type:'number',value:'14',min:1,help:'Older auto snapshots are pruned. Ignored when schedule is Off.'}]});
+ if(v)btrfsAct({action:'snapshot-schedule',path:p,schedule:v.schedule,keep:v.schedule==='off'?'':v.keep});};
+ window.btrfsDelete=async p=>{const v=await kirraDialog({title:'Delete subvolume/snapshot',icon:'🌿',danger:true,okLabel:'Delete',explain:'Permanently deletes '+p+' and everything in it. This cannot be undone. Type the full path to confirm.',fields:[{name:'confirm',label:'Type the full path to confirm',match:p,placeholder:p}]});if(v)btrfsAct({action:'subvolume-delete',path:p,confirm:v.confirm});};
+ window.btrfsRollback=async p=>{const v=await kirraDialog({title:'Rollback snapshot',icon:'📸',danger:true,okLabel:'Rollback',
+ explain:'Restores '+p+' over the target subvolume. The current version is kept as .pre-rollback, so you can undo. Type the snapshot path to confirm.',
+ fields:[{name:'target',label:'Restore to subvolume path',required:true,placeholder:'/srv/tank/photos'},
+         {name:'confirm',label:'Type the snapshot path to confirm',match:p,placeholder:p}]});
+ if(v)btrfsAct({action:'snapshot-rollback',snapshot:p,target:v.target,confirm:v.confirm});};
+ window.btrfsSend=async p=>{const v=await kirraDialog({title:'Replicate snapshot',icon:'🌿',okLabel:'Replicate',explain:'Copies snapshot '+p+' to a folder on another pool or a mounted NAS share (send/receive) — a second copy if this pool dies.',fields:[{name:'dest',label:'Destination folder',value:'/mnt/backup',required:true,help:'Under /srv (another pool) or /mnt (mounted share).'}]});if(v)btrfsAct({action:'send-receive',snapshot:p,dest:v.dest});};
+ window.btrfsDevice=async(pool,a)=>{const add=a==='device-add';
+ const v=await kirraDialog({title:(add?'Add disk to pool ':'Remove disk from pool ')+pool,icon:'💽',danger:true,
+  okLabel:add?'Add disk':'Remove disk',
+  explain:add?'The disk is formatted into the pool — everything on it is lost. Run Balance afterwards so data spreads onto it. Type the disk name twice to confirm.'
+             :'Data is moved off the disk, then it leaves the pool. The pool must have enough free space on the remaining disks. Type the disk name twice to confirm.',
+  fields:[{name:'disk',label:'Disk name',required:true,placeholder:'sdd',help:'As shown in Disk Manager, e.g. sdd (not /dev/sdd).'},
+          {name:'confirm',label:'Type the disk name again to confirm',required:true,placeholder:'sdd'}]});
+ if(!v)return;
+ if(v.confirm!==v.disk){await kirraAlert('Disk name does not match','The two disk names differ, so nothing was changed. Try again and type the same disk name in both fields.','⚠️');return;}
+ btrfsAct({action:a,pool:pool,disk:v.disk,confirm:v.confirm});};
+ window.btrfsReplace=async pool=>{const v=await kirraDialog({title:'Replace disk in pool '+pool,icon:'💽',danger:true,okLabel:'Replace disk',
+ explain:'Copies everything from the old disk to the new disk, then removes the old one. The new disk is formatted — everything on it is lost. Type the new disk name again to confirm.',
+ fields:[{name:'old',label:'Old disk (being replaced)',required:true,placeholder:'sdc'},
+         {name:'disk',label:'New disk',required:true,placeholder:'sdd'},
+         {name:'confirm',label:'Type the new disk name again to confirm',required:true,placeholder:'sdd'}]});
+ if(!v)return;
+ if(v.confirm!==v.disk){await kirraAlert('Disk name does not match','The confirmation does not match the new disk name, so nothing was changed.','⚠️');return;}
+ btrfsAct({action:'device-replace',pool:pool,old:v.old,disk:v.disk,confirm:v.confirm});};
  loadBtrfs();
- window.poolAction=async(name,action)=>{if(confirm(action+' pool '+name+'?')){await post('/api/pools/'+name+'/'+action,{});loadPools();}};
+ window.poolAction=async(name,action)=>{const un=action==='unmount';if(await kirraConfirm((un?'Unmount':'Mount')+' pool '+name+'?',un?'Files on this pool become unavailable to shares and apps until you mount it again. Data is not touched.':'Makes the pool available again under /srv/'+name+'.',un?'Unmount':'Mount',un,'🗄️')){await post('/api/pools/'+name+'/'+action,{});loadPools();}};
  window.poolMaint=async(name,action)=>{const r=await post('/api/pools/maintenance',{pool:name,action});
   q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';};
  window.poolDestroy=async(name)=>{
-  const c=prompt('Destroy pool '+name+'? This unmounts it and wipes its disks. Type the pool name to confirm:');
-  if(c!==name)return;
+  const v=await kirraDialog({title:'Destroy pool '+name,icon:'🗄️',danger:true,okLabel:'Destroy pool',
+   explain:'Unmounts the pool and wipes its disks. ALL data on the pool is lost. Back up first. Type the pool name to confirm.',
+   fields:[{name:'confirm',label:'Type the pool name to confirm',match:name,placeholder:name}]});
+  if(!v)return;const c=v.confirm;
   const r=await post('/api/pools/destroy',{pool:name,confirm:c});
   q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
   disks=await(await fetch('/api/disks')).json();render();loadPools();};
  q('#poolForm').onsubmit=async e=>{e.preventDefault();
   const data=Object.fromEntries(new FormData(e.target));
   data.disks=[...selected].join(',');
-  if(!confirm('This FORMATS '+data.disks+'. All data on them will be lost. Continue?'))return;
+  if(!await kirraConfirm('Create pool — disks will be formatted','This FORMATS '+data.disks+'. All data on them will be lost. Double-check these are the right disks (brand/serial in Disk Manager).','Format and create pool',true,'🗄️'))return;
   const r=await post('/api/pool',data);
   if(!r.ok||!r.job){q('#poolMsg').innerHTML='<p>'+esc(r.error||r.message||'').replaceAll('\n','<br>')+'</p>';return;}
   const box=q('#poolProgress');box.style.display='block';box.scrollIntoView({behavior:'smooth',block:'center'});
@@ -5489,24 +5635,37 @@ async function initStorage(root){
   const act=async(data)=>{const r=await post('/api/disks/action',data);
    q('#dmMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
    disks=await(await fetch('/api/disks')).json();render();dmLoad();loadPools();};
-  root.querySelectorAll('[data-fmt]').forEach(b=>b.onclick=()=>{
-   const fs=prompt('Format /dev/'+b.dataset.fmt+' as (ext4, btrfs, xfs, ntfs, vfat):','ext4'); if(!fs)return;
-   const label=prompt('Label (optional):','')||'';
-   if(confirm('Format /dev/'+b.dataset.fmt+' as '+fs+'? All data on it will be lost.'))
-    act({action:'format',partition:b.dataset.fmt,fs,label});});
-  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{
-   if(confirm('Delete partition /dev/'+b.dataset.del+'?'))
+  root.querySelectorAll('[data-fmt]').forEach(b=>b.onclick=async()=>{
+   const v=await kirraDialog({title:'Format /dev/'+b.dataset.fmt,icon:'💽',danger:true,okLabel:'Format partition',
+    explain:'Formatting erases everything on this partition. Choose a filesystem: ext4/btrfs/xfs for Linux/NAS use, ntfs/vfat for sharing with Windows.',
+    fields:[{name:'fs',label:'Filesystem',type:'select',value:'ext4',options:[
+      ['ext4','ext4 — simple, reliable','Best for a single data partition.'],
+      ['btrfs','btrfs — snapshots + compression','Use if you want snapshots/compression on this partition.'],
+      ['xfs','xfs — large files','Fast with very large files.'],
+      ['ntfs','ntfs — Windows compatible','For disks moved between NAS and Windows PCs.'],
+      ['vfat','vfat — universal (USB)','Works everywhere, but 4 GB max file size.']]},
+     {name:'label',label:'Label (optional)',placeholder:'e.g. backup'}]});
+   if(v)act({action:'format',partition:b.dataset.fmt,fs:v.fs,label:v.label});});
+  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
+   if(await kirraConfirm('Delete partition /dev/'+b.dataset.del+'?','The partition and everything on it is removed. The space becomes unallocated. This cannot be undone.','Delete partition',true,'💽'))
     act({action:'partition-delete',disk:name,partition:b.dataset.del});});
-  root.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{
-   const mp=prompt('Mount point:','/mnt/'+b.dataset.m); if(mp)act({action:'mount',partition:b.dataset.m,mountpoint:mp});});
+  root.querySelectorAll('[data-m]').forEach(b=>b.onclick=async()=>{
+   const v=await kirraDialog({title:'Mount /dev/'+b.dataset.m,icon:'💽',okLabel:'Mount',
+    explain:'Makes this partition available at a folder. The mount is saved and returns after reboot.',
+    fields:[{name:'mountpoint',label:'Mount point',value:'/mnt/'+b.dataset.m,required:true,help:'Folder path, e.g. /mnt/backup.'}]});
+   if(v)act({action:'mount',partition:b.dataset.m,mountpoint:v.mountpoint});});
   root.querySelectorAll('[data-um]').forEach(b=>b.onclick=()=>act({action:'unmount',partition:b.dataset.um}));
   root.querySelectorAll('[data-chk]').forEach(b=>b.onclick=()=>act({action:'check',partition:b.dataset.chk}));
-  q('#dmPartCreate').onclick=()=>{
-   const gb=prompt('Partition size in GB (0 = all remaining space):','0'); if(gb===null)return;
-   act({action:'partition-create',disk:name,size_gb:gb});};
-  q('#dmWipe').onclick=()=>{
-   const c=prompt('Wipe ALL of /dev/'+name+'? Type the disk name ('+name+') to confirm:');
-   if(c===name)act({action:'wipe',disk:name,confirm:c});};
+  q('#dmPartCreate').onclick=async()=>{
+   const v=await kirraDialog({title:'Create partition on /dev/'+name,icon:'💽',okLabel:'Create partition',
+    explain:'Carves a new partition from the unallocated space. Format it afterwards to use it.',
+    fields:[{name:'size_gb',label:'Size in GB',type:'number',value:'0',min:0,help:'0 = use all remaining space.'}]});
+   if(v)act({action:'partition-create',disk:name,size_gb:v.size_gb||'0'});};
+  q('#dmWipe').onclick=async()=>{
+   const v=await kirraDialog({title:'Wipe whole disk /dev/'+name,icon:'💽',danger:true,okLabel:'Wipe disk',
+    explain:'Erases ALL partitions and data on this disk. Check the brand/model/serial above is the disk you mean. Type the disk name to confirm.',
+    fields:[{name:'confirm',label:'Type the disk name to confirm',match:name,placeholder:name}]});
+   if(v)act({action:'wipe',disk:name,confirm:v.confirm});};
  }
  q('#dmDisk').onchange=dmLoad; q('#dmRefresh').onclick=async()=>{
   disks=await(await fetch('/api/disks')).json();render();dmLoad();};
@@ -5571,7 +5730,7 @@ async function initFiles(root){
   root.querySelectorAll('[data-open]').forEach(a=>a.onclick=e=>{
    if(e.target.closest('button,a'))return;openFile(a.dataset.open);});
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
-   if(confirm('Delete '+b.dataset.del+' ? This cannot be undone.')){
+   if(await kirraConfirm('Delete this item?',b.dataset.del+' will be permanently deleted. This cannot be undone.','Delete',true,'🗑️')){
     await post('/api/files',{action:'delete',path:b.dataset.del});go(cur);}});
   root.querySelectorAll('[data-ren]').forEach(b=>b.onclick=()=>{
    const tile=b.closest('.fmitem');const old=b.dataset.ren.split('/').pop();
@@ -5721,7 +5880,7 @@ function openThemePicker(){
   Object.entries(THEMES).map(([k,v])=>'<p><button class=ghost style=width:100% onclick="applyTheme(\''+k+'\')">'+v+'</button></p>').join('');
  focusWin('themes');}
 document.addEventListener('DOMContentLoaded',()=>{applyWidgets();applyTheme();});
-async function bundle(id){if(!confirm('Install bundle '+id+'?'))return;
+async function bundle(id){if(!await kirraConfirm('Install bundle '+id+'?','Downloads and auto-configures '+id+' with KirraNAS single sign-on, then health-checks it. Progress shows in a window and the bottom task bar.','Install bundle',false,'📦'))return;
  const win=makeWin('app-action','⏳ Installing '+id,580,540);focusWin('app-action');
  win.querySelector('.titlebar b').textContent='⏳ Installing '+id;win.dataset.title='Installing '+id;
  const body=win.querySelector('.winbody');
@@ -5910,12 +6069,36 @@ class Handler(BaseHTTPRequestHandler):
  w.appendChild(b);}});</script>
 <button type=button onclick=passkeyLogin()>🔑 Sign in with passkey</button></form>
 <script>
+function kirraLoginDialog(title,msg){{document.querySelectorAll('.kirra-dlg').forEach(e=>e.remove());
+ const w=document.createElement('div');w.className='kirra-dlg';
+ w.style.cssText='position:fixed;left:50%;top:14vh;transform:translateX(-50%);width:min(440px,92vw);background:#241a45;border:1px solid rgba(255,255,255,.25);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.55);overflow:hidden;text-align:left;z-index:99';
+ const bar=document.createElement('div');
+ bar.style.cssText='height:42px;display:flex;align-items:center;gap:8px;padding:0 10px;background:linear-gradient(90deg,rgba(124,92,255,.5),rgba(232,182,76,.28));cursor:move;user-select:none';
+ const t=document.createElement('b');t.textContent=title;t.style.flex='1';bar.appendChild(t);
+ const body=document.createElement('div');body.style.cssText='padding:16px';
+ const p=document.createElement('p');p.textContent=msg;p.style.cssText='color:#d9d0ff;line-height:1.5;margin:0 0 14px';body.appendChild(p);
+ const ok=document.createElement('button');ok.type='button';ok.textContent='OK';
+ ok.style.cssText='width:auto;margin:0;float:right;padding:8px 22px';ok.onclick=()=>w.remove();
+ body.appendChild(ok);
+ [['—','Minimise',()=>{{body.style.display=body.style.display==='none'?'block':'none';}}],
+  ['▢','Maximise',()=>{{w.style.width=w.style.width==='92vw'?'min(440px,92vw)':'92vw';}}],
+  ['✕','Close',()=>w.remove()]].forEach(([g,tip,fn])=>{{
+  const b=document.createElement('button');b.type='button';b.textContent=g;b.title=tip;
+  b.style.cssText='width:30px;height:28px;margin:0;padding:0;border-radius:8px;background:rgba(255,255,255,.14);color:#fff';
+  b.onclick=fn;bar.appendChild(b);}});
+ w.appendChild(bar);w.appendChild(body);document.body.appendChild(w);
+ bar.addEventListener('mousedown',ev=>{{if(ev.target.tagName==='BUTTON')return;
+  const sx=ev.clientX-w.offsetLeft,sy=ev.clientY-w.offsetTop;w.style.transform='none';
+  const mv=e=>{{w.style.left=(e.clientX-sx)+'px';w.style.top=(e.clientY-sy)+'px';}};
+  const up=()=>{{removeEventListener('mousemove',mv);removeEventListener('mouseup',up);}};
+  addEventListener('mousemove',mv);addEventListener('mouseup',up);}});
+ ok.focus();}}
 function b64uToBuf(s){{s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';const b=atob(s);const u=new Uint8Array(b.length);for(let i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u.buffer;}}
 function bufToB64u(buf){{const u=new Uint8Array(buf);let b='';u.forEach(c=>b+=String.fromCharCode(c));return btoa(b).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}}
 async function passkeyLogin(){{const user=document.querySelector('[name=username]').value;
- if(!user){{alert('Enter your username first');return;}}
+ if(!user){{kirraLoginDialog('🔑 Sign in with passkey','Enter your username first, then choose Sign in with passkey.');return;}}
  try{{const r=await fetch('/api/passkey/auth-options',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{username:user}})}});
- const o=await r.json();if(!o.ok){{alert(o.error);return;}}
+ const o=await r.json();if(!o.ok){{kirraLoginDialog('🔑 Passkey sign-in',o.error);return;}}
  o.challenge=b64uToBuf(o.challenge);
  o.allowCredentials=o.allowCredentials.map(c=>({{type:c.type,id:b64uToBuf(c.id)}}));
  const cred=await navigator.credentials.get({{publicKey:o}});
@@ -5924,8 +6107,8 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
   authenticatorData:bufToB64u(cred.response.authenticatorData),
   signature:bufToB64u(cred.response.signature)}};
  const v=await fetch('/api/passkey/auth-verify',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(payload)}});
- if(v.ok)location.href='/';else alert('Passkey verification failed');
- }}catch(e){{alert('Passkey: '+e.message);}}}}
+ if(v.ok)location.href='/';else kirraLoginDialog('🔑 Passkey sign-in','Passkey verification failed. Try again, or sign in with your password.');
+ }}catch(e){{kirraLoginDialog('🔑 Passkey sign-in','Passkey: '+e.message);}}}}
 </script></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store, no-cache, must-revalidate");self.send_header("Pragma","no-cache");self.send_header("Clear-Site-Data",'"cache"');self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
     def gate_page(self, app_id):

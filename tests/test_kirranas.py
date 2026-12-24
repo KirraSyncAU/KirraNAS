@@ -425,3 +425,16 @@ class UserDirectoryTests(unittest.TestCase):
     def test_directory_demo_status(self):
         st = app.directory_status()
         self.assertTrue(st["provisioned"]); self.assertIn("Administrator", st["users"])
+
+
+class DialogWindowTests(unittest.TestCase):
+    """Rasel 25 Dec: no browser prompt/confirm/alert — floating app windows."""
+    def test_no_browser_dialogs_in_portal(self):
+        import re
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        self.assertEqual(re.findall(r"\b(?:prompt|confirm|alert)\s*\(", src), [])
+    def test_dialog_engine_present(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("function kirraDialog", "kirraConfirm", "kirraAlert",
+                     "kirraLoginDialog", "dlgwin", "Type the full snapshot name"):
+            self.assertIn(need, src)
