@@ -519,31 +519,93 @@ def lan_ip():
 
 
 
+def _tls_pair_ok():
+    """True only if cert+key exist, match, and cert is not expired."""
+    cert, key = ROOT/"cert.pem", ROOT/"key.pem"
+    if not (cert.exists() and key.exists()):
+        return False
+    try:
+        r=subprocess.run(["openssl","x509","-in",str(cert),"-noout","-checkend","0"],
+                         capture_output=True,timeout=30)
+        if r.returncode!=0: return False
+        c=subprocess.run(["openssl","x509","-in",str(cert),"-noout","-pubkey"],
+                         capture_output=True,text=True,timeout=30).stdout
+        k=subprocess.run(["openssl","pkey","-in",str(key),"-pubout"],
+                         capture_output=True,text=True,timeout=30).stdout
+        return bool(c) and c==k
+    except Exception:
+        return False
+
+
 def ensure_tls():
-    """KirraNAS CA + leaf certificate (CA-as-leaf breaks strict OIDC clients)."""
-    if DEMO or (ROOT/"ca.pem").exists():
+    """KirraNAS CA + leaf certificate (CA-as-leaf breaks strict OIDC clients).
+
+    Runs on every start until a valid cert+key pair exists, so an ISO
+    install (certs stripped by the installer) comes up on HTTPS on first
+    boot, and a partial/failed generation (e.g. ca.pem only) self-heals
+    instead of leaving the portal on HTTP forever. Failures are logged
+    to stderr (journal), never silent, and never crash the portal.
+    """
+    if DEMO or _tls_pair_ok():
         return
-    ip=lan_ip(); name=socket.gethostname()
+    try:
+        ip=lan_ip()
+    except Exception:
+        ip="127.0.0.1"
+    name=socket.gethostname() or "kirranas"
+    # SAN entries must be plain DNS names; drop anything openssl rejects.
+    dns=[d for d in ("kirranas",name,"localhost")
+         if d and all(ch.isalnum() or ch in "-." for ch in d)]
+    sans=",".join([f"DNS:{d}" for d in dict.fromkeys(dns)]
+                  +["IP:127.0.0.1"]+([f"IP:{ip}"] if ip!="127.0.0.1" else []))
     ext=ROOT/"leaf.ext"
-    ext.write_text(f"subjectAltName=DNS:kirranas,DNS:{name},DNS:localhost,"
-                   f"IP:127.0.0.1,IP:{ip}\n"
-                   "basicConstraints=critical,CA:FALSE\n"
-                   "keyUsage=digitalSignature,keyEncipherment\n"
-                   "extendedKeyUsage=serverAuth\n")
-    cmds=[["openssl","req","-x509","-newkey","rsa:2048","-keyout",str(ROOT/"ca-key.pem"),
-           "-out",str(ROOT/"ca.pem"),"-days","3650","-nodes","-subj","/CN=KirraNAS CA",
-           "-addext","basicConstraints=critical,CA:TRUE",
-           "-addext","keyUsage=critical,keyCertSign,cRLSign"],
-          ["openssl","req","-newkey","rsa:2048","-keyout",str(ROOT/"key.pem"),
-           "-out",str(ROOT/"leaf.csr"),"-nodes","-subj","/CN=kirranas"],
-          ["openssl","x509","-req","-in",str(ROOT/"leaf.csr"),"-CA",str(ROOT/"ca.pem"),
-           "-CAkey",str(ROOT/"ca-key.pem"),"-CAcreateserial","-out",str(ROOT/"cert.pem"),
-           "-days","825","-extfile",str(ext)]]
-    for cmd in cmds:
-        subprocess.run(cmd,capture_output=True,timeout=120)
-    for f in ("ca-key.pem","key.pem"):
-        try: (ROOT/f).chmod(0o600)
-        except Exception: pass
+    try:
+        ext.write_text(f"subjectAltName={sans}\n"
+                       "basicConstraints=critical,CA:FALSE\n"
+                       "keyUsage=digitalSignature,keyEncipherment\n"
+                       "extendedKeyUsage=serverAuth\n")
+        cmds=[]
+        if not ((ROOT/"ca.pem").exists() and (ROOT/"ca-key.pem").exists()):
+            cmds.append(["openssl","req","-x509","-newkey","rsa:2048",
+                "-keyout",str(ROOT/"ca-key.pem"),"-out",str(ROOT/"ca.pem"),
+                "-days","3650","-nodes","-subj","/CN=KirraNAS CA",
+                "-addext","basicConstraints=critical,CA:TRUE",
+                "-addext","keyUsage=critical,keyCertSign,cRLSign"])
+        cmds += [["openssl","req","-newkey","rsa:2048","-keyout",str(ROOT/"key.pem"),
+                  "-out",str(ROOT/"leaf.csr"),"-nodes","-subj","/CN=kirranas"],
+                 ["openssl","x509","-req","-in",str(ROOT/"leaf.csr"),
+                  "-CA",str(ROOT/"ca.pem"),"-CAkey",str(ROOT/"ca-key.pem"),
+                  "-CAcreateserial","-out",str(ROOT/"cert.pem"),
+                  "-days","825","-extfile",str(ext)]]
+        for cmd in cmds:
+            r=subprocess.run(cmd,capture_output=True,text=True,timeout=120)
+            if r.returncode!=0:
+                print(f"KirraNAS TLS: {' '.join(cmd[:2])} failed: "
+                      f"{(r.stderr or r.stdout).strip()[:300]}",file=sys.stderr)
+        if not _tls_pair_ok():
+            # Last resort: plain self-signed leaf so portal is still HTTPS.
+            r=subprocess.run(["openssl","req","-x509","-newkey","rsa:2048",
+                "-keyout",str(ROOT/"key.pem"),"-out",str(ROOT/"cert.pem"),
+                "-days","825","-nodes","-subj","/CN=kirranas",
+                "-addext",f"subjectAltName={sans}"],
+                capture_output=True,text=True,timeout=120)
+            if r.returncode!=0:
+                print("KirraNAS TLS: self-signed fallback failed: "
+                      f"{(r.stderr or r.stdout).strip()[:300]}",file=sys.stderr)
+            elif not (ROOT/"ca.pem").exists():
+                # Bundles mount ca.pem as trust anchor; leaf is its own CA here.
+                (ROOT/"ca.pem").write_bytes((ROOT/"cert.pem").read_bytes())
+        for f in ("ca-key.pem","key.pem"):
+            try: (ROOT/f).chmod(0o600)
+            except Exception: pass
+        if _tls_pair_ok():
+            print("KirraNAS TLS: certificate ready (HTTPS portal)",file=sys.stderr)
+        else:
+            print("KirraNAS TLS: WARNING no valid certificate — portal will "
+                  "start on HTTP. Check openssl is installed and "
+                  f"{ROOT} is writable, then restart kirranas.",file=sys.stderr)
+    except Exception as e:
+        print(f"KirraNAS TLS: generation error: {e}",file=sys.stderr)
 
 def update_hosts():
     """Keep /etc/hosts hostname entry pointing at the current LAN IP,

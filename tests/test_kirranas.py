@@ -343,3 +343,41 @@ class BundleInstallJobTest(unittest.TestCase):
     def test_unknown_bundle_no_job(self):
         r = app.start_bundle_install("nope")
         self.assertFalse(r["ok"]); self.assertNotIn("job", r)
+
+
+class TlsTests(unittest.TestCase):
+    """ISO installs strip certs; first boot must come up HTTPS, and a
+    partial generation (ca.pem only) must self-heal, not stay HTTP."""
+
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self._root, self._demo = app.ROOT, app.DEMO
+        app.ROOT = Path(self._tmp.name)
+        app.DEMO = False
+
+    def tearDown(self):
+        app.ROOT, app.DEMO = self._root, self._demo
+        self._tmp.cleanup()
+
+    def test_fresh_install_generates_https_pair(self):
+        app.ensure_tls()
+        self.assertTrue(app._tls_pair_ok())
+        self.assertTrue((app.ROOT / "ca.pem").exists())
+
+    def test_ca_only_partial_state_self_heals(self):
+        app.ensure_tls()
+        (app.ROOT / "cert.pem").unlink()
+        (app.ROOT / "key.pem").unlink()
+        self.assertFalse(app._tls_pair_ok())
+        app.ensure_tls()
+        self.assertTrue(app._tls_pair_ok())
+
+    def test_banner_and_installer_say_https(self):
+        root = Path(__file__).resolve().parent.parent
+        banner = (root / "scripts/kirranas-banner.sh").read_text()
+        self.assertIn("$SCHEME://$ip:8768", banner)
+        self.assertNotIn("http://$ip:8768", banner)
+        install = (root / "install.sh").read_text()
+        self.assertIn("https://$IP:$PORT", install)
+        self.assertNotIn("http://$IP:$PORT", install)

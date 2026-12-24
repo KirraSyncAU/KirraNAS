@@ -90,7 +90,9 @@ mkdir -p "$MNT/opt/kirranas"
 touch "$MNT/opt/kirranas/.first-boot"
 rm -f "$MNT/opt/kirranas/config.json" "$MNT/opt/kirranas/cert.pem" \
       "$MNT/opt/kirranas/key.pem" "$MNT/opt/kirranas/ca.pem" \
-      "$MNT/opt/kirranas/ca-key.pem" "$MNT/opt/kirranas/oidc-key.pem"
+      "$MNT/opt/kirranas/ca-key.pem" "$MNT/opt/kirranas/oidc-key.pem" \
+      "$MNT/opt/kirranas/leaf.csr" "$MNT/opt/kirranas/leaf.ext" \
+      "$MNT/opt/kirranas/ca.srl"
 
 echo "==> Installing bootloader (UEFI + BIOS)"
 for d in dev dev/pts proc sys run; do

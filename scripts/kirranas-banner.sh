@@ -5,6 +5,9 @@
 VERSION="$(cat /opt/kirranas/VERSION 2>/dev/null || echo 0.2.1)"
 HOST="$(hostname 2>/dev/null || echo kirranas)"
 IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | grep -v '^127\.' || true)"
+# Portal is HTTPS once its certificate exists (generated on first start);
+# only claim http if generation has not happened/failed.
+if [ -f /opt/kirranas/cert.pem ] && [ -f /opt/kirranas/key.pem ]; then SCHEME=https; else SCHEME=http; fi
 OS_NAME=""
 if [ -r /etc/os-release ]; then
   OS_NAME="$(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release | head -1)"
@@ -31,16 +34,16 @@ ART
   if [ -n "$IPS" ]; then
     for ip in $IPS; do
       echo "    💡   IP Address: $ip"
-      echo "    🌍   Web Portal: http://$ip:8768/"
+      echo "    🌍   Web Portal: $SCHEME://$ip:8768/"
     done
   else
     echo "    💡   IP Address: waiting for network/DHCP"
-    echo "    🌍   Web Portal: http://$HOST.local:8768/"
+    echo "    🌍   Web Portal: $SCHEME://$HOST.local:8768/"
   fi
   echo ""
   echo "  Sign in with your OS user (root or a sudo user), or the portal"
   echo "  admin account created on first open. No default password."
-  echo "  LAN only — do not port-forward 8768 without SSL."
+  echo "  LAN only — do not port-forward 8768; use Remote Access (Tailscale/Cloudflare) instead."
   echo "  ----------------------------------------------------------------"
   echo ""
 }

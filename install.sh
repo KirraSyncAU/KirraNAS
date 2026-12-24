@@ -47,7 +47,7 @@ Options:
   -h, --help      This help
 
 Environment: KIRRA_INSTALL_DIR, KIRRA_SERVICE_USER, KIRRA_BRANCH
-Dashboard:   http://<host>:$PORT/  (LAN only - do not port-forward)
+Dashboard:   https://<host>:$PORT/  (LAN only - do not port-forward)
 EOF
 }
 
@@ -250,7 +250,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   run systemctl restart "$APP"
   if [ "$DRY_RUN" = 0 ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; then break; fi
+      if curl -kfsS -o /dev/null "https://127.0.0.1:$PORT/" 2>/dev/null; then break; fi
       sleep 1
     done
   fi
@@ -332,12 +332,12 @@ fi
 cat <<EOF
 
 $APP_NAME installed.
-  Dashboard : http://$IP:$PORT/
+  Dashboard : https://$IP:$PORT/  (self-signed certificate - accept the browser warning once)
   Service   : systemctl status $APP
   Logs      : journalctl -u $APP -f
   Update    : re-run this installer (config/state are preserved)
   Uninstall : sudo bash install.sh --uninstall
 
 Sign in with your OS user (root or a sudo user), or create a portal admin on first open.
-WARNING: LAN only - never port-forward port $PORT without SSL.
+LAN only - never port-forward port $PORT; use the Remote Access wizard instead.
 EOF
