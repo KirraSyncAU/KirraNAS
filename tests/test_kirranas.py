@@ -439,3 +439,20 @@ class DialogWindowTests(unittest.TestCase):
         for need in ("function kirraDialog", "kirraConfirm", "kirraAlert",
                      "kirraLoginDialog", "dlgwin", "Type the full snapshot name"):
             self.assertIn(need, src)
+
+
+class FolderUploadTests(unittest.TestCase):
+    """Rasel 25 Dec: dragging a folder must upload folder + contents."""
+    def test_safe_relpath_keeps_structure(self):
+        self.assertEqual(str(app.safe_relpath("Photos/2026/a.jpg")),
+                         "Photos/2026/a.jpg")
+        self.assertEqual(str(app.safe_relpath("a\\b\\c.txt")), "a/b/c.txt")
+    def test_safe_relpath_rejects_traversal(self):
+        for bad in ("../etc/passwd", "/abs/x", "a/../../b", "", ".."):
+            self.assertIsNone(app.safe_relpath(bad), bad)
+    def test_folder_drag_engine_present(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("webkitGetAsEntry", "createReader", "readEntries",
+                     "webkitdirectory", "webkitRelativePath",
+                     "fm-upload", "relpath", "Upload folder"):
+            self.assertIn(need, src)
