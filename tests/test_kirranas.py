@@ -310,6 +310,9 @@ class KirraNVRTests(unittest.TestCase):
         self.assertEqual(app.gate_app("kirranvr")["sso_path"], "/oidc/login")
         compose = app.bundle_compose("kirranvr")
         self.assertIn("KirraNVR", compose); self.assertIn("network_mode: host", compose)
+    def test_record_quality_ui(self):
+        for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
+            self.assertIn(tok, app.PAGE if hasattr(app,"PAGE") else open(app.__file__).read())
     def test_gate_icons_relevant_not_letter(self):
         # Rasel 25 Dec: gatekeeper shows relevant app icon, not letter K
         expect={"kirranvr":"cctv","nextcloud-onlyoffice":"briefcase",

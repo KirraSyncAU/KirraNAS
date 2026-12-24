@@ -4984,7 +4984,7 @@ def nvr_action(form, role="admin"):
         cam={"id":secrets.token_hex(4),"name":name,"brand":form.get("brand",["Generic RTSP"])[0],
              "ip":form.get("ip",[""])[0],"main_rtsp":main,"sub_rtsp":form.get("sub_rtsp",[""])[0],
              "username":form.get("username",[""])[0],"password":form.get("password",[""])[0],
-             "record_mode":"always","retention_days":nvr.get("retention_days",14),
+             "record_mode":"always","record_quality":"original","retention_days":nvr.get("retention_days",14),
              "schedule_hours":list(range(24)),"detect":{"motion":True,"person":False,"vehicle":False}}
         nvr["cameras"].append(cam)
         if not DEMO: save_json(CONFIG_PATH,cfg)
@@ -4999,6 +4999,8 @@ def nvr_action(form, role="admin"):
             if c["id"]==form.get("id",[""])[0]:
                 mode=form.get("record_mode",["always"])[0]
                 c["record_mode"]=mode if mode in ("always","schedule","motion","off") else "always"
+                qual=form.get("record_quality",["original"])[0]
+                c["record_quality"]=qual if qual in ("original","h265","web720") else "original"
                 try: c["retention_days"]=max(1,min(365,int(form.get("retention_days",["14"])[0])))
                 except ValueError: pass
                 hours=form.get("schedule_hours",[""])[0]
@@ -5993,6 +5995,7 @@ if(q('#nvrDiscover')){let nvrDevs=[];
   q('#nvrWebhook').value=(s.alerts||{}).webhook||'';q('#nvrEmail').value=(s.alerts||{}).email||'';
   q('#nvrCams').innerHTML=s.cameras.length?s.cameras.map(c=>'<div class=card><b>📷 '+escHtml(c.name)+'</b> <span class=muted>'+escHtml(c.brand)+' · '+escHtml(c.main_rtsp)+'</span>'+
    '<div class=btnrow><label>Record</label><select id=nvrMode-'+c.id+'>'+['always','schedule','motion','off'].map(m=>'<option '+(c.record_mode==m?'selected':'')+'>'+m+'</option>').join('')+'</select>'+
+   '<label>Quality</label><select id=nvrQual-'+c.id+' onchange="nvrQualHelp(\''+c.id+'\')">'+[['original','Original copy (best quality) — ~15–25 GB/day'],['h265','H.265 compressed (save space) — ~6–14 GB/day'],['web720','Web 720p (smallest, plays everywhere) — ~3–7 GB/day']].map(o=>'<option value='+o[0]+' '+((c.record_quality||'original')==o[0]?'selected':'')+'>'+o[1]+'</option>').join('')+'</select>'+
    '<label>Keep days</label><input id=nvrRet-'+c.id+' type=number value='+c.retention_days+' style=width:70px>'+
    '<label><input type=checkbox id=nvrMot-'+c.id+' '+(c.detect.motion?'checked':'')+'> motion</label>'+
    '<label><input type=checkbox id=nvrPer-'+c.id+' '+(c.detect.person?'checked':'')+'> person AI</label>'+
@@ -6000,7 +6003,9 @@ if(q('#nvrDiscover')){let nvrDevs=[];
    '<button onclick="nvrSaveCam(\''+c.id+'\')">Save schedule</button>'+
    '<button class=ghost onclick="nvrDelCam(\''+c.id+'\')">Remove</button><span class=muted>PTZ: ◀ ▲ ▼ ▶ ⌂ (ONVIF PTZ phase 2, full controls in bundle)</span></div>'+
    '<div class=btnrow>'+[...Array(24).keys()].map(h=>'<button class=ghost style="padding:4px 7px;'+(c.schedule_hours.includes(h)?'background:#e8b64c;color:#17102b;font-weight:700':'')+'" onclick="this.dataset.on=this.dataset.on?\'\':1;this.style.background=this.dataset.on?\'#e8b64c\':\'\'" data-h='+h+' data-on='+(c.schedule_hours.includes(h)?1:'')+'>'+h+'</button>').join('')+'</div>'+
-   '<div class=muted>Schedule hours (schedule mode only)</div></div>').join(''):'No cameras yet — press Discover above.';};
+   '<div class=muted id=nvrQualHelp-'+c.id+'></div>'+
+   '<div class=muted>Schedule hours (schedule mode only) · quality applies in the KirraNVR bundle recording engine; changing it there restarts recording. Estimates per camera, always recording, vary with motion.</div></div>').join(''):'No cameras yet — press Discover above.';
+  s.cameras.forEach(c=>nvrQualHelp(c.id));};
  let nvrRecs=[],nvrPbIdx=-1;
  const nvrPlay=(i,offset)=>{if(i<0||i>=nvrRecs.length)return;nvrPbIdx=i;const r=nvrRecs[i],v=q('#nvrPlayer');
   v.src=r.url;q('#nvrNowPlaying').textContent='▶ '+r.camera+' — '+r.date+' '+r.time+' ('+r.size_mb+' MB)';
@@ -6027,8 +6032,10 @@ if(q('#nvrDiscover')){let nvrDevs=[];
  q('#nvrPbToggle').onclick=()=>{const v=q('#nvrPlayer');if(!v.src&&nvrRecs.length){nvrPlay(nvrRecs.length-1);return;}v.paused?v.play():v.pause();};
  q('#nvrPlayer').onended=()=>nvrPlay(nvrPbIdx+1);
  loadNvrPlayback();
+ window.nvrQualHelp=id=>{const el=q('#nvrQualHelp-'+id),sel=q('#nvrQual-'+id);if(!el||!sel)return;
+  el.textContent={'original':'🎞️ Original copy: camera stream copied as-is, no recompression, almost no CPU, best evidence quality. Storage estimate ~15–25 GB/day per 1080p camera (default).','h265':'🎞️ H.265 compressed: full resolution, much smaller, near-original detail. Uses NAS CPU; some older browsers/players cannot play H.265. Storage estimate ~6–14 GB/day per camera.','web720':'🎞️ Web 720p: 720p H.264 web-embed quality, smallest files, plays in every browser, less detail for faces/plates. Storage estimate ~3–7 GB/day per camera.'}[sel.value]||'';};
  window.nvrSaveCam=async id=>{const hours=[...document.querySelectorAll('#nvrCams [data-h]')].filter(e=>e.dataset.on).map(e=>e.dataset.h).join(',');
-  const r=await post('/api/nvr',{action:'update',id,record_mode:q('#nvrMode-'+id).value,retention_days:q('#nvrRet-'+id).value,
+  const r=await post('/api/nvr',{action:'update',id,record_mode:q('#nvrMode-'+id).value,record_quality:q('#nvrQual-'+id).value,retention_days:q('#nvrRet-'+id).value,
    schedule_hours:hours,detect_motion:q('#nvrMot-'+id).checked?'1':'0',detect_person:q('#nvrPer-'+id).checked?'1':'0',
    detect_vehicle:q('#nvrVeh-'+id).checked?'1':'0'});toast(r.message||r.error||'');loadNvr();};
  window.nvrDelCam=async id=>{if(await kirraConfirm('Remove camera?','The camera stops recording and leaves the live view. Existing recordings are kept on disk.','Remove camera',true,'📷')){await post('/api/nvr',{action:'delete',id});loadNvr();}};
