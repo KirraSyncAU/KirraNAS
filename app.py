@@ -3588,6 +3588,9 @@ def bundle_compose(bundle_id):
 """
     if bundle_id=="kirranvr":
         host=lan_ip()
+        # /etc/localtime mount: segment filenames/schedule use NAS local
+        # time, matching the date picker (container default UTC broke
+        # full-day/summary date matching, Rasel 25 Dec 2026).
         # Register the SSO client AND its redirect URI for this host up
         # front; gate/authorize self-heal it later if config is lost or
         # the NAS address changes (invalid_client, Rasel 25 Dec 2026).
@@ -3603,7 +3606,7 @@ def bundle_compose(bundle_id):
       - KIRRANVR_OIDC_CLIENT_ID={client['client_id']}
       - KIRRANVR_OIDC_CLIENT_SECRET={client['client_secret']}
       - KIRRANVR_OIDC_CA_FILE=/kirranas-ca.pem
-    volumes: [\"./data:/opt/kirranvr-data\",\"/srv:/srv\",\"/mnt:/mnt\",\"/home:/home\",\"/opt/kirranas/ca.pem:/kirranas-ca.pem:ro\"]
+    volumes: [\"./data:/opt/kirranvr-data\",\"/srv:/srv\",\"/mnt:/mnt\",\"/home:/home\",\"/opt/kirranas/ca.pem:/kirranas-ca.pem:ro\",\"/etc/localtime:/etc/localtime:ro\"]
     restart: unless-stopped
 """
     return None

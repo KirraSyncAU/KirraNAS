@@ -310,6 +310,7 @@ class KirraNVRTests(unittest.TestCase):
         self.assertEqual(app.gate_app("kirranvr")["sso_path"], "/oidc/login")
         compose = app.bundle_compose("kirranvr")
         self.assertIn("KirraNVR", compose); self.assertIn("network_mode: host", compose)
+        self.assertIn("/etc/localtime:/etc/localtime:ro", compose)
     def test_record_quality_ui(self):
         for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
             self.assertIn(tok, app.PAGE if hasattr(app,"PAGE") else open(app.__file__).read())
