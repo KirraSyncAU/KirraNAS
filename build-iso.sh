@@ -98,11 +98,11 @@ lb config --distribution "$DIST" --architectures "$ARCH" \
 # build against trixie. These symlinks point at the trixie locations inside
 # the chroot and are dereferenced there by lb_binary_syslinux. isolinux 6.x
 # also needs ldlinux.c32 beside isolinux.bin at boot time.
-cat > config/bootloaders/isolinux/isolinux.cfg <<'EOF'
+cat > config/bootloaders/isolinux/isolinux.cfg <<EOF
 include live.cfg
 default live-$ARCH
 prompt 0
-timeout 50
+timeout 100
 EOF
 # NB: @FLAVOUR@ expands empty under live-build 3.0, so hardcode amd64
 # (the only architecture this script builds) to match isolinux.cfg default.
@@ -287,8 +287,19 @@ if [ "$UEFI" = 1 ] && [ "$ARCH" = amd64 ]; then
     [ -n "$KERNEL" ] && [ -n "$INITRD" ] || { echo "kernel/initrd not found in ISO" >&2; exit 1; }
     mkdir -p "$EFIWORK/iso/EFI/BOOT" "$EFIWORK/grub"
     cat > "$EFIWORK/grub/grub.cfg" <<GRUBCFG
-set timeout=5
+set timeout=10
 set default=0
+# Standalone GRUB starts with root=(memdisk) (the embedded config), so
+# /live/vmlinuz is NOT found until root is pointed at the ISO volume.
+# Search by volume label (set via xorriso -volid KIRRANAS below), with a
+# file-search fallback for USB/dd boots where the label may differ.
+insmod part_gpt
+insmod part_msdos
+insmod iso9660
+search --no-floppy --set=root --label KIRRANAS
+if [ -z "\$root" ] || [ "\$root" = "memdisk" ]; then
+  search --no-floppy --set=root --file /$KERNEL
+fi
 menuentry "Live KirraNAS (amd64)" {
   linux /$KERNEL boot=live config quiet
   initrd /$INITRD
