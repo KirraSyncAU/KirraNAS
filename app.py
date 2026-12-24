@@ -3616,7 +3616,7 @@ def nvr_suggest(dev):
     if dev.get("source","").startswith("onvif"): cands.append((NVR_PROFILES[5],88,"ONVIF WS-Discovery reply"))
     if 37777 in ports: cands.append((NVR_PROFILES[1],82,"port 37777 open"))
     if 8000 in ports: cands.append((NVR_PROFILES[0],80,"port 8000 open"))
-    if 2020 in ports: cands.append((NVR_PROFILES[4],78,"port 2020 open"))
+    if 2020 in ports or 8800 in ports: cands.append((NVR_PROFILES[4],80,"Tapo ports 2020/8800 open"))
     rtsp_port=dev.get("rtsp_port") or next((x for x in (554,8554,10554,5544,7070,7447,2020) if x in ports),None)
     if rtsp_port: cands.append((NVR_PROFILES[6],65,f"RTSP port {rtsp_port} open"))
     out=[]; seen=set()
@@ -3686,23 +3686,24 @@ def nvr_discover(cidr=""):
             RTSP=(554,8554,10554,5544,7070,7447,2020)
             def _rtsp(ip,port):
                 try:
-                    with _s.create_connection((ip,port),timeout=1.0) as sk:
-                        sk.sendall(f"OPTIONS rtsp://{ip}:{port}/ RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
+                    with _s.create_connection((ip,port),timeout=2.5) as sk:
+                        sk.sendall(f"OPTIONS rtsp://{ip}:{port}/stream1 RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: KirraNVR\r\n\r\n".encode())
                         return "RTSP" in sk.recv(1024).decode("utf-8","ignore")
                 except OSError: return False
             def _check(ip):
                 ports=[]
-                for port in RTSP+(80,443,8000,8080,8081,8899,37777,34567,88,6036):
-                    try:
-                        with _s.create_connection((ip,port),timeout=0.35): ports.append(port)
-                    except OSError: pass
+                for port in RTSP+(80,443,8000,8080,8081,8899,37777,34567,88,6036,8800):
+                    for _att in range(2 if port in (554,2020,8800) else 1):
+                        try:
+                            with _s.create_connection((ip,port),timeout=1.2): ports.append(port); break
+                        except OSError: pass
                 if not ports: return None
                 rtsp_ok=[p for p in RTSP if p in ports and _rtsp(ip,p)]
-                if not rtsp_ok and not ({37777,34567,8000,8899,6036,2020,7447} & set(ports)): return None
+                if not rtsp_ok and not ({37777,34567,8000,8899,6036,2020,7447,8800} & set(ports)): return None
                 return {"ip":ip,"source":"scan","ports":ports,"name":"","hostname":"","title":"",
                         "rtsp_responds":bool(rtsp_ok),
                         "rtsp_port":rtsp_ok[0] if rtsp_ok else next((p for p in RTSP if p in ports),554)}
-            with _TPE(max_workers=64) as ex:
+            with _TPE(max_workers=48) as ex:
                 for dev in ex.map(_check,hosts):
                     if dev:
                         if dev["ip"] in found: found[dev["ip"]].update({k:v for k,v in dev.items() if v})
