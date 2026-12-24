@@ -25,6 +25,11 @@ Alternatives are **not** AD replacements:
 | 389 Directory Server | ❌ | ❌ | LDAP backend (FreeIPA's) |
 | OpenLDAP | ❌ | ❌ | LDAP store only |
 
+**32-bit:** Directory & Domain is included in NAS-only mode — Samba AD DC
+(`samba-ad-dc`, `krb5-user`, `winbind`, `ldb-tools`) is a native package,
+no Docker required, so an old 32-bit PC can be the domain controller.
+The curl installer and both ISOs (amd64 + i386) install these packages.
+
 Product shape is Zentyal-style (friendly web admin over Samba AD + DNS/NTP),
 implemented clean-room in KirraNAS. Upstream Samba is credited, never forked.
 

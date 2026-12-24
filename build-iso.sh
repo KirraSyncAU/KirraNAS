@@ -57,7 +57,7 @@ log "Writing live-build config in $WORK"
 if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] mkdir -p $WORK/config/{package-lists,hooks/live,includes.chroot/opt/kirranas}"
   echo "[dry-run] lb config --distribution $DIST --architectures $ARCH --binary-images iso-hybrid (UEFI=$UEFI installer=$INSTALLER)"
-  echo "[dry-run] packages: python3 samba nfs rclone $([ "$ARCH" = amd64 ] && echo docker.io docker-compose || echo '(no Docker on 32-bit)')"
+  echo "[dry-run] packages: python3 samba samba-ad-dc krb5-user nfs rclone $([ "$ARCH" = amd64 ] && echo docker.io docker-compose || echo '(no Docker on 32-bit)')"
   echo "[dry-run] hook: copy KirraNAS to /opt/kirranas, enable kirranas.service (port 8768)"
   echo "[dry-run] lb build  ->  $OUT"
   exit 0
@@ -136,6 +136,10 @@ python3
 python3-cryptography
 openssh-server
 samba
+samba-ad-dc
+krb5-user
+winbind
+ldb-tools
 nfs-kernel-server
 nfs-common
 smbclient

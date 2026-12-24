@@ -396,7 +396,7 @@ Status is readable by all users; changes are admin only. Full guide: docs/REMOTE
 *NAS-only mode desktop — no Docker/App Store on 32-bit*
 
 On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:
-- **Available:** users, disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.
+- **Available:** users, Directory & Domain (Active Directory — Samba AD DC runs natively on 32-bit, no Docker needed), disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.
 - **Hidden:** App Store, bundles, Docker, alternative panels.
 Everything else — including SSO identity for other machines — works the same. Perfect second life for an old PC.
 

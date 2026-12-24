@@ -423,6 +423,19 @@ class UserDirectoryTests(unittest.TestCase):
         r = app.directory_action(form(action="provision", domain="ad.example.com", netbios="KIRRA",
                                       password="Str0ng!Passw0rd", confirm="ad.example.com"), role="admin")
         self.assertTrue(r["ok"], r)
+    def test_directory_available_in_nas_only_32bit(self):
+        # Rasel 25 Dec: 32-bit NAS-only must include AD functions.
+        root = Path(__file__).resolve().parent.parent
+        src = (root / "app.py").read_text()
+        self.assertIn("data-win=directory", src)  # dock unconditional
+        self.assertIn("Directory & Domain", app.NAS_ONLY_MSG)
+        for f in ("install.sh", "build-iso.sh"):
+            s = (root / f).read_text()
+            for pkg in ("samba-ad-dc", "krb5-user", "winbind", "ldb-tools"):
+                self.assertIn(pkg, s, f"{pkg} missing in {f}")
+        # directory_action itself is not NAS-only gated
+        import inspect
+        self.assertNotIn("nas_only", inspect.getsource(app.directory_action))
     def test_directory_demo_status(self):
         st = app.directory_status()
         self.assertTrue(st["provisioned"]); self.assertIn("Administrator", st["users"])
