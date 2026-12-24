@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 400" role="img" aria-label="PikiStudio — free open-source video editor for phone and computer">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#17102b"/>
+      <stop offset="60%" stop-color="#0a0712"/>
+      <stop offset="100%" stop-color="#2a1454"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="52%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="400" fill="url(#bg)"/>
+  <!-- logo mark -->
+  <g transform="translate(56,56) scale(0.5625)">
+    <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#tile)"/>
+    <rect x="104" y="96" width="304" height="240" rx="36" fill="#0a0712"/>
+    <g fill="#facc15">
+      <rect x="128" y="122" width="26" height="34" rx="8"/>
+      <rect x="128" y="176" width="26" height="34" rx="8"/>
+      <rect x="128" y="230" width="26" height="34" rx="8"/>
+      <rect x="358" y="122" width="26" height="34" rx="8"/>
+      <rect x="358" y="176" width="26" height="34" rx="8"/>
+      <rect x="358" y="230" width="26" height="34" rx="8"/>
+    </g>
+    <path d="M222 152 L322 216 L222 280 Z" fill="#ffffff" stroke="#ffffff" stroke-width="18" stroke-linejoin="round"/>
+    <rect x="104" y="368" width="304" height="30" rx="15" fill="#0a0712"/>
+    <rect x="104" y="368" width="188" height="30" rx="15" fill="#ffffff" fill-opacity="0.92"/>
+    <rect x="104" y="416" width="304" height="30" rx="15" fill="#0a0712" fill-opacity="0.82"/>
+    <rect x="104" y="416" width="118" height="30" rx="15" fill="#fde047"/>
+    <rect x="286" y="356" width="10" height="102" rx="5" fill="#ffffff"/>
+    <circle cx="291" cy="356" r="14" fill="#ffffff"/>
+  </g>
+  <!-- wordmark -->
+  <text x="392" y="168" font-family="Arial, Helvetica, sans-serif" font-size="96" font-weight="800" fill="url(#word)">PikiStudio</text>
+  <text x="396" y="228" font-family="Arial, Helvetica, sans-serif" font-size="34" fill="#e9e4f5">Free open-source video editor</text>
+  <text x="396" y="274" font-family="Arial, Helvetica, sans-serif" font-size="28" fill="#b8add4">Phone &amp; computer · timeline · filters · chroma key · MP4 export</text>
+  <text x="396" y="330" font-family="Arial, Helvetica, sans-serif" font-size="24" fill="#8f83b3">Concept and creation: Arib Mahmud · A KirraSyncAU project</text>
+</svg>

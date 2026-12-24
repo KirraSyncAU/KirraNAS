@@ -87,7 +87,7 @@ All screenshots use demo/sample data.
 
 ![App Store with single sign-on](docs/screenshot-appstore.svg)
 
-*App Store + zero-config bundles: KirraOffice (Nextcloud + OnlyOffice), KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand — SSO prewired, admin role carried through, no per-app passwords.*
+*App Store + zero-config bundles: KirraOffice (Nextcloud + OnlyOffice), KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand — SSO prewired, admin role carried through, no per-app passwords. Plus built-in PikiStudio video editor (by Arib Mahmud): zero setup, no Docker, NAS media import + project/video save behind your KirraNAS login.*
 
 ![KirraBackup and Sync](docs/screenshot-backup.svg)
 

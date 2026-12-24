@@ -173,6 +173,7 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 
 *App Store — zero-config bundles with KirraNAS SSO*
 
+- **Built-in apps:** PikiStudio video editor — zero setup, no Docker, opens behind your KirraNAS login (see its topic).
 - **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.
 - **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
 - Installs can take a few minutes (image downloads). Green dot on the Desktop = running.
@@ -191,6 +192,28 @@ Clicking an installed app opens a choice page with the app icon:
 - **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.
 This gives flexibility: family uses KirraNAS login, guests can use app accounts.
 - Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience.
+
+
+### PikiStudio (video editor)
+
+PikiStudio is a free, open-source video editor (concept and creation:
+Arib Mahmud) built into KirraNAS — no Docker install, no setup, no
+separate account, and it works in 32-bit NAS-only mode too.
+1. Open **Installed Apps → PikiStudio** (or its App Store card) →
+   **Continue with KirraNAS**. The editor opens at
+   `https://<your-nas>:8768/apps/pikistudio/` signed in as you.
+   Opening that address directly asks for your KirraNAS login first.
+2. **Import from NAS** (Media tab or the NAS button): browse your home
+   folder, pools, mounts and shares you have permission for, tap a
+   video/photo/audio file to add it to the timeline.
+3. **Save project to NAS** writes `<project>.pikistudio.json` to a
+   folder you pick. **Export → KirraNAS** destination saves the
+   rendered MP4/WebM/PNG to a chosen NAS folder and shows the exact
+   saved path. Rendering happens in your browser; only the finished
+   file is uploaded to the NAS.
+- Normal users see only their own home folder; share read-only rules
+  are honoured. Saved files belong to your user and appear in File
+  Manager and shares like any other NAS file.
 
 
 ### KirraOffice (documents & files)

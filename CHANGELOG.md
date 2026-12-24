@@ -1,5 +1,19 @@
 # KirraNAS OS changelog
 
+## 0.3.3 — PikiStudio built-in video editor (25 Dec 2026)
+- PikiStudio v0.5.0 (concept and creation: Arib Mahmud) is a built-in
+  KirraNAS app: App Store card + Installed Apps, zero-setup install
+  (no Docker/native service, works in 32-bit NAS-only mode), served
+  by the portal at `/apps/pikistudio/` behind the KirraNAS login;
+  `/gate/pikistudio` offers Continue with KirraNAS and direct access
+  redirects to the KirraNAS login and back — no separate account
+- NAS media picker in the editor: browse home/pools/mounts/shares via
+  permission-respecting `/api/pikistudio/*` endpoints (own home only
+  for normal users, share read/write rules honoured), import media
+  with progress; save project (`.pikistudio.json`) and exported
+  video/PNG to a chosen NAS folder with progress + saved path shown;
+  uploads are atomic and owned by the signed-in user
+
 ## 0.3.2 — gatekeeper, remote access, help (24 Dec 2026)
 - Gatekeeper landing page for every app: Continue with KirraNAS
   (OIDC SSO, NAS home/pools/shares visible) or Continue with app

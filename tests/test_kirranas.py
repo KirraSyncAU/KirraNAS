@@ -938,3 +938,75 @@ class TestNativeInstallChoice(unittest.TestCase):
         for tok in ("Install native (OS)","Install Docker","mode='+encodeURIComponent(mode)",
                     "works on 32-bit"):
             self.assertIn(tok,src)
+
+class PikiStudioTests(unittest.TestCase):
+    def test_builtin_bundle_gate_and_modes(self):
+        b=[x for x in app.BUNDLES if x["id"]=="pikistudio"]
+        self.assertEqual(len(b),1); self.assertTrue(b[0].get("builtin"))
+        self.assertIn("Arib Mahmud",b[0]["description"])
+        g=app.gate_app("pikistudio"); self.assertIsNotNone(g); self.assertTrue(g["builtin"])
+        self.assertEqual(app.gate_url(g,"192.168.1.10","sso"),"/apps/pikistudio/")
+        self.assertEqual(app.gate_url(g,"192.168.1.10","app"),"/apps/pikistudio/")
+        m=app.install_modes("pikistudio")
+        self.assertEqual(m["native"],"builtin"); self.assertFalse(m["docker"])
+        self.assertTrue((app.APPS_DIR/"pikistudio"/"index.html").exists())
+        self.assertEqual((app.APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.5.0")
+    def test_dashboard_always_installed_running(self):
+        apps=app.dashboard_bundle_apps({},{},port_open=lambda p: False,running_names=set())
+        piki=[a for a in apps if a["id"]=="pikistudio"]
+        self.assertEqual(len(piki),1)
+        self.assertTrue(piki[0]["_installed"]); self.assertTrue(piki[0]["_running"])
+        self.assertEqual(piki[0]["_mode"],"builtin")
+    def test_zero_setup_install_and_action(self):
+        import tempfile
+        old=(app.DEMO,app.STATE_PATH,app.NAS_ONLY,app.audit)
+        with tempfile.TemporaryDirectory() as td:
+            app.DEMO=False; app.STATE_PATH=pathlib.Path(td)/"state.json"; app.NAS_ONLY=True; app.audit=lambda *a,**k: None
+            try:
+                r=app.start_bundle_install("pikistudio",mode="docker")
+                self.assertTrue(r["ok"],r); self.assertTrue(r.get("job"))
+                self.assertIn("built into KirraNAS",r["message"])
+                st=json.loads(app.STATE_PATH.read_text())
+                self.assertTrue(st["apps"]["pikistudio"]["installed"])
+                a=app.app_action("pikistudio","stop")
+                self.assertTrue(a["ok"]); self.assertIn("always running",a["message"])
+            finally:
+                app.DEMO,app.STATE_PATH,app.NAS_ONLY,app.audit=old
+    def test_permission_rules(self):
+        old=(app.DEMO,app.config)
+        app.DEMO=False
+        app.config=lambda: {"shares":[
+            {"name":"family","path":"/srv/family","readonly":False,"guest":False,
+             "permissions":{"users":{"alice":"rw","bob":"ro"},"groups":{}}},
+            {"name":"archive","path":"/srv/archive","readonly":True,"guest":False,
+             "permissions":{"users":{},"groups":{}}}]}
+        try:
+            # own home yes, other home no (normal user); admin yes
+            self.assertEqual(app.pikistudio_allowed("/home/alice/Videos","alice","user")[1],"")
+            self.assertIn("own home",app.pikistudio_allowed("/home/bob","alice","user")[1])
+            self.assertEqual(app.pikistudio_allowed("/home/bob","root","admin")[1],"")
+            # outside roots no
+            self.assertIn("outside",app.pikistudio_allowed("/etc","alice","admin")[1])
+            self.assertIn("outside",app.pikistudio_allowed("/srv/../etc","alice","admin")[1])
+            # share permissions
+            self.assertEqual(app.pikistudio_allowed("/srv/family/clip.mp4","alice","user",write=True)[1],"")
+            self.assertIn("read-only",app.pikistudio_allowed("/srv/family","bob","user",write=True)[1])
+            self.assertEqual(app.pikistudio_allowed("/srv/family","bob","user")[1],"")
+            self.assertIn("do not have access",app.pikistudio_allowed("/srv/family","carol","user")[1])
+            self.assertIn("read-only",app.pikistudio_allowed("/srv/archive","alice","user",write=True)[1])
+            # plain pool path allowed like File Manager
+            self.assertEqual(app.pikistudio_allowed("/srv/tank/movies","alice","user",write=True)[1],"")
+        finally:
+            app.DEMO,app.config=old
+    def test_me_and_list_demo(self):
+        old=(app.DEMO,app.config)
+        app.DEMO=True; app.config=lambda: {"shares":[]}
+        try:
+            me=app.pikistudio_me("alice","user")
+            self.assertTrue(me["ok"]); self.assertEqual(me["username"],"alice")
+            self.assertEqual(me["home"],"/home/alice")
+            self.assertIn("Arib Mahmud",me["credit"])
+            lst=app.pikistudio_list("/srv","alice","user")
+            self.assertTrue(lst["ok"]); self.assertTrue(lst["entries"])
+        finally:
+            app.DEMO,app.config=old

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="PikiStudio logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="52%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="play" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+  </defs>
+  <!-- app tile -->
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="none" stroke="#0a0712" stroke-opacity="0.18" stroke-width="6"/>
+  <!-- film frame -->
+  <rect x="104" y="96" width="304" height="240" rx="36" fill="#0a0712"/>
+  <!-- sprocket holes -->
+  <g fill="#facc15">
+    <rect x="128" y="122" width="26" height="34" rx="8"/>
+    <rect x="128" y="176" width="26" height="34" rx="8"/>
+    <rect x="128" y="230" width="26" height="34" rx="8"/>
+    <rect x="358" y="122" width="26" height="34" rx="8"/>
+    <rect x="358" y="176" width="26" height="34" rx="8"/>
+    <rect x="358" y="230" width="26" height="34" rx="8"/>
+  </g>
+  <!-- play button -->
+  <path d="M222 152 L322 216 L222 280 Z" fill="url(#play)" stroke="url(#play)" stroke-width="18" stroke-linejoin="round"/>
+  <!-- timeline tracks -->
+  <g>
+    <rect x="104" y="368" width="304" height="30" rx="15" fill="#0a0712"/>
+    <rect x="104" y="368" width="188" height="30" rx="15" fill="#ffffff" fill-opacity="0.92"/>
+    <rect x="104" y="416" width="304" height="30" rx="15" fill="#0a0712" fill-opacity="0.82"/>
+    <rect x="104" y="416" width="118" height="30" rx="15" fill="#fde047"/>
+    <!-- playhead -->
+    <rect x="286" y="356" width="10" height="102" rx="5" fill="#ffffff"/>
+    <circle cx="291" cy="356" r="14" fill="#ffffff"/>
+  </g>
+</svg>
