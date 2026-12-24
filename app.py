@@ -2780,7 +2780,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p>🌐 GitHub: <a href="https://github.com/KirraSyncAU/KirraNAS" target=_blank style="color:#e8b64c">github.com/KirraSyncAU/KirraNAS</a><br>
 📦 Releases: <a href="https://github.com/KirraSyncAU/KirraNAS/releases" target=_blank style="color:#e8b64c">github.com/KirraSyncAU/KirraNAS/releases</a><br>
 🏢 KirraSyncAU: <a href="https://github.com/KirraSyncAU" target=_blank style="color:#e8b64c">github.com/KirraSyncAU</a></p>
-<p class=muted>Built by Rasel Mahmud (KirraSyncAU) with Arizrah. Upstream apps credited in the App Store; Kirra bundles prewire, never fork.</p></template>
+<p class=muted>KirraNAS OS is a KirraSyncAU product, conceived and led by Rasel Mahmud (Founder — concept, vision, project direction) and developed by the KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants). Upstream apps credited in the App Store; Kirra bundles prewire, never fork.</p></template>
 
 <template id=tpl-profile><h2>My Profile</h2>
 <p class=muted>Signed in as <b>__USER__</b> · session via secure cookie · __HOST__</p>

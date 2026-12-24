@@ -266,3 +266,7 @@ root-only), or reset it with
 KirraPhotos (PhotoPrism bundle) default login: `admin` / `kirraphotos` —
 change it after first login in Settings → Account. Jellyfin asks you to
 create its admin in the first-run wizard.
+
+## About KirraSyncAU
+
+KirraSyncAU builds open, secure, subscription-free software. KirraNAS OS is a KirraSyncAU product, conceived and led by Rasel Mahmud (Founder — concept, vision, project direction) and developed by the KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants).
