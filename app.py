@@ -1192,13 +1192,19 @@ def _compose_oidc_secret(app_id):
         # alias target or a bundle id mapping to this client key
         folders=[key]+[b for b,k in OIDC_CLIENT_ALIASES.items() if k==key]
         for folder in folders:
-            try: text=(APPS_DIR/folder/"docker-compose.yml").read_text()
-            except Exception: continue
-            for line in text.splitlines():
-                m=re.search(r"([A-Z0-9_]*(?:CLIENT_SECRET|OIDC_SECRET|SSO_SECRET)[A-Z0-9_]*)"
-                            r"\s*[=:]\s*\"?([^\"\s]+)\"?", line)
-                if m and "${" not in m.group(2):
-                    return m.group(2).strip("'\"")
+            texts=[]
+            try: texts.append((APPS_DIR/folder/"docker-compose.yml").read_text())
+            except Exception: pass
+            for pat in (APPS_DIR/folder/"native", Path("/etc/systemd/system")):
+                try:
+                    for unit in pat.glob("*.service"): texts.append(unit.read_text())
+                except Exception: pass
+            for text in texts:
+                for line in text.splitlines():
+                    m=re.search(r"([A-Z0-9_]*(?:CLIENT_SECRET|OIDC_SECRET|SSO_SECRET)[A-Z0-9_]*)"
+                                r"\s*[=:]\s*\"?([^\"\s]+)\"?", line)
+                    if m and "${" not in m.group(2):
+                        return m.group(2).strip("'\"")
     return ""
 
 def ensure_oidc_client(app_id, redirect_uri=""):

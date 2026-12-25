@@ -174,7 +174,11 @@ def oidc_cfg():
             "redirect_uri": os.environ.get("KIRRAPHOTOS_OIDC_REDIRECT_URI", "")}
 
 def oidc_exchange(cfg, code, redirect_uri):
-    ctx = ssl.create_default_context(cafile=cfg["ca_file"]) if cfg.get("ca_file") else None
+    ca = cfg.get("ca_file") or ""
+    if ca and not Path(ca).exists():
+        for cand in ("/opt/kirranas/ca.pem", "/kirranas-ca.pem"):
+            if Path(cand).exists(): ca = cand; break
+    ctx = ssl.create_default_context(cafile=ca) if ca and Path(ca).exists() else None
     data = urlencode({"grant_type": "authorization_code", "code": code,
         "redirect_uri": redirect_uri, "client_id": cfg["client_id"],
         "client_secret": cfg.get("client_secret", "")}).encode()
@@ -704,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/health":
                 return self.send_bytes(200, json.dumps(
                     {"app": "KirraPhotos", "version": VERSION, "arch": ARCH,
-                     "features": FEATURES, "sso": bool(oidc_cfg()["issuer"]),
+                     "features": FEATURES, "sso": bool(oidc_cfg()["issuer"]), "sso_secret_set": bool(oidc_cfg()["client_secret"]), "sso_ca_exists": bool(oidc_cfg()["ca_file"] and Path(oidc_cfg()["ca_file"]).exists()),
                      "setup_done": bool(CFG.data.get("setup_done"))}).encode(), "application/json")
             if path == "/oidc/login":
                 return self.oidc_login()
@@ -865,8 +869,9 @@ class Handler(BaseHTTPRequestHandler):
         redirect_uri = cfg["redirect_uri"] or self._public_base() + "/oidc/callback"
         try:
             info = oidc_exchange(cfg, code, redirect_uri)
-        except Exception:
-            return self.login_page("KirraNAS sign-in failed — check issuer/CA.")
+        except Exception as e:
+            print(f"KirraPhotos OIDC exchange failed: {type(e).__name__}: {e}", flush=True)
+            return self.login_page(f"KirraNAS sign-in failed ({type(e).__name__}) — reinstall KirraPhotos from App Store to refresh SSO, or check issuer/CA.")
         user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
         auto_provision_sso(user)   # auto gallery, no setup wizard
         return self.redirect("/", self.new_session(user))
