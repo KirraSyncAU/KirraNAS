@@ -1543,3 +1543,15 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("Refusing: $DISK holds the live medium", sh)
         self.assertIn("sudo kirranas-install",
                       (root / "scripts/kirranas-banner.sh").read_text())
+
+    def test_install_script_no_silent_exit_and_shorthand(self):
+        # Rasel, real 32-bit NAS 25 Dec 2026: installer exited silently
+        # after he typed /dev/sda — unguarded lsblk PKNAME assignment
+        # under set -e + pipefail with stderr suppressed.
+        root = Path(__file__).resolve().parent.parent
+        sh = (root / "scripts/kirranas-install.sh").read_text()
+        self.assertNotIn('LIVE_DISK="/dev/$(lsblk', sh)
+        self.assertIn("normalize_disk", sh)          # sda shorthand
+        self.assertIn("Try again (Ctrl-C to cancel)", sh)  # retry loop
+        self.assertIn("ERROR: KirraNAS installer stopped", sh)  # ERR trap
+        self.assertIn('ERASE ${DISK#/dev/}', sh)     # ERASE sda accepted

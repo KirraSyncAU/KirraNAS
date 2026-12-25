@@ -13,27 +13,80 @@ set -euo pipefail
 progress() { echo "PROGRESS $1 $2"; }
 NONINTERACTIVE="${KIRRANAS_INSTALL_NONINTERACTIVE:-0}"
 
+# Never die silently (Rasel, real 32-bit NAS 25 Dec 2026: the installer
+# exited with no message right after he typed /dev/sda). Any unexpected
+# failure under set -e now says what happened and how to retry.
+trap 'rc=$?; echo "ERROR: KirraNAS installer stopped (exit $rc, line $LINENO)." >&2; echo "Check the messages above, fix the cause, then re-run: sudo kirranas-install" >&2; echo "If partitioning had not started above, nothing was erased." >&2' ERR
+
+# Accept "sda" as well as "/dev/sda" (and trim stray spaces).
+normalize_disk() {
+  local d="$1"
+  d="${d#"${d%%[![:space:]]*}"}"; d="${d%"${d##*[![:space:]]}"}"
+  case "$d" in
+    "") echo "" ;;
+    /dev/*) echo "$d" ;;
+    */*) echo "/dev/${d##*/}" ;;
+    *) echo "/dev/$d" ;;
+  esac
+}
+
+# Disk backing the live medium, or empty if it cannot be identified.
+# Every step is guarded: the old unguarded
+#   an unguarded lsblk PKNAME command-substitution assignment
+# killed the installer silently under set -e + pipefail whenever lsblk
+# failed on the live source (stderr was suppressed, so no message).
+live_disk() {
+  local src pk
+  src="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
+  src="${src%%\[*}"
+  case "$src" in
+    /dev/*)
+      pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)" || pk=""
+      if [ -n "$pk" ]; then echo "/dev/$pk"; else echo "$src"; fi
+      ;;
+    *) echo "" ;;
+  esac
+}
+
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo kirranas-install" >&2; exit 1; }
 
 echo "=== KirraNAS installer ==="
 echo "This installs KirraNAS (Debian + portal on :8768) to a chosen disk."
 echo "The chosen disk will be COMPLETELY ERASED. Pool/data disks you do"
 echo "not select here are not touched."
+LIVE_DISK="$(live_disk)"
+# Prints why a disk cannot be used, or nothing if it is acceptable.
+# Refuses loop/ram devices and the disk backing the live medium.
+disk_problem() {
+  if [ -z "$1" ] || [ ! -b "$1" ]; then
+    echo "Not a block device: ${2:-$1} (looked for $1). Type e.g. sda or /dev/sda."
+  else
+    case "$1" in
+      /dev/loop*|/dev/ram*) echo "Refusing live/ram device: $1" ;;
+      *)
+        if [ -n "$LIVE_DISK" ] && [ "$1" = "$LIVE_DISK" ]; then
+          echo "Refusing: $1 holds the live medium. Choose another disk."
+        fi
+        ;;
+    esac
+  fi
+}
 if [ "$NONINTERACTIVE" = "1" ]; then
-  DISK="${KIRRANAS_DISK:-}"
+  DISK="$(normalize_disk "${KIRRANAS_DISK:-}")"
+  PROBLEM="$(disk_problem "$DISK" "${KIRRANAS_DISK:-}")"
+  [ -z "$PROBLEM" ] || { echo "$PROBLEM" >&2; exit 1; }
 else
   echo
   lsblk -d -o NAME,SIZE,MODEL,SERIAL,TYPE,TRAN | grep -v loop || true
-  echo
-  read -r -p "Install to disk (e.g. /dev/sda, /dev/nvme0n1): " DISK
-fi
-[ -b "$DISK" ] || { echo "Not a block device: $DISK" >&2; exit 1; }
-case "$DISK" in /dev/loop*|/dev/ram*) echo "Refusing live/ram device." >&2; exit 1;; esac
-# Refuse the disk backing the live medium, if identifiable.
-LIVE_SRC="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
-if [ -n "$LIVE_SRC" ]; then
-  LIVE_DISK="/dev/$(lsblk -no PKNAME "$LIVE_SRC" 2>/dev/null | head -1)"
-  [ "$DISK" = "$LIVE_DISK" ] && { echo "Refusing: $DISK holds the live medium." >&2; exit 1; }
+  while :; do
+    echo
+    read -r -p "Install to disk (e.g. sda, /dev/sda, /dev/nvme0n1): " DISK_RAW \
+      || { echo "Cancelled — nothing changed." >&2; exit 1; }
+    DISK="$(normalize_disk "$DISK_RAW")"
+    PROBLEM="$(disk_problem "$DISK" "$DISK_RAW")"
+    [ -z "$PROBLEM" ] && break
+    echo "$PROBLEM Try again (Ctrl-C to cancel)." >&2
+  done
 fi
 lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS "$DISK" || true
 if [ "$NONINTERACTIVE" = "1" ]; then
@@ -43,18 +96,36 @@ if [ "$NONINTERACTIVE" = "1" ]; then
   IFS= read -r ADMIN_PW || true
   [ -n "${ADMIN_PW:-}" ] || { echo "No admin password received." >&2; exit 1; }
 else
-  echo
-  read -r -p "Type exactly: ERASE $DISK   to continue: " CONFIRM
+  CONFIRM=""
+  for _try in 1 2 3; do
+    echo
+    read -r -p "Type exactly: ERASE $DISK   to continue: " CONFIRM \
+      || { echo "Cancelled — nothing changed." >&2; exit 1; }
+    if [ "$CONFIRM" = "ERASE $DISK" ] || [ "$CONFIRM" = "ERASE ${DISK#/dev/}" ]; then
+      break
+    fi
+    echo "Confirmation mismatch — type exactly: ERASE $DISK" >&2
+    CONFIRM=""
+  done
+  [ -n "$CONFIRM" ] || { echo "Aborting, nothing changed." >&2; exit 1; }
 fi
-[ "$CONFIRM" = "ERASE $DISK" ] || { echo "Confirmation mismatch — aborting, nothing changed."; exit 1; }
+if [ "$NONINTERACTIVE" = "1" ]; then
+  if [ "$CONFIRM" != "ERASE $DISK" ] && [ "$CONFIRM" != "ERASE ${DISK#/dev/}" ]; then
+    echo "Confirmation mismatch — aborting, nothing changed." >&2; exit 1
+  fi
+fi
 if [ "$NONINTERACTIVE" != "1" ]; then
-  read -r -p "Hostname [kirranas]: " HOSTNAME_IN
+  read -r -p "Hostname [kirranas]: " HOSTNAME_IN \
+    || { echo "Cancelled — nothing changed." >&2; exit 1; }
   HOSTNAME_IN="${HOSTNAME_IN:-kirranas}"
-  read -r -p "Admin username to create (sudo, portal + SMB login) [admin]: " ADMIN_USER
+  read -r -p "Admin username to create (sudo, portal + SMB login) [admin]: " ADMIN_USER \
+    || { echo "Cancelled — nothing changed." >&2; exit 1; }
   ADMIN_USER="${ADMIN_USER:-admin}"
   while :; do
-    read -r -s -p "Password for $ADMIN_USER: " ADMIN_PW; echo
-    read -r -s -p "Repeat password: " ADMIN_PW2; echo
+    read -r -s -p "Password for $ADMIN_USER: " ADMIN_PW \
+      || { echo; echo "Cancelled — nothing changed." >&2; exit 1; }; echo
+    read -r -s -p "Repeat password: " ADMIN_PW2 \
+      || { echo; echo "Cancelled — nothing changed." >&2; exit 1; }; echo
     [ -n "$ADMIN_PW" ] && [ "$ADMIN_PW" = "$ADMIN_PW2" ] && break
     echo "Passwords empty or do not match, try again."
   done
@@ -103,8 +174,8 @@ partprobe "$DISK" || true; sleep 2
 progress 25 "Formatting partitions"
 mkfs.vfat -F 32 -n KIRRAEFI "$ESP"
 mkfs.ext4 -F -L kirranas-root "$ROOTP"
-[ -n "$DATAP" ] && mkfs.ext4 -F -L kirranas-data "$DATAP"
-[ -n "$SWAPP" ] && mkswap -L kirranas-swap "$SWAPP"
+if [ -n "$DATAP" ]; then mkfs.ext4 -F -L kirranas-data "$DATAP"; fi
+if [ -n "$SWAPP" ]; then mkswap -L kirranas-swap "$SWAPP"; fi
 mount "$ROOTP" "$MNT"
 mkdir -p "$MNT/boot/efi"
 mount "$ESP" "$MNT/boot/efi"
@@ -113,7 +184,7 @@ progress 40 "Copying KirraNAS system to disk"
 echo "==> Copying system to disk"
 SQUASH=""
 for c in /run/live/medium/live/filesystem.squashfs /lib/live/mount/medium/live/filesystem.squashfs; do
-  [ -f "$c" ] && SQUASH="$c" && break
+  if [ -f "$c" ]; then SQUASH="$c"; break; fi
 done
 if [ -n "$SQUASH" ] && command -v unsquashfs >/dev/null; then
   unsquashfs -f -d "$MNT" "$SQUASH" >/dev/null
