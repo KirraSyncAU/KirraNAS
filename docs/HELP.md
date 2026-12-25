@@ -23,15 +23,47 @@ Welcome! KirraNAS is your home for files, photos, documents and apps — one log
 
 
 
-### Install KirraNAS from the live portal
+### Install KirraNAS — both ways (live portal graphical, or boot menu)
 
-Booted the KirraNAS ISO? You are in **LIVE MODE** — nothing is installed yet and changes are lost on reboot. The portal shows a gold **Install KirraNAS to disk** banner; click it for the graphical step-by-step installer:
+Full illustrated guide: [INSTALL.md](INSTALL.md). Two ways from the ISO — same installer, same safety checks, only the disk you choose + confirm is erased:
+
+**Way A — Graphical installer in the live portal (recommended)**
+Booted the KirraNAS ISO? You are in **LIVE MODE** — nothing is installed yet and changes are lost on reboot. Open the portal address from the console banner (e.g. `https://192.168.11.139:8768`), sign in with the temporary live account, and click the gold **💾 Install KirraNAS to disk** banner:
+
+![Live portal gold banner with Install KirraNAS to disk button](install-live-banner.svg)
+
+*Live-mode banner (illustration, sample data). Installed systems never show it.*
+
 1. **Choose disk** — every disk shows model, serial, size and its current partition layout as a visual bar. The live install media cannot be chosen; your other (data pool) disks are not touched.
+
+   ![Step 1 choose disk](install-step1-disk.svg)
+
 2. **Partitioning** — Guided whole disk (recommended: EFI boot + KirraNAS system fills the disk) or Manual sizes (system GB, optional data partition rest/fixed/none at `/srv/data`, optional swap). The bar previews the exact new layout.
+
+   ![Step 2 partitioning with layout preview](install-step2-partition.svg)
+
 3. **Hostname & admin** — name the NAS and create its admin account (portal + SMB + sudo login after reboot).
+
+   ![Step 3 hostname and admin](install-step3-admin.svg)
+
 4. **Summary** — check disk model/serial, layout table and warnings, then type `ERASE /dev/<disk>` to enable Install. **Everything on that disk is permanently erased** — backup first.
+
+   ![Step 4 summary with typed ERASE](install-step4-summary.svg)
+
 5. **Install** — progress bar, stage and live log; then remove the install media and reboot. Portal: `https://<machine-ip>:8768`, sign in with the new admin.
-- Console alternative still works: `sudo kirranas-install` (whole-disk guided). Installed systems never show the banner/installer.
+
+   ![Step 5 progress bar and live log](install-step5-progress.svg)
+
+**Way B — Direct install from the boot menu (console)**
+Boot the USB and choose **Install KirraNAS to disk (erases chosen disk only)** in the boot menu (menu waits 10 seconds, then auto-boots Live — choose promptly). The console installer lists disks with model/serial/size and prompts: disk (`sda` or `/dev/sda`) → type exactly `ERASE /dev/<disk>` → hostname → admin username/password. Wrong entries re-prompt; Ctrl+C cancels safely before partitioning. Then remove USB, reboot, sign in at `https://<machine-ip>:8768`.
+
+![Boot menu: Live / Install / failsafe](install-boot-menu.svg)
+
+![Console installer prompts](install-console.svg)
+
+- Already booted Live? `sudo kirranas-install` in Shell/console runs the same console installer without rebooting.
+- Console stuck at boot messages? Press **Ctrl+Alt+F2** for the login/banner.
+- 32-bit machines install NAS-only mode (no Docker/App Store); storage, shares, Directory/AD and native Kirra apps work, with a clear notice in the portal.
 
 ### Desktop, widgets and windows
 

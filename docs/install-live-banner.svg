@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" role="img" aria-label="Live portal banner with Install KirraNAS to disk button">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#171233"/><stop offset="1" stop-color="#2b1b5e"/></linearGradient>
+<linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e8b64c"/><stop offset="1" stop-color="#f5d67b"/></linearGradient></defs>
+<rect width="1280" height="800" fill="url(#bg)"/>
+<rect x="90" y="60" width="1100" height="640" rx="22" fill="#241a4d" stroke="#7c5cff" stroke-width="2"/>
+<rect x="90" y="60" width="1100" height="64" rx="22" fill="#34246e"/>
+<text x="130" y="102" font-family="sans-serif" font-size="30" font-weight="bold" fill="#fff" text-anchor="start">KirraNAS — Web desktop (LIVE MODE)</text>
+<circle cx="1090" cy="92" r="15" fill="#e8b64c"/><circle cx="1135" cy="92" r="15" fill="#7c5cff"/>
+
+<rect x="130" y="150" width="1020" height="150" rx="18" fill="#4a3410" stroke="#e8b64c" stroke-width="3"/>
+<text x="170" y="205" font-family="sans-serif" font-size="32" font-weight="bold" fill="#f5d67b" text-anchor="start">⚠ LIVE MODE — KirraNAS is not installed yet</text>
+<text x="170" y="248" font-family="sans-serif" font-size="24" font-weight="normal" fill="#fff" text-anchor="start">Changes are lost on reboot. Install to a disk to keep your NAS.</text>
+<rect x="790" y="325" width="360" height="56" rx="14" fill="#e8b64c"/><text x="970.0" y="362" font-family="sans-serif" font-size="24" font-weight="bold" fill="#241a4d" text-anchor="middle">💾 Install KirraNAS to disk</text>
+<text x="170" y="420" font-family="monospace" font-size="25" font-weight="normal" fill="#cfc6ff" text-anchor="start">Portal:  https://192.168.11.139:8768   (sample address)</text>
+<text x="170" y="475" font-family="sans-serif" font-size="24" font-weight="normal" fill="#fff" text-anchor="start">Sign in with the temporary live account shown on the console,</text>
+<text x="170" y="515" font-family="sans-serif" font-size="24" font-weight="normal" fill="#fff" text-anchor="start">then click the gold Install button — no console needed.</text>
+<rect x="170" y="565" width="108.0" height="44" fill="#7c5cff"/><text x="224.0" y="594" font-family="sans-serif" font-size="19" font-weight="bold" fill="#171233" text-anchor="middle">EFI</text><rect x="278.0" y="565" width="792.0" height="44" fill="#3fae7a"/><text x="674.0" y="594" font-family="sans-serif" font-size="19" font-weight="bold" fill="#171233" text-anchor="middle">Your disks stay untouched until you confirm</text><rect x="170" y="565" width="900" height="44" fill="none" stroke="#fff" stroke-width="2"/>
+
+<rect x="24" y="748" width="430" height="34" rx="17" fill="#000" opacity="0.45"/>
+<text x="44" y="771" font-family="sans-serif" font-size="19" fill="#f5d67b">Illustration — sample data, not a live system</text>
+</svg>

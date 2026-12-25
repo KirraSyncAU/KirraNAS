@@ -45,13 +45,35 @@ itself, not bolted on per app:
   HTTP 3868 kept as LAN fallback (never port-forward either). All credited
   upstream. We prewire great apps; we never fork or rebrand them.
 
-Install on existing Debian/Ubuntu:
+**Install — both ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
+
+- **A. Graphical installer in the live portal (recommended):** boot the
+  KirraNAS ISO (Live), open the portal address from the console banner,
+  sign in with the temporary live account, click the gold
+  **💾 Install KirraNAS to disk** banner, and follow the 5-step wizard —
+  choose disk (model/serial + visual layout bar) → guided/manual
+  partitioning with layout preview → hostname & admin → summary + typed
+  `ERASE /dev/<disk>` → progress bar, then remove USB and reboot.
+- **B. Direct install from the boot menu:** choose
+  **Install KirraNAS to disk (erases chosen disk only)** at boot and
+  answer the console prompts (disk → `ERASE /dev/<disk>` → hostname →
+  admin). Same installer, same safety checks; only the disk you choose
+  and confirm is erased, pool/data disks are never touched.
+- **C. Existing Debian/Ubuntu/Mint:** one command —
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
 ```
 
-Then open `https://<your-nas>:8768`.
+Then open `https://<your-nas>:8768` and sign in with your admin/Linux
+account. 32-bit machines install NAS-only mode (no Docker) with
+Directory/AD and native apps where supported.
+
+![Live portal gold Install banner](docs/install-live-banner.svg)
+
+*Live-mode install banner (illustration, sample data). Every graphical
+step and the boot-menu/console path are pictured in
+[docs/INSTALL.md](docs/INSTALL.md).*
 
 ## Web desktop
 

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" role="img" aria-label="Installer step 1 choose disk with model serial and layout bar">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#171233"/><stop offset="1" stop-color="#2b1b5e"/></linearGradient>
+<linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e8b64c"/><stop offset="1" stop-color="#f5d67b"/></linearGradient></defs>
+<rect width="1280" height="800" fill="url(#bg)"/>
+<rect x="90" y="60" width="1100" height="640" rx="22" fill="#241a4d" stroke="#7c5cff" stroke-width="2"/>
+<rect x="90" y="60" width="1100" height="64" rx="22" fill="#34246e"/>
+<text x="130" y="102" font-family="sans-serif" font-size="30" font-weight="bold" fill="#fff" text-anchor="start">💾 Install KirraNAS to disk</text>
+<circle cx="1090" cy="92" r="15" fill="#e8b64c"/><circle cx="1135" cy="92" r="15" fill="#7c5cff"/>
+<rect x="130" y="145" width="190" height="42" rx="21" fill="#e8b64c"/><text x="225" y="173" font-family="sans-serif" font-size="19" font-weight="bold" fill="#241a4d" text-anchor="middle">1 Choose disk</text><rect x="335" y="145" width="190" height="42" rx="21" fill="#3a2a7a"/><text x="430" y="173" font-family="sans-serif" font-size="19" font-weight="bold" fill="#cfc6ff" text-anchor="middle">2 Partitioning</text><rect x="540" y="145" width="190" height="42" rx="21" fill="#3a2a7a"/><text x="635" y="173" font-family="sans-serif" font-size="19" font-weight="bold" fill="#cfc6ff" text-anchor="middle">3 Hostname &amp; admin</text><rect x="745" y="145" width="190" height="42" rx="21" fill="#3a2a7a"/><text x="840" y="173" font-family="sans-serif" font-size="19" font-weight="bold" fill="#cfc6ff" text-anchor="middle">4 Summary</text><rect x="950" y="145" width="190" height="42" rx="21" fill="#3a2a7a"/><text x="1045" y="173" font-family="sans-serif" font-size="19" font-weight="bold" fill="#cfc6ff" text-anchor="middle">5 Install</text>
+<text x="130" y="245" font-family="sans-serif" font-size="30" font-weight="bold" fill="#fff" text-anchor="start">Choose the disk KirraNAS will live on</text>
+<rect x="130" y="275" width="1020" height="130" rx="16" fill="#171233" stroke="#e8b64c" stroke-width="3"/>
+<text x="165" y="320" font-family="sans-serif" font-size="25" font-weight="bold" fill="#fff" text-anchor="start">◉  /dev/sda — WDC WD10EZEX · 931.5 GB · S/N WD-XXXX62TA1H (sample)</text>
+<rect x="165" y="340" width="285.0" height="44" fill="#7c5cff"/><text x="307.5" y="369" font-family="sans-serif" font-size="19" font-weight="bold" fill="#171233" text-anchor="middle">old system</text><rect x="450.0" y="340" width="665.0" height="44" fill="#556"/><text x="782.5" y="369" font-family="sans-serif" font-size="19" font-weight="bold" fill="#171233" text-anchor="middle">free</text><rect x="165" y="340" width="950" height="44" fill="none" stroke="#fff" stroke-width="2"/>
+<rect x="130" y="430" width="1020" height="105" rx="16" fill="#1d1545" stroke="#4a3a8a"/>
+<text x="165" y="472" font-family="sans-serif" font-size="25" font-weight="normal" fill="#cfc6ff" text-anchor="start">○  /dev/sdb — TOSHIBA DT01ABA100V · 931.5 GB · data pool disk</text>
+<text x="165" y="508" font-family="sans-serif" font-size="22" font-weight="normal" fill="#9fb4ff" text-anchor="start">Not selected — pool/data disks are never touched by the installer.</text>
+<text x="130" y="585" font-family="sans-serif" font-size="23" font-weight="normal" fill="#f5d67b" text-anchor="start">USB install media is listed but cannot be chosen.</text>
+<rect x="880" y="605" width="270" height="56" rx="14" fill="#e8b64c"/><text x="1015.0" y="642" font-family="sans-serif" font-size="24" font-weight="bold" fill="#241a4d" text-anchor="middle">Next →</text>
+
+<rect x="24" y="748" width="430" height="34" rx="17" fill="#000" opacity="0.45"/>
+<text x="44" y="771" font-family="sans-serif" font-size="19" fill="#f5d67b">Illustration — sample data, not a live system</text>
+</svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" role="img" aria-label="Console installer prompts disk ERASE hostname admin">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#171233"/><stop offset="1" stop-color="#2b1b5e"/></linearGradient>
+<linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e8b64c"/><stop offset="1" stop-color="#f5d67b"/></linearGradient></defs>
+<rect width="1280" height="800" fill="url(#bg)"/>
+
+<rect x="90" y="60" width="1100" height="640" rx="18" fill="#0d0a24" stroke="#4a3a8a" stroke-width="2"/>
+<text x="130" y="125" font-family="sans-serif" font-size="27" font-weight="bold" fill="#f5d67b" text-anchor="start">KirraNAS console installer (boot-menu Install, or sudo kirranas-install)</text>
+<text x="130" y="190" font-family="monospace" font-size="24" font-weight="normal" fill="#cfc6ff" text-anchor="start">sda  931.5G  WDC WD10EZEX   WD-XXXX62TA1H   (sample)</text>
+<text x="130" y="235" font-family="monospace" font-size="24" font-weight="normal" fill="#cfc6ff" text-anchor="start">sdb  931.5G  TOSHIBA DT01ABA100V   952LXXXXX</text>
+<text x="130" y="300" font-family="monospace" font-size="25" font-weight="normal" fill="#fff" text-anchor="start">Install to disk (e.g. sda, /dev/sda, /dev/nvme0n1): /dev/sda</text>
+<text x="130" y="355" font-family="monospace" font-size="25" font-weight="bold" fill="#ffb3b3" text-anchor="start">The chosen disk will be COMPLETELY ERASED.</text>
+<text x="130" y="410" font-family="monospace" font-size="25" font-weight="normal" fill="#fff" text-anchor="start">Type exactly: ERASE /dev/sda   to continue: ERASE /dev/sda</text>
+<text x="130" y="465" font-family="monospace" font-size="25" font-weight="normal" fill="#fff" text-anchor="start">Hostname [kirranas]: kirranas</text>
+<text x="130" y="520" font-family="monospace" font-size="25" font-weight="normal" fill="#fff" text-anchor="start">Admin username to create [admin]: admin</text>
+<text x="130" y="575" font-family="monospace" font-size="25" font-weight="normal" fill="#fff" text-anchor="start">Admin password: ••••••••••••</text>
+<text x="130" y="640" font-family="monospace" font-size="24" font-weight="normal" fill="#7be3a8" text-anchor="start">Then: remove USB, reboot, open https://&lt;machine-ip&gt;:8768</text>
+
+<rect x="24" y="748" width="430" height="34" rx="17" fill="#000" opacity="0.45"/>
+<text x="44" y="771" font-family="sans-serif" font-size="19" fill="#f5d67b">Illustration — sample data, not a live system</text>
+</svg>

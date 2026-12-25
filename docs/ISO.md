@@ -1,15 +1,21 @@
-# KirraNAS bootable ISO — plan
+# KirraNAS bootable ISO
 
-Goal: download one ISO, write it to USB, boot the NAS box/VM, answer a
-short first-boot wizard, and KirraNAS is running — no manual Debian
-install, no YAML. Same ease as the curl installer, for bare metal.
+Download one ISO, write it to USB, boot the NAS box/VM, and install
+either way — **A. graphical installer in the live portal** (boot Live →
+gold **Install KirraNAS to disk** banner → 5-step wizard with visual
+disk/partition bars, typed `ERASE <disk>`, progress bar) or
+**B. direct install from the boot menu** (choose **Install KirraNAS to
+disk** → console prompts). Full illustrated guide with every graphical
+step: **[INSTALL.md](INSTALL.md)**.
 
-Status: **plan + build scaffold** (`build-iso.sh`). No ISO is published
-yet; the curl installer on Debian/Ubuntu is the supported route today:
+Status: ISOs are built with `build-iso.sh` (Debian live-build, amd64 +
+i386 NAS-only) and published on GitHub Releases with SHA256 checksums;
+check the release notes for what a given download contains, as
+main-branch fixes may be ahead of the published ISO until the next
+verified rebuild. The curl installer on existing Debian/Ubuntu/Mint
+remains supported too (Way C in INSTALL.md).
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
-```
+The rest of this file is the build approach/scaffold notes.
 
 ## Approach: Debian live-build
 
