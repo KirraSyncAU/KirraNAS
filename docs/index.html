@@ -1,0 +1,44 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KirraNAS OS — KirraSyncAU</title><meta name="description" content="The security-first, open-source NAS operating system on Debian/Ubuntu — one login for everything, no limitations, no subscription.">
+<style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1020;color:#eef;line-height:1.55}
+a{color:#8fd3ff}header{padding:56px 20px 36px;text-align:center;background:linear-gradient(135deg,#1b1e3f,#3a2560)}
+h1{font-size:2.6rem;margin:.2em 0}.tag{font-size:1.15rem;color:#cfd2ff;max-width:760px;margin:auto}
+main{max-width:980px;margin:auto;padding:24px 20px 60px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.card{background:#1a1c33;border:1px solid #33365e;border-radius:14px;padding:18px}.card h3{margin-top:0}
+.badge{display:inline-block;background:#e8b64c;color:#201a00;border-radius:999px;padding:2px 12px;font-weight:700;font-size:.85rem}
+.status{background:#23264a;border-left:5px solid #e8b64c;padding:14px 18px;border-radius:8px}
+pre{background:#080918;padding:16px;border-radius:10px;overflow:auto}code{font-family:ui-monospace,Menlo,monospace}
+.copy{background:#e8b64c;border:0;border-radius:8px;padding:9px 16px;font-weight:700;cursor:pointer}
+img.shot{width:100%;border-radius:12px;border:1px solid #33365e}figure{margin:24px 0}figcaption{color:#b9bce0;font-size:.92rem;text-align:center;margin-top:8px}
+.mock{background:#171936;border:1px dashed #e8b64c;border-radius:14px;padding:18px}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile{background:#22254d;border-radius:10px;padding:14px;text-align:center}.big{font-size:1.6rem;font-weight:800}
+footer{text-align:center;color:#b9bce0;padding:30px 20px;border-top:1px solid #33365e}.btn{display:inline-block;background:#7c5cff;color:#fff;padding:10px 18px;border-radius:9px;text-decoration:none;font-weight:700;margin:6px}</style></head><body>
+<header><span class="badge">KirraSyncAU · open source · no subscription</span>
+<h1>KirraNAS OS</h1><p class="tag">The security-first, open-source NAS operating system on Debian/Ubuntu — one login for everything, no limitations, no subscription.</p>
+<p><a class="btn" href="https://github.com/KirraSyncAU/KirraNAS">View on GitHub</a>
+<a class="btn" href="https://github.com/KirraSyncAU/KirraNAS/blob/main/README.md">Full README</a></p></header>
+<main><div class="status"><strong>Honest status:</strong> Active development. Release ISOs are on GitHub Releases; newer main-branch fixes (native install choice, IP-change repair) may be ahead of the published ISO until the next rebuild is verified — check the Releases page and README for what the download you pick actually contains.</div>
+<h2>What it does</h2><div class="grid"><div class="card"><h3>🔐 One login (SSO)</h3><p>KirraNAS is the OIDC single sign-on provider; integrated apps open signed in, admin role carries through, gatekeeper in front of every app.</p></div><div class="card"><h3>🗄️ Storage &amp; disks</h3><p>Guided pool wizard, Disk Manager, ZFS/Btrfs managers, shares with per-user/group permissions and ACLs.</p></div><div class="card"><h3>🛡️ Essential Eight aligned</h3><p>TOTP 2FA + passkeys, lockout, audit logging, automatic security updates, encrypted pools.</p></div><div class="card"><h3>🛍️ App Store</h3><p>Bundles self-configure and health-check; Docker or native-OS install choice where an app supports it; bundles never installed by default.</p></div><div class="card"><h3>🏢 Directory &amp; Domain</h3><p>Samba Active Directory domain controller managed from the portal — including on 32-bit NAS-only installs.</p></div><div class="card"><h3>☁️ Backup &amp; cameras</h3><p>KirraBackup &amp; Sync and KirraNVR built in; alternative panels available alongside, credited upstream.</p></div></div><h2>Demo mockup</h2><div class="mock"><p><span class="badge">DEMO MOCKUP — sample data only</span></p>
+<p>This is an illustration of the portal layout, not a live KirraNAS and not your data.
+Install KirraNAS to use the real portal with your own login.</p>
+<div class="tiles"><div class="tile"><div class="big">🗄️ Storage</div>Pool healthy · 42% used (sample)</div>
+<div class="tile"><div class="big">🔐 One login</div>SSO for integrated apps</div>
+<div class="tile"><div class="big">📁 Files</div>Home + shares (sample)</div>
+<div class="tile"><div class="big">🛍️ App Store</div>Docker or native choice</div>
+<div class="tile"><div class="big">☁️ Backup</div>Last job OK (sample)</div>
+<div class="tile"><div class="big">📹 Cameras</div>KirraNVR live wall</div></div></div><figure><img class="shot" src="screenshot-dashboard.svg" alt="KirraNAS dashboard"><figcaption>KirraNAS dashboard — sample/demo data, not a live system.</figcaption></figure><figure><img class="shot" src="screenshot-storage.svg" alt="Storage"><figcaption>Storage — sample/demo data, not a live system.</figcaption></figure><figure><img class="shot" src="screenshot-gatekeeper.svg" alt="App gatekeeper"><figcaption>App gatekeeper — sample/demo data, not a live system.</figcaption></figure><figure><img class="shot" src="screenshot-appstore.svg" alt="App Store"><figcaption>App Store — sample/demo data, not a live system.</figcaption></figure><h2>Install</h2><pre><code>curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash</code></pre>
+<button class="copy" data-cmd="curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash">Copy install command</button><p>Then open https://&lt;your-nas&gt;:8768 and sign in with your Linux account. Re-running the installer repairs/upgrades in place and preserves config and data. 32-bit machines install NAS-only mode (no Docker) with Directory/AD and native apps where supported.</p>
+<h2>Family</h2><p>Part of the KirraSyncAU suite:
+<a href="https://kirrasyncau.github.io/KirraNAS/">KirraNAS</a> ·
+<a href="https://kirrasyncau.github.io/KirraNVR/">KirraNVR</a> ·
+<a href="https://kirrasyncau.github.io/KirraDisk/">KirraDisk</a> ·
+<a href="https://kirrasyncau.github.io/kirrabackup/">KirraBackup</a> ·
+<a href="https://kirrasyncau.github.io/KirraWatch/">KirraWatch</a> ·
+<a href="https://kirrasyncau.github.io/KirraGate/">KirraGate</a> ·
+<a href="https://kirrasyncau.github.io/KirraRMM/">KirraRMM</a></p>
+</main><footer><p>Concept, idea and project management — <strong>Rasel Mahmud</strong> (founder).
+Developed by Ashi and Arizrah, AI assistants on the KirraSyncAU team.
+Bundled upstream projects are credited in the repository and are never forked or rebranded.</p>
+<p>Copyright / takedown contact: <a href="mailto:KirraSyncAU@gmail.com">KirraSyncAU@gmail.com</a> · MIT licence (see repository).</p></footer>
+<script>document.querySelectorAll('.copy').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(b.dataset.cmd);b.textContent='Copied ✓'}catch(e){b.textContent='Select & copy manually'}setTimeout(()=>b.textContent='Copy install command',2500)})</script></body></html>
