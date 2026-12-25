@@ -174,7 +174,7 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 *App Store — zero-config bundles with KirraNAS SSO*
 
 - **Built-in apps:** PikiStudio video editor — zero setup, no Docker, opens behind your KirraNAS login (see its topic).
-- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.
+- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.
 - **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
 - Installs can take a few minutes (image downloads). Green dot on the Desktop = running.
 - Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.
@@ -191,6 +191,7 @@ Clicking an installed app opens a choice page with the app icon:
 - **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.
 - **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.
 This gives flexibility: family uses KirraNAS login, guests can use app accounts.
+- **First time / no KirraNAS login?** Kirra apps (KirraNVR, KirraDisk, KirraBackup, KirraWatch, KirraMedia) have a **setup wizard** at `/setup`, linked from their login screen and shown right after installation: create your own app admin account there. Choosing Continue with KirraNAS skips the wizard. On an existing KirraNVR/KirraDisk install, sign in with KirraNAS/Linux first, then open `/setup` — so a stranger on the LAN cannot claim admin.
 - Every app opens over HTTPS (KirraNAS certificate): apps that only serve HTTP, like KirraNVR (HTTPS 8448), Jellyfin (8450) and Dockhand (8451), are fronted by a KirraNAS HTTPS proxy — plain HTTP ports are LAN fallback only, never port-forward them. Custom apps get an HTTPS proxy port from 8500.
 - Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience.
 

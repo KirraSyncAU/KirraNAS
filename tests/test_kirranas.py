@@ -1383,3 +1383,16 @@ class PortalHealthTests(unittest.TestCase):
         # non-blocking skip sent Rasel to KirraNVR with old-IP issuer)
         self.assertNotIn("acquire(blocking=False)",src)
         self.assertIn("ensure_app_host_current(app_id, host)",src)
+
+
+class SetupWizardGuidanceTests(unittest.TestCase):
+    """Rasel 25 Dec 2026: install success + Help must point to the app
+    setup wizard for users not using KirraNAS login; SSO skips it."""
+    def test_install_success_and_help_mention_setup_wizard(self):
+        src=pathlib.Path(app.__file__).read_text()
+        self.assertIn("SETUP_WIZARD_NOTE",src)
+        self.assertGreaterEqual(src.count("SETUP_WIZARD_NOTE"),3)
+        self.assertIn("KirraNVR setup wizard (/setup)",src)
+        help_text=" ".join(str(x) for x in app.HELP_TOPICS)
+        self.assertIn("setup wizard",help_text)
+        self.assertIn("Choosing Continue with KirraNAS skips the wizard",help_text)

@@ -1,5 +1,8 @@
 # KirraNAS OS changelog
 
+## Unreleased — app setup wizards (25 Dec 2026)
+- Install-success messages (Docker + native) now explain first sign-in: Continue with KirraNAS skips setup, or run the Kirra app's setup wizard (/setup) to create your own app admin — SSO optional (Rasel). Help (in-portal + docs/HELP.md) gatekeeper/App Store topics updated. KirraNVR 0.2.7, KirraDisk 0.1.1, KirraBackup/KirraWatch own-admin wizards shipped in their repos.
+
 ## 0.3.5 — All Kirra apps native + Docker choice (25 Dec 2026)
 - Native systemd installers for KirraPhotos, KirraOffice, KirraTeam Vault, Jellyfin, AdGuard, Duplicati, UrBackup beside KirraNVR native and PikiStudio builtin; honest arch check where upstream has no 32-bit build
 - IP-change host repair, CasaOS gateway port repair, share permissions, KirraBackup browse/visuals, PhotoPrism SSO admin fix
