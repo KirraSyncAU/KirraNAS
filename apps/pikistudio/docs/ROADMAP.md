@@ -64,7 +64,9 @@ Status key: ✅ included (v0.5.0 unless noted) · 🔜 deferred (planned) · ⛔
 - 🔜 Background removal beyond chroma key — deferred honestly: quality
   in-browser matting needs a large ML model download, which conflicts
   with the zero-external-requests offline design; chroma key stays the
-  built-in tool until a small local model is practical
+  built-in tool until a small local model is practical. Planned home
+  for this is the optional Python render engine (v0.8 below), where the
+  model lives on the NAS/desktop, not in the editor download
 
 ## Export & sharing
 - ✅ WebM export (up to 8K UHD settings), PNG snapshot
@@ -91,6 +93,88 @@ Status key: ✅ included (v0.5.0 unless noted) · 🔜 deferred (planned) · ⛔
 - ✅ Standalone (Pages/local/offline) hides NAS controls, makes zero
   NAS requests, offline precache unchanged (service worker v5 never
   caches `/api/` calls)
+
+## Python render engine (planned — hybrid architecture)
+
+Decision (25 Dec 2026): PikiStudio will **not** be rewritten in Python.
+The editor stays HTML/JavaScript; an **optional Python render engine**
+is planned behind it for KirraNAS and desktop. Nothing in this section
+exists yet — it is the agreed direction, not a current feature.
+
+### Why the editor stays HTML
+- One app on phone and computer: any browser, installable PWA, fully
+  offline, zero setup, no app store, no installer, no account.
+- Python on phones means packaging, signing and store rules per
+  platform, and would throw away a working editor (timeline, captions,
+  templates, MP4 export, autosave, KirraNAS integration).
+- Local-first promise: media never leaves the device in standalone use.
+
+### Why a Python engine behind it
+- FFmpeg rendering on the NAS/desktop: background jobs, true 4K,
+  exact codecs/containers, hardware acceleration where available —
+  the phone edits, the NAS renders.
+- Batch export and proxy generation for large files, which browsers
+  handle poorly.
+- A home for the honestly deferred AI features (below): models run
+  locally on the user's own hardware, not in the editor download and
+  not in a cloud.
+- Fits KirraNAS direction: installable **native or Docker** where the
+  app is capable, behind the KirraNAS login, permissions respected.
+
+### Fallback rule (non-negotiable)
+- No engine = today's browser export, unchanged. Standalone, GitHub
+  Pages and offline use are unaffected; the editor only offers engine
+  rendering when it detects an engine it is authorised to use.
+- Engine failure mid-job falls back to a clear error + the browser
+  export path; a project is never lost because an engine is absent.
+
+### Planned phases
+- 🔜 **v0.6 — Engine MVP**: small Python service (native systemd or
+  Docker on KirraNAS; optional desktop run) exposing a render-job API
+  behind KirraNAS login/permissions. Editor sends the project JSON
+  (`.pikistudio.json`) + media references; engine renders with FFmpeg,
+  reports progress/stage/ETA back into the editor's export window,
+  supports cancel, and saves the result to a chosen NAS folder with
+  the exact path shown. Media stays on the user's NAS/device.
+  *Verified when:* a demo project rendered by the engine matches the
+  browser export (ffprobe codec/resolution/duration, captions/text
+  visible in extracted frames, audio non-silent), progress + cancel
+  work in the editor, an unauthorised user cannot submit or read jobs,
+  and removing the engine leaves browser export working.
+- 🔜 **v0.7 — Proxies + batch**: automatic low-res proxies for smooth
+  editing of 4K/large clips (originals untouched, render uses
+  originals), batch export queue (multiple projects/presets, per-job
+  progress, retry), render presets with exact codec/bitrate control.
+  *Verified when:* a 4K clip edits via proxy and exports from the
+  original, a 3-job batch completes with one deliberate failure
+  reported without blocking the others, and queue state survives an
+  engine restart.
+- 🔜 **v0.8 — Local AI features**: on-device/NAS auto-captions
+  (offline speech-to-text, replacing reliance on browser vendor
+  services), background removal beyond chroma key, and scene/shot
+  detection for auto-splitting — the deferred items above. Models are
+  optional downloads with size + licence shown before install; nothing
+  is sent to a cloud.
+  *Verified when:* captions generate offline from a sample clip with
+  editable cues, background removal passes a visual check on sample
+  footage, and the editor still works fully with no models installed.
+
+### Open questions / risks (honest)
+- Hardware acceleration varies wildly (Intel/AMD/NVIDIA/ARM/none);
+  the engine must detect, fall back to CPU, and say which it used —
+  render speed promises are per-machine, never blanket.
+- 32-bit KirraNAS: FFmpeg exists, but AI models and 4K rendering may
+  be impractical; engine features must degrade honestly by capability,
+  not fail silently.
+- Model sizes and licences: caption/matting models range from tens of
+  MB to GBs with differing licences; each needs a licence check and a
+  clear opt-in download, keeping the base install small.
+- Project-format contract: the editor's project JSON becomes an API —
+  it needs versioning so older editors/engines fail with a clear
+  message instead of a wrong render.
+- Security surface: a render service runs FFmpeg on user media; it
+  must run least-privilege, respect KirraNAS share permissions, and
+  never expose jobs or media to other users.
 
 ## Accounts, cloud, monetisation
 - ⛔ Accounts / cloud storage — local-first by design (KirraNAS mode
