@@ -6305,6 +6305,64 @@ def start_casaos_https_proxy(host="0.0.0.0"):
         return None
     return start_https_proxies(host)
 
+def kirracloud_fix_permissions():
+    """KirraCloud 'cannot write config' self-heal (Rasel, hub12):
+    the Nextcloud bind mount (./nextcloud:/var/www/html) can end up
+    root-owned (portal/installer created it, or an earlier root occ
+    run), so www-data inside the container cannot write
+    config/config.php and Nextcloud shows a config-write error /
+    never finishes installing. Fix ownership to www-data (33:33 in
+    the Nextcloud image) on the host folder AND inside the running
+    container, then config/data/apps are writable again. Never
+    raises; returns a short summary for audit/job log."""
+    notes=[]
+    base=APPS_DIR/"nextcloud-onlyoffice"/"nextcloud"
+    try:
+        base.mkdir(parents=True,exist_ok=True)
+        for sub in ("config","data","apps","custom_apps"):
+            (base/sub).mkdir(exist_ok=True)
+        r=subprocess.run(["chown","-R","33:33",str(base)],
+                         capture_output=True,text=True,timeout=300)
+        notes.append("host-chown-ok" if r.returncode==0 else
+                     "host-chown-failed:"+(r.stderr or "").strip()[:120])
+        cfg=base/"config"/"config.php"
+        if cfg.exists():
+            try: os.chmod(cfg,0o640)
+            except Exception: pass
+    except Exception as ex:
+        notes.append("host-fix-error:"+str(ex)[:120])
+    try:
+        r=subprocess.run(["docker","exec","-u","root",
+                          "nextcloud-onlyoffice-nextcloud-1","sh","-c",
+                          "mkdir -p /var/www/html/config /var/www/html/data "
+                          "/var/www/html/apps /var/www/html/custom_apps && "
+                          "chown -R www-data:www-data /var/www/html/config "
+                          "/var/www/html/data /var/www/html/apps "
+                          "/var/www/html/custom_apps && "
+                          "chmod 750 /var/www/html/config && "
+                          "test ! -f /var/www/html/config/config.php || "
+                          "chmod 640 /var/www/html/config/config.php"],
+                         capture_output=True,text=True,timeout=300)
+        notes.append("container-chown-ok" if r.returncode==0 else
+                     "container-chown-skipped")
+    except Exception:
+        notes.append("container-chown-skipped")
+    return ",".join(notes)
+
+def kirracloud_config_writable():
+    """True/False/None: can www-data write Nextcloud config?
+    None = container not reachable (unknown, heal anyway)."""
+    try:
+        r=subprocess.run(["docker","exec","-u","www-data",
+                          "nextcloud-onlyoffice-nextcloud-1","sh","-c",
+                          "test -w /var/www/html/config && "
+                          "{ test ! -f /var/www/html/config/config.php || "
+                          "test -w /var/www/html/config/config.php; }"],
+                         capture_output=True,text=True,timeout=30)
+        return r.returncode==0
+    except Exception:
+        return None
+
 def ensure_kirracloud_configured():
     """Self-heal (Rasel, 26 Dec: KirraCloud login error on hub5 —
     Nextcloud status installed:false, auto-configure never completed,
@@ -6318,13 +6376,21 @@ def ensure_kirracloud_configured():
         return None
     def _run():
         import urllib.request as _u, json as _j
+        # Permissions first, always: hub12 showed installed/config
+        # present but www-data could not write config — status.php
+        # alone must not declare it healthy.
+        try:
+            audit("kirracloud.permissions", kirracloud_fix_permissions())
+        except Exception:
+            pass
         try:
             with _u.urlopen("http://127.0.0.1:8080/status.php",
                             timeout=10) as resp:
-                if _j.loads(resp.read()).get("installed"):
-                    return  # healthy, nothing to heal
+                if _j.loads(resp.read()).get("installed") and \
+                        kirracloud_config_writable():
+                    return  # installed AND config writable: healthy
         except Exception:
-            pass  # 503/unreachable: try configure anyway
+            pass  # 503/unreachable/not writable: heal below
         try:
             audit("kirracloud.selfheal", configure_kirracloud()[:300])
         except Exception as ex:
@@ -6338,6 +6404,7 @@ def configure_kirracloud():
     cfg=config(); nc=cfg.get("nextcloud",{})
     oidc=cfg.get("oidc_clients",{}).get("nextcloud",{}).get("client_secret","")
     container="nextcloud-onlyoffice-nextcloud-1"
+    audit("kirracloud.permissions", kirracloud_fix_permissions())
     def occ(*args):
         return subprocess.run(["docker","exec","-u","www-data",container,"php","occ",*args],
                               capture_output=True,text=True,timeout=900)
@@ -6348,6 +6415,11 @@ def configure_kirracloud():
         _t.sleep(5)
     r=occ("maintenance:install","--database=sqlite","--admin-user=admin",
         "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
+    if "installed: true" not in occ("status").stdout:
+        # config-write failure is the usual cause: fix ownership and retry once
+        audit("kirracloud.permissions.retry", kirracloud_fix_permissions())
+        r=occ("maintenance:install","--database=sqlite","--admin-user=admin",
+            "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
     if "installed: true" not in occ("status").stdout:
         audit("kirracloud.install.failed",
               (r.stderr or r.stdout).strip()[:300])
@@ -6402,6 +6474,8 @@ def configure_kirracloud():
     st=occ("status")
     checks.append("nextcloud-installed" if "installed: true" in st.stdout
                   else "nextcloud-NOT-installed")
+    checks.append("config-writable" if kirracloud_config_writable()
+                  else "config-NOT-writable")
     try:
         import urllib.request as _u
         ok=_u.urlopen(f"http://{host}:8082/healthcheck",timeout=15).read().strip()==b"true"
@@ -6415,6 +6489,14 @@ def configure_kirracloud():
 
 
 def configure_kirracloud_native():
+    # www-data must own config/data or occ cannot write config
+    try:
+        subprocess.run(["chown","-R","www-data:www-data",
+                        "/var/www/nextcloud/config","/var/www/nextcloud/data",
+                        "/var/www/nextcloud/apps","/var/www/nextcloud/custom_apps"],
+                       capture_output=True,text=True,timeout=300)
+    except Exception:
+        pass
     """Native KirraCloud: same SSO/mounts/KirraOffice wiring as Docker,
     via local occ. OnlyOffice document server: uses http://<host>:8082
     (native onlyoffice-documentserver package on amd64, or the Docker
@@ -6980,6 +7062,9 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
             "  proxy_set_header Upgrade $http_upgrade;\n"
             "  proxy_set_header Connection \"upgrade\";\n }\n}\n")
     if bundle_id=="nextcloud-onlyoffice":
+        # Pre-create the Nextcloud bind mount owned by www-data (33:33)
+        # so the container can write config from first start (hub12).
+        audit("kirracloud.permissions", kirracloud_fix_permissions())
         (folder/"nginx-https.conf").write_text(
             "server {\n listen 8443 ssl;\n"
             " ssl_certificate /etc/nginx/cert.pem;\n"

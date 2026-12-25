@@ -482,14 +482,14 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIn("KIRRAPHOTOS_OIDC_CLIENT_ID=kirranas-kirraphotos-app",unit)
         for needle in ("auto_provision_sso","Timeline","Albums","/folders","/places","/api/scan"):
             self.assertIn(needle,shipped.read_text(),needle)
-        self.assertEqual((shipped.parent/"VERSION").read_text().strip(),"0.2.4")
+        self.assertEqual((shipped.parent/"VERSION").read_text().strip(),"0.2.5")
         # Rasel 26 Dec: thumbnail previews incl. video posters
         self.assertIn("thumbnail",b["description"])
         self.assertIn("ffmpeg",compose)          # Docker thumb engine
         self.assertIn("pillow",compose)
         self.assertIn("ffmpeg",spec["apt"])      # native thumb engine
         self.assertIn("python3-pil",spec["apt"])
-        for needle in ("/thumb-r/","make_thumbnail","serve_thumb","item_thumb","kpToggleSelect","kpSetView","class=corner","/bulk","kpAlbumAction","/bulk-albums","Archive album","Lock album"):
+        for needle in ("/thumb-r/","make_thumbnail","serve_thumb","item_thumb","kpToggleSelect","kpSetView","class=corner","/bulk","kpAlbumAction","/bulk-albums","Archive album","Lock album","kpAvatar","/profile","/share-album","Shared with me","reset_lock_password"):
             self.assertIn(needle,shipped.read_text(),needle)
     def test_kirraplaysuite_bundle_default_media(self):
         # Rasel 25 Dec: KirraPlay Suite is the default media bundle,
@@ -2071,3 +2071,23 @@ class KirraOfficeOpenTests(unittest.TestCase):
         self.assertIn('mode == "native"', src)
         self.assertIn("http://{host}:8080", src)
         self.assertIn("kirracloud.conf", src)
+
+class KirraCloudPermissionTests(unittest.TestCase):
+    # Rasel hub12: KirraCloud cannot write config
+    def test_fix_permissions_creates_www_data_dirs(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            orig=app.APPS_DIR
+            app.APPS_DIR=Path(td)
+            try:
+                out=app.kirracloud_fix_permissions()
+                base=Path(td)/"nextcloud-onlyoffice"/"nextcloud"
+                for sub in ("config","data","apps","custom_apps"):
+                    self.assertTrue((base/sub).is_dir(),sub)
+                self.assertIn("host-chown",out)
+            finally:
+                app.APPS_DIR=orig
+        src=Path(app.__file__).read_text()
+        for needle in ("kirracloud_fix_permissions","kirracloud_config_writable",
+                       "33:33","config-writable","kirracloud.permissions"):
+            self.assertIn(needle,src,needle)

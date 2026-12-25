@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraCloud cannot-write-config fix (hub12): Nextcloud bind mount
+  pre-created and chowned to www-data (33:33) on install, in
+  configure (with one retry after permission fix), and on every
+  portal-start self-heal — which now also checks config is actually
+  writable by www-data, not just status.php installed. Native mode
+  chowns /var/www/nextcloud config/data/apps to www-data.
+- KirraPhotos 0.2.5: profile icon + Profile page, locked-password
+  change/reset (KirraNAS admin or owner; already-locked photos still
+  need the old password), share album with other KirraNAS users
+  (read-only Shared with me, unshare/remove).
 - KirraPhotos 0.2.4: album selection + ⋯/right-click Archive/Lock
   for whole albums (Rasel); tick-box per album, bulk bar for selected
   albums, server resolves items by root+folder. Auto-refresh updates

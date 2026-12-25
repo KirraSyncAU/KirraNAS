@@ -22,13 +22,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg",
               ".heic", ".heif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 LOCKED_EXT = ".kplock"
 SESSIONS = {}
+SESSION_INFO = {}  # token -> {user, admin, via}
 LOCK = threading.Lock()
+_CURRENT = threading.local()  # user for header profile icon
 
 # ---------------------------------------------------------------- arch ----
 def detect_arch():
@@ -71,7 +73,8 @@ class Config:
         self.path = self.home / "config.json"
         self.data = {"library": str(self.home / "photos"), "admin": None,
                      "locked": None, "setup_done": False, "roots": [],
-                     "favourites": [], "sso_user": None, "metadata": {}}
+                     "favourites": [], "sso_user": None, "metadata": {},
+                     "shares": [], "known_users": []}
         if self.path.exists():
             try:
                 self.data.update(json.loads(self.path.read_text()))
@@ -373,6 +376,8 @@ def search_items(items, q):
     return out
 
 def item_src(it, kind="photos"):
+    if it.get("shared_id"):
+        return f"/shared-file/{it['shared_id']}/" + quote(it["path"])
     if kind == "archive":
         return "/archive-file/" + quote(it["path"])
     return f"/file-r/{it.get('root', 0)}/" + quote(it["path"])
@@ -463,6 +468,8 @@ def make_thumbnail(src, width=THUMB_W):
             return None
 
 def item_thumb(it, kind="photos"):
+    if it.get("shared_id"):
+        return f"/shared-thumb/{it['shared_id']}/" + quote(it["path"])
     if kind == "archive":
         return "/archive-thumb/" + quote(it["path"])
     return f"/thumb-r/{it.get('root', 0)}/" + quote(it["path"])
@@ -648,11 +655,120 @@ def unlock_photo(name, password):
     src.unlink()
     return dest.name
 
+# ------------------------------------------- profile / sharing / reset ---
+def note_known_user(user):
+    if user:
+        with LOCK:
+            known = CFG.data.get("known_users") or []
+            if user not in known:
+                known.append(user); CFG.data["known_users"] = known; CFG.save()
+
+def can_reset_lock(user, is_admin=False):
+    """Who can reset a forgotten locked-folder password: a KirraNAS
+    admin (OIDC groups), the KirraPhotos admin, or the owner who
+    first signed in with KirraNAS SSO. Not every signed-in user."""
+    if not user:
+        return False
+    admin = (CFG.data.get("admin") or {}).get("username")
+    return bool(is_admin or user == admin or user == CFG.data.get("sso_user"))
+
+def reset_lock_password(user, new_password, is_admin=False):
+    if not FEATURES["locked_folder"]:
+        raise ValueError("Locked folder is 64-bit only. " + LIMITED_WARNING)
+    if not can_reset_lock(user, is_admin):
+        raise ValueError("Only a KirraNAS admin or the KirraPhotos owner "
+                         "can reset the locked-folder password.")
+    if len(new_password or "") < 4:
+        raise ValueError("New locked-folder password needs 4+ characters.")
+    with LOCK:
+        CFG.data["locked"] = hash_password(new_password)
+        CFG.data["locked_reset"] = {"by": user, "at": int(time.time())}
+        CFG.save()
+
+def shares_all():
+    return CFG.data.get("shares") or []
+
+def share_album(owner, root, name, recipients):
+    """Share one album with other KirraNAS users by username. The
+    server resolves the album from the owner's gallery scan; the
+    recipient only ever sees that album folder, read-only."""
+    items = album_items(scan_gallery(owner), root, name)
+    if not items:
+        raise ValueError("album not found")
+    recips = []
+    for r in recipients:
+        r = (r or "").strip()
+        if r and r != owner and r not in recips:
+            recips.append(r)
+    if not recips:
+        raise ValueError("enter at least one KirraNAS username to share with")
+    first = items[0]
+    album_rel = str(Path(first["path"]).parent)
+    with LOCK:
+        shares = shares_all()
+        for sh in shares:
+            if (sh["owner"] == owner and sh["name"] == name
+                    and sh["root_path"] == first["root_path"]
+                    and sh["album_rel"] == album_rel):
+                for r in recips:
+                    if r not in sh["recipients"]:
+                        sh["recipients"].append(r)
+                CFG.data["shares"] = shares; CFG.save()
+                return sh
+        sh = {"id": secrets.token_hex(6), "owner": owner, "name": name,
+              "root_path": first["root_path"], "album_rel": album_rel,
+              "recipients": recips, "created": int(time.time())}
+        shares.append(sh); CFG.data["shares"] = shares; CFG.save()
+        return sh
+
+def share_by_id(share_id):
+    return next((sh for sh in shares_all() if sh["id"] == share_id), None)
+
+def share_access(sh, user):
+    return bool(sh and user and (user == sh["owner"]
+                                 or user in (sh.get("recipients") or [])))
+
+def shared_items(sh):
+    folder = Path(sh["root_path"]) / sh["album_rel"]
+    out = []
+    for it in scan_photos(folder):
+        # only this album folder itself, not nested sub-albums
+        if str(Path(it["path"]).parent) != ".":
+            continue
+        it = dict(it); it["root"] = -1; it["shared_id"] = sh["id"]
+        it["album"] = sh["name"]; it["date"] = datetime.datetime.fromtimestamp(
+            it["mtime"]).strftime("%Y-%m-%d")
+        out.append(it)
+    return sorted(out, key=lambda x: -x["mtime"])
+
+def unshare_album(share_id, user):
+    with LOCK:
+        shares = shares_all()
+        for sh in list(shares):
+            if sh["id"] != share_id:
+                continue
+            if user == sh["owner"]:
+                shares.remove(sh)
+            elif user in (sh.get("recipients") or []):
+                sh["recipients"].remove(user)
+                if not sh["recipients"]:
+                    shares.remove(sh)
+            else:
+                raise ValueError("not your share")
+            CFG.data["shares"] = shares; CFG.save()
+            return True
+    raise ValueError("share not found")
+
 # ----------------------------------------------------------------- web ----
 CSS = """
 body{font-family:system-ui,sans-serif;background:#0f1226;color:#eef;margin:0}
 header{padding:14px 20px;background:#171b38;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-header b{font-size:20px}.warn{background:#5a3b00;color:#ffe1a8;padding:12px 20px}
+header b{font-size:20px}
+.kpProfile{margin-left:auto;display:flex;align-items:center;gap:9px;color:#eef;text-decoration:none}
+.kpAvatar{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#6c5ce7,#c9a227);
+ display:grid;place-items:center;font-weight:800;font-size:18px;color:#fff;
+ border:2px solid rgba(255,255,255,.55);flex:none}
+.kpAvatar.big{width:76px;height:76px;font-size:34px}.warn{background:#5a3b00;color:#ffe1a8;padding:12px 20px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;padding:16px}
 .card{background:#1c2147;border-radius:12px;overflow:visible}
 .card img{border-radius:12px 12px 0 0}
@@ -816,7 +932,8 @@ function kpModal(title,msg,needPw){return new Promise(res=>{
  const m=document.getElementById('kpModal'),inp=document.getElementById('kpModalInput');
  document.getElementById('kpModalTitle').textContent=title;
  document.getElementById('kpModalMsg').textContent=msg;
- inp.style.display=needPw?'':'none';inp.value='';m.classList.add('open');
+ inp.style.display=needPw?'':'none';inp.value='';
+ inp.type=needPw==='text'?'text':'password';m.classList.add('open');
  if(needPw)setTimeout(()=>inp.focus(),50);
  const done=v=>{m.classList.remove('open');
   document.getElementById('kpModalOk').onclick=null;
@@ -873,6 +990,17 @@ function kpAlbumAction(action,btn){const c=kpCard(btn);kpCloseMenus();
  const name=c.dataset.name,count=c.dataset.count;
  if(action==='open'){location.href='/album?name='+encodeURIComponent(name)+
   '&root='+c.dataset.root;return;}
+ if(action==='share'){kpModal('👥 Share album',
+   'Share "'+name+'" with other KirraNAS users — usernames, comma separated. '+
+   'They see this album read-only in Shared with me.','text')
+   .then(who=>{if(!who)return;
+    kpPost('/share-album',{root:c.dataset.root,name,recipients:who})
+    .then(r=>r.json()).then(d=>{kpToast(d.message||'Shared',!d.ok);
+     setTimeout(()=>location.reload(),1000);})
+    .catch(()=>kpToast('Share failed',true));});return;}
+ if(action==='unshare'){kpModal('👥 Unshare','Stop sharing "'+name+'"?')
+   .then(ok=>{if(ok)kpPost('/unshare-album',{id:c.dataset.share})
+    .then(()=>location.reload());});return;}
  if(action==='select'){if(!document.body.classList.contains('kpSelecting'))
    kpToggleSelect(true);
   if(!c.classList.contains('kpSel'))kpCheckClick({stopPropagation(){},
@@ -955,6 +1083,15 @@ kpV.addEventListener('touchend',e=>{if(kpTx===null)return;
 </script>
 """
 
+def profile_icon_html():
+    user = getattr(_CURRENT, "user", None)
+    if not user:
+        return ""
+    initial = html.escape(user.strip()[:1].upper() or "?")
+    return (f"<a class=kpProfile href='/profile' title='Profile — {html.escape(user)}'>"
+            f"<span>{html.escape(user)}</span>"
+            f"<span class=kpAvatar aria-label='Profile'>{initial}</span></a>")
+
 def page(title, body):
     warn = f'<div class="warn">{html.escape(LIMITED_WARNING)}</div>' if not IS_64 else ""
     return (f"<!doctype html><meta charset=utf-8><meta name=viewport "
@@ -973,7 +1110,8 @@ def page(title, body):
             "<button data-kpview=large onclick=\"kpSetView('large')\" title='Large thumbnails'>▦ L</button></span>"
             "<a href='#' id=kpSelectBtn onclick='kpToggleSelect();return false' "
             "title='Select photos for bulk actions'>☑ Select</a>"
-            f"<a href='/locked'>🔒 Locked</a><a href='/logout'>Sign out</a></nav></header>"
+            f"<a href='/locked'>🔒 Locked</a></nav>"
+            f"{profile_icon_html()}</header>"
             f"{warn}<div id=kpScan style='display:none;padding:8px 16px'>"
             f"🔍 Scanning gallery… <progress id=kpScanBar max=100 value=0 style='width:220px'></progress> "
             f"<span id=kpScanTxt></span></div>"
@@ -1018,13 +1156,23 @@ class Handler(BaseHTTPRequestHandler):
                 return SESSIONS.get(part.strip()[10:])
         return None
 
-    def new_session(self, user):
+    def session_info(self):
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            if part.strip().startswith("kpsession="):
+                return SESSION_INFO.get(part.strip()[10:]) or {}
+        return {}
+
+    def new_session(self, user, admin=False, via="own"):
         token = secrets.token_urlsafe(32)
         SESSIONS[token] = user
+        SESSION_INFO[token] = {"user": user, "admin": bool(admin), "via": via}
+        note_known_user(user)
         return f"kpsession={token}; HttpOnly; SameSite=Lax; Path=/"
 
     # -- GET -------------------------------------------------------------
     def do_GET(self):
+        _CURRENT.user = self.session_user()
         u = urlparse(self.path)
         path, qs = u.path, parse_qs(u.query)
         try:
@@ -1077,6 +1225,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.archive_page()
             if path == "/locked":
                 return self.locked_page()
+            if path == "/profile":
+                return self.profile_page(qs)
+            if path == "/shared-album":
+                return self.shared_album_page(qs)
+            if path.startswith("/shared-file/") or path.startswith("/shared-thumb/"):
+                thumb = path.startswith("/shared-thumb/")
+                rest = path[len("/shared-thumb/") if thumb else len("/shared-file/"):]
+                sid, _, rel = rest.partition("/")
+                sh = share_by_id(sid)
+                if not share_access(sh, self.session_user()):
+                    return self.send_bytes(403, b"not shared with you", "text/plain")
+                folder = Path(sh["root_path"]) / sh["album_rel"]
+                return (self.serve_thumb(folder, rel, qs) if thumb
+                        else self.serve_file(folder, rel))
             if path.startswith("/thumb-r/"):
                 rest = path[9:]
                 idx, _, rel = rest.partition("/")
@@ -1218,7 +1380,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.login_page(f"KirraNAS sign-in failed ({type(e).__name__}) — reinstall KirraPhotos from App Store to refresh SSO, or check issuer/CA.")
         user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
         auto_provision_sso(user)   # auto gallery, no setup wizard
-        return self.redirect("/", self.new_session(user))
+        is_admin = "admin" in (info.get("groups") or [])
+        return self.redirect("/", self.new_session(user, admin=is_admin, via="kirranas"))
 
     def _chips(self, qs, base="/"):
         kind = qs.get("kind", ["all"])[0]
@@ -1289,6 +1452,7 @@ class Handler(BaseHTTPRequestHandler):
                     menu.append("<button disabled title='64-bit only'>🔒 Lock album (64-bit only)</button>")
             else:
                 menu.append("<button disabled title='Only main-library albums can archive/lock'>📦 Archive / 🔒 Lock (main library only)</button>")
+            menu.append("<button onclick=\"kpAlbumAction('share',this)\">👥 Share album…</button>")
             menu.append("<button onclick=\"kpAlbumAction('select',this)\">☑ Select…</button>")
             href = f"/album?name={quote(a['name'])}&root={a['root']}"
             cards.append(
@@ -1303,8 +1467,37 @@ class Handler(BaseHTTPRequestHandler):
                 f"<a href='{href}'>{img}"
                 f"<div><b>🗂 {html.escape(a['name'])}</b><br>{len(a['items'])} items</div></a></div>")
         body = (f"<p class=msg>🗂 Albums — your folders, automatically. "
-                f"Tick albums to select, ⋯ or right-click to archive/lock a whole album.</p>"
+                f"Tick albums to select, ⋯ or right-click to archive/lock/share a whole album.</p>"
                 f"<div class=albumGrid>{''.join(cards) or '<p class=msg>No albums yet.</p>'}</div>")
+        user = self.session_user() or ""
+        shared = [sh for sh in shares_all()
+                  if user in (sh.get("recipients") or [])]
+        if shared:
+            scards = []
+            for sh in shared:
+                its = shared_items(sh)
+                cover = item_thumb(its[0]) if its else ""
+                img = f"<img loading=lazy src='{cover}'>" if cover else "<div style='height:150px;display:grid;place-items:center;font-size:44px'>🗂</div>"
+                scards.append(
+                    f"<div class=album data-share='{sh['id']}' data-name='{html.escape(sh['name'])}' "
+                    f"oncontextmenu='kpContext(event)'>"
+                    f"<button class=corner title='Shared album actions' onclick='kpMenu(this,event)'>⋯</button>"
+                    f"<div class=kpMenu><button onclick=\"location.href='/shared-album?id={sh['id']}'\">👁 Open album</button>"
+                    f"<button onclick=\"kpAlbumAction('unshare',this)\">✕ Remove from my albums</button></div>"
+                    f"<a href='/shared-album?id={sh['id']}'>{img}"
+                    f"<div><b>👥 {html.escape(sh['name'])}</b><br>{len(its)} items · "
+                    f"shared by {html.escape(sh['owner'])}</div></a></div>")
+            body += (f"<h2 class=day>👥 Shared with me</h2>"
+                     f"<div class=albumGrid>{''.join(scards)}</div>")
+        mine = [sh for sh in shares_all() if sh["owner"] == user]
+        if mine:
+            rows = "".join(
+                f"<p>👥 <b>{html.escape(sh['name'])}</b> shared with "
+                f"{html.escape(', '.join(sh['recipients']))} "
+                f"<form method=post action=/unshare-album style='display:inline'>"
+                f"<input type=hidden name=id value='{sh['id']}'><button>Unshare</button></form></p>"
+                for sh in mine)
+            body += f"<div class=box style='max-width:760px;margin:16px'><h3>Albums you share</h3>{rows}</div>"
         self.send_bytes(200, page("Albums", body))
 
     def album_page(self, qs):
@@ -1429,6 +1622,64 @@ class Handler(BaseHTTPRequestHandler):
                 f"<div class=grid>{rows or '<p class=msg>No locked photos.</p>'}</div>")
         self.send_bytes(200, page("Locked", body))
 
+    def shared_album_page(self, qs):
+        sh = share_by_id(qs.get("id", [""])[0])
+        if not share_access(sh, self.session_user()):
+            return self.send_bytes(403, page("Shared album",
+                "<p class=err>This album is not shared with you.</p>"))
+        items = shared_items(sh)
+        body = (f"<p class=msg>👥 {html.escape(sh['name'])} · {len(items)} items · "
+                f"shared by {html.escape(sh['owner'])} (read-only) · "
+                f"<a href='/albums'>← Albums</a></p><div class=grid>"
+                f"{self.cards(items, 'shared')}</div>")
+        self.send_bytes(200, page(sh["name"], body))
+
+    def profile_page(self, qs):
+        user = self.session_user() or ""
+        info = self.session_info()
+        msg = qs.get("msg", [""])[0]; err = qs.get("err", [""])[0]
+        via = "KirraNAS SSO" if info.get("via") == "kirranas" else "KirraPhotos own login"
+        role = "admin" if info.get("admin") or can_reset_lock(user) else "user"
+        roots = gallery_roots(user)
+        known = ", ".join(CFG.data.get("known_users") or []) or user
+        can_reset = can_reset_lock(user, info.get("admin"))
+        reset = ""
+        if FEATURES["locked_folder"]:
+            reset = f"""
+            <h3>🔒 Locked-folder password</h3>
+            <form method=post action=/change-locked-password>
+             <p>Current password<br><input type=password name=current required></p>
+             <p>New password<br><input type=password name=new required></p>
+             <p>Confirm new<br><input type=password name=confirm required></p>
+             <button>Change locked password</button></form>
+            <h4>Forgot it?</h4>
+            <p>A KirraNAS admin or the KirraPhotos owner can reset it here.
+            <b>Resetting does not unlock photos already locked</b> — they stay
+            encrypted with the old password and still need that password to
+            unlock. The new password applies to photos locked from now on.</p>"""
+            if can_reset:
+                reset += """
+            <form method=post action=/reset-locked-password>
+             <p>Type RESET to confirm<br><input name=confirm_reset required></p>
+             <p>New locked password<br><input type=password name=new required></p>
+             <p>Confirm new<br><input type=password name=confirm required></p>
+             <button style="background:#c0392b">Reset locked password</button></form>"""
+            else:
+                reset += ("<p>Your account cannot reset it — ask a KirraNAS "
+                          "admin or the KirraPhotos owner.</p>")
+        body = f"""<div class=box style='max-width:640px'>
+         <p><span class='kpAvatar big'>{html.escape(user[:1].upper() or '?')}</span></p>
+         <h2>{html.escape(user)}</h2>
+         <p class=msg>{html.escape(msg)}</p><p class=err>{html.escape(err)}</p>
+         <p>Signed in with: <b>{via}</b> · Role: <b>{role}</b></p>
+         <p>Gallery folders:<br>{html.escape(', '.join(roots))}</p>
+         <p>KirraNAS users seen in KirraPhotos: {html.escape(known)}<br>
+         Share an album from Albums → ⋯ → 👥 Share album… using their username.</p>
+         {reset}
+         <p><a class=btn href='/albums'>🗂 Albums</a>
+         <a class=btn href='/logout'>Sign out</a></p></div>"""
+        self.send_bytes(200, page("Profile", body))
+
     def serve_file(self, root, rel):
         target = safe_join(root, rel)
         if not target.is_file():
@@ -1462,6 +1713,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- POST ------------------------------------------------------------
     def do_POST(self):
+        _CURRENT.user = self.session_user()
         path = urlparse(self.path).path
         f = self.form()
         try:
@@ -1478,12 +1730,12 @@ class Handler(BaseHTTPRequestHandler):
                         CFG.data["locked"] = hash_password(f["locked_password"])
                     CFG.data["setup_done"] = True
                     CFG.save()
-                return self.redirect("/", self.new_session(user))
+                return self.redirect("/", self.new_session(user, admin=True))
             if path == "/login":
                 admin = CFG.data.get("admin") or {}
                 if (f.get("username") == admin.get("username")
                         and check_password(f.get("password", ""), admin)):
-                    return self.redirect("/", self.new_session(admin["username"]))
+                    return self.redirect("/", self.new_session(admin["username"], admin=True))
                 return self.login_page("Wrong username or password.")
             if not self.session_user():
                 return self.redirect("/login")
@@ -1519,12 +1771,38 @@ class Handler(BaseHTTPRequestHandler):
                 lock_photo(f["path"], f.get("password", "")); return self.redirect("/locked")
             if path == "/unlock-photo":
                 unlock_photo(f["path"], f.get("password", "")); return self.redirect("/")
-            if path == "/set-locked-password":
-                if not IS_64:
-                    raise ValueError("Locked folder is 64-bit only.")
+            if path == "/share-album":
+                sh = share_album(self.session_user(), int(f.get("root", -1)),
+                                 f.get("name", ""),
+                                 f.get("recipients", "").split(","))
+                return self.send_bytes(200, json.dumps(
+                    {"ok": True, "id": sh["id"],
+                     "message": f"Shared with {', '.join(sh['recipients'])}"}).encode(),
+                    "application/json")
+            if path == "/unshare-album":
+                unshare_album(f.get("id", ""), self.session_user())
+                ref = urlparse(self.headers.get("Referer", "/albums"))
+                return self.redirect((ref.path or "/albums"))
+            if path == "/change-locked-password":
+                if not check_password(f.get("current", ""), CFG.data.get("locked")):
+                    return self.redirect("/profile?err=Current+locked+password+is+wrong")
+                if f.get("new") != f.get("confirm") or len(f.get("new", "")) < 4:
+                    return self.redirect("/profile?err=New+passwords+must+match+(4%2B+characters)")
                 with LOCK:
-                    CFG.data["locked"] = hash_password(f["password"]); CFG.save()
-                return self.redirect("/locked")
+                    CFG.data["locked"] = hash_password(f["new"]); CFG.save()
+                return self.redirect("/profile?msg=Locked+password+changed")
+            if path in ("/reset-locked-password", "/set-locked-password"):
+                if path == "/reset-locked-password" and f.get("confirm_reset") != "RESET":
+                    return self.redirect("/profile?err=Type+RESET+to+confirm+the+reset")
+                new = f.get("new") or f.get("password", "")
+                if f.get("confirm") and f.get("confirm") != new:
+                    return self.redirect("/profile?err=New+passwords+do+not+match")
+                try:
+                    reset_lock_password(self.session_user(), new,
+                                        self.session_info().get("admin"))
+                except ValueError as e:
+                    return self.redirect("/profile?err=" + quote(str(e)))
+                return self.redirect("/profile?msg=Locked+password+reset.+Photos+already+locked+still+need+the+old+password+to+unlock.")
             return self.send_bytes(404, page("Not found", "<p class=err>Not found.</p>"))
         except Exception as e:
             return self.send_bytes(400, page("Error", f"<p class=err>{html.escape(str(e))}</p>"
