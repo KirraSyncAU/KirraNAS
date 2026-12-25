@@ -146,7 +146,7 @@ class PoolPlanTests(unittest.TestCase):
         src=(Path(__file__).parent.parent/"app.py").read_text()
         for needle in ("openPhotoViewer","pvArrowL","pvArrowR","ArrowLeft",
                        "ArrowRight","touchstart","touchend","mediaList",
-                       "data-photo","/gate/kirraphotos-app","KirraPhotos viewer"):
+                       "data-a=photo","/gate/kirraphotos-app","KirraPhotos viewer"):
             self.assertIn(needle,src,needle)
         # images no longer fall through to the plain iframe viewer
         self.assertIn("['pdf','mp3']",src)
@@ -2060,6 +2060,13 @@ class KirraOfficeOpenTests(unittest.TestCase):
             self.assertIn(b"DocsAPI.DocEditor", page)
             self.assertIn(b"/office/callback?token=", page)
             self.assertIn(b'"token"', page)  # JWT-signed config
+            # KirraNAS-window mode embeds DocsAPI directly (no nested
+            # iframe of /office/edit — that broke in-window, Rasel)
+            self.assertIn("8483/web-apps/apps/api/documents/api.js", r["api_js"])
+            self.assertEqual(r["config"]["document"]["title"], "My Doc.docx")
+            src = Path(app.__file__).read_text()
+            self.assertIn("new DocsAPI.DocEditor(body.querySelector('#ofEd'),r.config)", src)
+            self.assertNotIn("'<iframe src=\"'+r.url+'\"", src)
         finally:
             app.DEMO = old
 
@@ -2082,7 +2089,7 @@ class KirraOfficeOpenTests(unittest.TestCase):
 
     def test_file_manager_office_ui_and_mounts(self):
         src = Path(app.__file__).read_text()
-        self.assertIn("data-office", src)
+        self.assertIn("data-dots", src)
         self.assertIn("Open in browser tab", src)
         self.assertIn("Open in KirraNAS window", src)
         self.assertIn("/mnt:/mnt/mnt", src)  # mounts visible in KirraOffice
@@ -2117,3 +2124,18 @@ class KirraCloudPermissionTests(unittest.TestCase):
         for needle in ("kirracloud_fix_permissions","kirracloud_config_writable",
                        "33:33","config-writable","kirracloud.permissions"):
             self.assertIn(needle,src,needle)
+
+
+class FileManagerSelectTests(unittest.TestCase):
+    # Rasel 26 Dec 2026: File Browser same ⋯ + tick-box selection as
+    # KirraPhotos, bottom bar Open in KirraNAS / new tab.
+    def test_fm_dots_tick_bottom_bar(self):
+        src = Path(app.__file__).read_text()
+        for needle in ("data-dots", "data-tick", "fmBottom", "fmbottom",
+                       "🪟 Open in KirraNAS", "↗ Open in new tab",
+                       "oncontextmenu", "selected</b>"):
+            self.assertIn(needle, src, needle)
+        # clean cards: no per-item button row in File Manager any more
+        fm = src[src.index("async function initFiles"):src.index("function filterApps")]
+        self.assertNotIn("data-ren", fm)
+        self.assertNotIn("data-del", fm)

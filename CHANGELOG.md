@@ -1,5 +1,14 @@
 # KirraNAS OS changelog
 ## Unreleased
+- File Browser ⋯/tick-box/bottom bar (Rasel): every file/folder card
+  has a tick-box and ⋯ menu (right-click too) — Open in KirraNAS,
+  Open in new tab, Download, KirraPhotos/KirraOffice, Rename, Select,
+  Delete. Selecting shows a bottom bar (count, Open in KirraNAS, Open
+  in new tab, Download/Rename for one, Delete, Clear); per-item
+  button rows removed, same as KirraPhotos.
+- KirraOffice in KirraNAS window fixed: DocsAPI now embeds directly
+  in the window (flex fill) instead of a nested iframe of the editor
+  page, which broke in-window while the new tab worked.
 - KirraOffice docx refused-to-connect fix (hub12, Rasel): File Manager
   documents now open directly in KirraOffice/OnlyOffice (portal-hosted
   editor page, browser tab or KirraNAS window) — never through

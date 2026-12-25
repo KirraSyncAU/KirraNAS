@@ -4579,7 +4579,7 @@ def _office_token_ok(token):
 
 OFFICE_INTERNAL_PORT=8767
 
-def office_editor_page(raw, username, host):
+def office_editor_config(raw, username, host):
     """Portal-hosted KirraOffice editor (standalone OnlyOffice, no
     KirraCloud/Nextcloud needed — Rasel hub12 docx refused-to-connect
     26 Dec 2026: the old path iframed Nextcloud :8443, which was down,
@@ -4608,6 +4608,15 @@ def office_editor_page(raw, username, host):
                          "user":{"id":username or "kirranas","name":username or "KirraNAS user"},
                          "customization":{"autosave":True,"forcesave":True}}}
     cfg["token"]=_office_jwt(cfg)
+    return cfg
+
+def office_editor_page(raw, username, host):
+    path=_safe_path(raw)
+    if path is None or (not DEMO and not path.is_file()):
+        return None
+    cfg=office_editor_config(raw, username, host)
+    if cfg is None:
+        return None
     page=("<!doctype html><html><head><meta charset=utf-8>"
           f"<title>{html.escape(path.name)} — KirraOffice</title>"
           "<style>html,body{margin:0;height:100%;background:#17102b}"
@@ -4697,7 +4706,9 @@ def office_open(raw, username, host):
             return {"ok": False, "error": "KirraOffice document server is installed but not answering (port 8082). It may still be starting — wait a minute and try again, or App Store → KirraOffice → reinstall to restart it. Your document is untouched."}
     audit("office.open", str(path))
     return {"ok": True, "url": "/office/edit?path="+_q(str(path),safe=""),
-            "editor": True, "name": path.name}
+            "editor": True, "name": path.name,
+            "api_js": f"https://{host}:8483/web-apps/apps/api/documents/api.js",
+            "config": office_editor_config(str(path), username, host)}
 
 # --- custom Docker apps ---
 def custom_apps():
@@ -9032,7 +9043,7 @@ details.raw{margin-top:8px}details.raw summary{cursor:pointer;color:#b9aede;font
 details.raw pre{font-size:11.5px}
 .fmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px;margin-top:12px}
 .fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
-.fmitem:hover{border-color:#e8b64c}.fmitem .ic{font-size:38px;display:block}
+.fmitem:hover{border-color:#e8b64c}.fmitem{position:relative}.fmitem.sel{outline:2px solid #e8b64c;background:rgba(232,182,76,.12)}.fmitem .tick{position:absolute;top:6px;left:6px;width:20px;height:20px;accent-color:#e8b64c;cursor:pointer;z-index:2}.fmitem .dots{position:absolute;top:4px;right:4px;padding:2px 8px;z-index:2}.fmmenu{position:fixed;z-index:9999;background:#1d1433;border:1px solid #7c5cff;border-radius:12px;padding:6px;min-width:210px;box-shadow:0 12px 32px rgba(0,0,0,.55)}.fmmenu button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 10px;border-radius:8px;cursor:pointer}.fmmenu button:hover{background:rgba(124,92,255,.35)}.fmbottom{position:sticky;bottom:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1d1433;border:1px solid #e8b64c;border-radius:14px;padding:10px;margin-top:12px}.fmitem .ic{font-size:38px;display:block}
 .fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
 .crumbs a{color:#e8b64c;text-decoration:none;cursor:pointer}
 .picker{position:fixed;inset:0;background:rgba(5,2,16,.7);z-index:950;display:grid;place-items:center}
@@ -9173,7 +9184,7 @@ __STORE_BTN__
 <label class=ghost style="cursor:pointer">📁 Upload folder<input type=file id=fmUploadDir webkitdirectory style="display:none"></label>
 </div>
 <p><b id=fmPath>/srv</b></p>
-<div id=fmList></div>
+<div id=fmList></div><div id=fmBottom></div>
 </template>
 
 <template id=tpl-shell>
@@ -10644,37 +10655,98 @@ async function initFiles(root){
     mp3:'🎵',flac:'🎵',wav:'🎵',pdf:'📕',doc:'📘',docx:'📘',xls:'📗',xlsx:'📗',
     zip:'🗜️',tar:'🗜️',gz:'🗜️',iso:'💿',txt:'📝',md:'📝'}[e]||'📄';};
   mediaList=r.entries.filter(en=>!en.dir&&['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'].includes(en.name.split('.').pop().toLowerCase())).map(en=>(cur==='/'?'':cur)+'/'+en.name);
-  q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
-   const full=(cur==='/'?'':cur)+'/'+en.name;
-   return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}">`+
-   `<span class=ic>${en.dir?'📁':icon(en.name)}</span><div class=nm>${esc(en.name)}</div>`+
-   `<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div>`+
-   `<div style="margin-top:6px">`+
-   (en.dir?'':`<a class=ghost href="/api/files/download?path=${encodeURIComponent(full)}">⬇</a> `)+
-   (!en.dir&&['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'].includes(en.name.split('.').pop().toLowerCase())
-     ?`<button class=ghost data-photo="${esc(full)}" title="Open in KirraPhotos viewer (‹ › arrows, keyboard, swipe)">📷</button> `:'')+
-   (!en.dir&&['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp','pdf'].includes(en.name.split('.').pop().toLowerCase())
-     ?`<button class=ghost data-office="${esc(full)}" title="Open in KirraOffice (OnlyOffice, KirraNAS SSO)">📘</button> `:'')+
-   `<button class=ghost data-ren="${esc(full)}">✏️</button> `+
-   `<button class=ghost data-del="${esc(full)}">🗑️</button></div></div>`;}).join('')
-   ||'<p class=muted>Empty folder</p>')+'</div>';
-  root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{if(e.target.closest('button,a'))return;go(a.dataset.go);});
-  root.querySelectorAll('[data-open]').forEach(a=>a.onclick=e=>{
-   if(e.target.closest('button,a'))return;openFile(a.dataset.open,mediaList);});
-  root.querySelectorAll('[data-office]').forEach(b=>b.onclick=()=>openOffice(b.dataset.office));
-  root.querySelectorAll('[data-photo]').forEach(b=>b.onclick=()=>openPhotoViewer(b.dataset.photo,mediaList));
-  root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
-   if(await kirraConfirm('Delete this item?',b.dataset.del+' will be permanently deleted. This cannot be undone.','Delete',true,'🗑️')){
-    await post('/api/files',{action:'delete',path:b.dataset.del});go(cur);}});
-  root.querySelectorAll('[data-ren]').forEach(b=>b.onclick=()=>{
-   const tile=b.closest('.fmitem');const old=b.dataset.ren.split('/').pop();
+  const sel=new Set();
+  const OFFICE=['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp','pdf'];
+  const MEDIA=['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'];
+  const extOf=n=>n.split('.').pop().toLowerCase();
+  function openInKirraNAS(full,isDir){if(isDir)go(full);else openFile(full,mediaList);}
+  function openNewTab(full,isDir){
+   if(isDir){toast('Folders open in KirraNAS — select a file for a new tab.');return;}
+   if(OFFICE.includes(extOf(full))&&extOf(full)!=='pdf')openOffice(full,'tab');
+   else window.open('/api/files/view?path='+encodeURIComponent(full),'_blank');}
+  function renameItem(full){
+   const tile=[...root.querySelectorAll('.fmitem')].find(t=>(t.dataset.go||t.dataset.open)===full);
+   if(!tile)return;const old=full.split('/').pop();
    tile.innerHTML='<input value="'+esc(old)+'" style="width:90%"><div class=btnrow style="justify-content:center;margin-top:6px"><button>Save</button><button class=ghost>Cancel</button></div>';
    const inp=tile.querySelector('input');inp.focus();inp.select();
    tile.querySelectorAll('button')[0].onclick=async()=>{
-    if(inp.value.trim()&&inp.value.trim()!==old){
-     await post('/api/files',{action:'rename',path:b.dataset.ren,name:inp.value.trim()});}
+    if(inp.value.trim()&&inp.value.trim()!==old)
+     await post('/api/files',{action:'rename',path:full,name:inp.value.trim()});
     go(cur);};
-   tile.querySelectorAll('button')[1].onclick=()=>go(cur);});
+   tile.querySelectorAll('button')[1].onclick=()=>go(cur);}
+  async function deleteItems(paths){
+   if(await kirraConfirm('Delete '+paths.length+' item(s)?',
+     paths.join('\n')+'\nwill be permanently deleted. This cannot be undone.','Delete',true,'🗑️')){
+    for(const path of paths)await post('/api/files',{action:'delete',path});
+    go(cur);}}
+  function bottomBar(){
+   const bar=q('#fmBottom');if(!bar)return;
+   if(!sel.size){bar.innerHTML='';return;}
+   const items=[...sel].map(full=>{const en=r.entries.find(e=>((cur==='/'?'':cur)+'/'+e.name)===full);
+     return {full,dir:!!(en&&en.dir)};});
+   const one=items.length===1?items[0]:null;
+   bar.innerHTML='<div class=fmbottom><b>☑ '+items.length+' selected</b>'
+    +'<button id=fmBBOpen>🪟 Open in KirraNAS</button>'
+    +'<button class=ghost id=fmBBTab>↗ Open in new tab</button>'
+    +(one&&!one.dir?'<a class=ghost href="/api/files/download?path='+encodeURIComponent(one.full)+'">⬇ Download</a>':'')
+    +(one?'<button class=ghost id=fmBBRen>✏️ Rename</button>':'')
+    +'<button class=ghost id=fmBBDel>🗑️ Delete</button>'
+    +'<button class=ghost id=fmBBClear>Clear</button></div>';
+   bar.querySelector('#fmBBOpen').onclick=()=>items.forEach(i=>openInKirraNAS(i.full,i.dir));
+   bar.querySelector('#fmBBTab').onclick=()=>items.forEach(i=>openNewTab(i.full,i.dir));
+   if(one)bar.querySelector('#fmBBRen').onclick=()=>renameItem(one.full);
+   bar.querySelector('#fmBBDel').onclick=()=>deleteItems(items.map(i=>i.full));
+   bar.querySelector('#fmBBClear').onclick=()=>go(cur);}
+  function menu(x,y,full,isDir){
+   document.querySelectorAll('.fmmenu').forEach(m=>m.remove());
+   const m=document.createElement('div');m.className='fmmenu';
+   m.style.left=Math.min(x,innerWidth-230)+'px';m.style.top=Math.min(y,innerHeight-300)+'px';
+   m.innerHTML='<button data-a=open>🪟 Open in KirraNAS</button>'
+    +(isDir?'':'<button data-a=tab>↗ Open in new tab</button>'
+      +'<button data-a=dl>⬇ Download</button>')
+    +(MEDIA.includes(extOf(full))?'<button data-a=photo>📷 KirraPhotos viewer</button>':'')
+    +(OFFICE.includes(extOf(full))?'<button data-a=office>📘 KirraOffice</button>':'')
+    +'<button data-a=ren>✏️ Rename</button><button data-a=sel>☑ Select</button>'
+    +'<button data-a=del>🗑️ Delete</button>';
+   document.body.appendChild(m);
+   const close=ev=>{if(!m.contains(ev.target)){m.remove();document.removeEventListener('click',close);}};
+   setTimeout(()=>document.addEventListener('click',close),0);
+   m.querySelectorAll('button').forEach(b=>b.onclick=()=>{
+    m.remove();const a=b.dataset.a;
+    if(a==='open')openInKirraNAS(full,isDir);
+    else if(a==='tab')openNewTab(full,isDir);
+    else if(a==='dl')location.href='/api/files/download?path='+encodeURIComponent(full);
+    else if(a==='photo')openPhotoViewer(full,mediaList);
+    else if(a==='office')openOffice(full);
+    else if(a==='ren')renameItem(full);
+    else if(a==='del')deleteItems([full]);
+    else if(a==='sel'){sel.add(full);syncSel();}});}
+  function syncSel(){
+   root.querySelectorAll('.fmitem').forEach(t=>{
+    const full=t.dataset.go||t.dataset.open,on=sel.has(full);
+    t.classList.toggle('sel',on);
+    const tick=t.querySelector('.tick');if(tick)tick.checked=on;});
+   bottomBar();}
+  q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
+   const full=(cur==='/'?'':cur)+'/'+en.name;
+   return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}">`
+   +`<input type=checkbox class=tick data-tick="${esc(full)}" title="Select">`
+   +`<button class="ghost dots" data-dots="${esc(full)}" data-dir="${en.dir?1:0}" title="More actions">⋯</button>`
+   +`<span class=ic>${en.dir?'📁':icon(en.name)}</span><div class=nm>${esc(en.name)}</div>`
+   +`<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div></div>`;}).join('')
+   ||'<p class=muted>Empty folder</p>')+'</div>';
+  bottomBar();
+  root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{
+   if(e.target.closest('button,a,input'))return;go(a.dataset.go);});
+  root.querySelectorAll('[data-open]').forEach(a=>a.onclick=e=>{
+   if(e.target.closest('button,a,input'))return;openFile(a.dataset.open,mediaList);});
+  root.querySelectorAll('.fmitem').forEach(t=>t.oncontextmenu=e=>{
+   e.preventDefault();menu(e.clientX,e.clientY,t.dataset.go||t.dataset.open,!!t.dataset.go);});
+  root.querySelectorAll('[data-dots]').forEach(b=>b.onclick=e=>{
+   e.stopPropagation();const rct=b.getBoundingClientRect();
+   menu(rct.left,rct.bottom+4,b.dataset.dots,b.dataset.dir==='1');});
+  root.querySelectorAll('[data-tick]').forEach(c=>c.onchange=()=>{
+   if(c.checked)sel.add(c.dataset.tick);else sel.delete(c.dataset.tick);syncSel();});
  }
  window.fmGo=go;
  q('#fmUp').onclick=()=>{if(parent)go(parent);};
@@ -10820,14 +10892,31 @@ async function openOffice(path,mode){
  catch(e){toast('KirraOffice: '+e.message,true);return;}
  if(!r.ok){toast(r.error,true);return;}
  if(mode==='window'){
+  // Embed DocsAPI directly in the KirraNAS window (Rasel: doc works in
+  // new tab, broken in KirraNAS window — nested iframe sizing broke
+  // the editor). No iframe of /office/edit; flex column, editor fills.
   const win=makeWin('office-'+path,'📘 '+r.name+' — KirraOffice',1100,760);win.classList.add('max');
-  const body=win.querySelector('.winbody');body.style.padding='0';
-  body.innerHTML='<div class=btnrow style="padding:8px 10px"><button id=ofTab>↗ Open in browser tab</button>'
+  const body=win.querySelector('.winbody');
+  body.style.padding='0';body.style.display='flex';body.style.flexDirection='column';body.style.overflow='hidden';
+  body.innerHTML='<div class=btnrow style="padding:8px 10px;flex:0 0 auto"><button id=ofTab>↗ Open in browser tab</button>'
    +'<a class=ghost href="/api/files/download?path='+encodeURIComponent(path)+'">⬇ Download</a>'
-   +'<span class=muted>Signed in with KirraNAS SSO · edits save to the NAS file. Edits save back to the NAS file.</span></div>'
-   +'<iframe src="'+r.url+'" style="width:100%;height:calc(100% - 52px);border:0;background:#fff"></iframe>';
+   +'<span class=muted>Signed in with KirraNAS SSO · edits save to the NAS file.</span></div>'
+   +'<div id=ofMsg style="padding:18px">Opening KirraOffice…</div>'
+   +'<div id=ofEd style="flex:1;min-height:0"></div>';
   body.querySelector('#ofTab').onclick=()=>window.open(r.url,'_blank');
   focusWin('office-'+path);
+  const start=()=>{
+   const msg=body.querySelector('#ofMsg');if(msg)msg.remove();
+   try{new DocsAPI.DocEditor(body.querySelector('#ofEd'),r.config);}
+   catch(e){body.querySelector('#ofEd').innerHTML='<p style="padding:18px">KirraOffice editor failed to start in this window ('+esc(e.message)+'). Use ↗ Open in browser tab above.</p>';}};
+  if(window.DocsAPI)start();
+  else{
+   const sc=document.createElement('script');sc.src=r.api_js;
+   sc.onload=()=>window.DocsAPI?start()
+     :(body.querySelector('#ofMsg').textContent='KirraOffice document server is not answering — App Store → KirraOffice → reinstall/start, wait a minute, try again. Or use ↗ Open in browser tab.');
+   sc.onerror=()=>{const m=body.querySelector('#ofMsg');
+     if(m)m.textContent='KirraOffice document server is not answering — App Store → KirraOffice → reinstall/start, wait a minute, try again. Or use ↗ Open in browser tab.';};
+   document.head.appendChild(sc);}
  } else {
   window.open(r.url,'_blank');
   toast(r.editor?'Opening in KirraOffice (OnlyOffice) — KirraNAS SSO, edits save to the NAS file.'
