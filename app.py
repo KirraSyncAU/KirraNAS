@@ -1407,7 +1407,12 @@ def _repair_target_files(base, unit_paths=None):
     targets=[]
     for pattern in ("*/docker-compose.yml","*/docker-compose.yaml",
                     "*/native/*.service","*/.env","*/*.env",
-                    "*/config.php","*/*/config.php"):
+                    "*/config.php","*/*/config.php",
+                    # Persisted app config (KirraNVR data/config.json
+                    # holds its OIDC issuer): Rasel 25 Dec 2026 the
+                    # compose env was repaired + container recreated,
+                    # but config.json still said the old IP and won.
+                    "*/data/config.json"):
         try: targets+=sorted(base.glob(pattern))
         except Exception: pass
     targets+=[base/"jellyfin"/"config"/"plugins"/"configurations"/"SSO-Auth.xml"]
@@ -1501,6 +1506,16 @@ def repair_host_change(request_host="", app_id=None, restart=True,
                         report["changed_files"].append(str(path))
                         if path.name in ("docker-compose.yml","docker-compose.yaml"):
                             changed_compose.append(path)
+                        elif path.name=="config.json" and path.parent.name=="data":
+                            # Persisted app config changed: the running
+                            # app must restart to pick it up.
+                            app_dir=path.parent.parent
+                            for cn in ("docker-compose.yml","docker-compose.yaml"):
+                                if (app_dir/cn).exists():
+                                    changed_compose.append(app_dir/cn); break
+                            for unit in sorted((app_dir/"native").glob("*.service")) \
+                                    if (app_dir/"native").exists() else []:
+                                changed_units.append(unit)
                         elif path.suffix==".service":
                             changed_units.append(path)
                         elif path.name=="SSO-Auth.xml":
@@ -1560,7 +1575,7 @@ def repair_host_change(request_host="", app_id=None, restart=True,
             audit("host.repair",f"{','.join(old_hosts)} -> {new}; "
                   f"files={len(report['changed_files'])}")
     if restart and old_hosts and shutil.which("docker"):
-        for compose in changed_compose:
+        for compose in list(dict.fromkeys(changed_compose)):
             if app_id and compose.parent.name not in \
                     _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
                 continue  # gate click: only the clicked app waits
@@ -1688,18 +1703,26 @@ def ensure_app_host_current(app_id,host,apps_dir=None):
                              "{{json .Config.Env}}",cid],
                             capture_output=True,text=True,timeout=20).stdout
                         stale|=set(_stale_nas_hosts(env,new))
+                    # Persisted app config can hold the stale issuer
+                    # even when container env is current (KirraNVR
+                    # data/config.json, Rasel 25 Dec 2026 .174->.12).
+                    data_cfg=base/folder/"data"/"config.json"
+                    try:
+                        stale|=set(_stale_nas_hosts(data_cfg.read_text(),new))
+                    except Exception: pass
                     if stale:
                         report["stale_hosts"]=sorted(
                             set(report["stale_hosts"])|stale)
                         # Compose should already be repaired; rewrite
                         # defensively so the recreate cannot re-bake
                         # the old address.
-                        try:
-                            text=compose.read_text(); fixed=text
-                            for old in stale:
-                                fixed=_replace_stored_host(fixed,old,new)
-                            if fixed!=text: compose.write_text(fixed)
-                        except Exception: pass
+                        for target in (compose, base/folder/"data"/"config.json"):
+                            try:
+                                text=target.read_text(); fixed=text
+                                for old in stale:
+                                    fixed=_replace_stored_host(fixed,old,new)
+                                if fixed!=text: target.write_text(fixed)
+                            except Exception: pass
                         r=subprocess.run(
                             ["docker","compose","-f",str(compose),
                              "up","-d","--force-recreate"],
@@ -1732,8 +1755,19 @@ def ensure_app_host_current(app_id,host,apps_dir=None):
                         ["systemctl","show",unit,"-p","Environment",
                          "--value"],capture_output=True,text=True,
                         timeout=20).stdout
-                    stale=_stale_nas_hosts(env,new)
+                    stale=set(_stale_nas_hosts(env,new))
+                    data_cfg=base/folder/"data"/"config.json"
+                    try:
+                        stale|=set(_stale_nas_hosts(data_cfg.read_text(),new))
+                    except Exception: pass
+                    stale=sorted(stale)
                     if not stale: continue
+                    try:
+                        text=data_cfg.read_text(); fixed=text
+                        for old in stale:
+                            fixed=_replace_stored_host(fixed,old,new)
+                        if fixed!=text: data_cfg.write_text(fixed)
+                    except Exception: pass
                     report["stale_hosts"]=sorted(
                         set(report["stale_hosts"])|set(stale))
                     subprocess.run(["systemctl","daemon-reload"],

@@ -1108,6 +1108,48 @@ class HostChangeRepairTests(unittest.TestCase):
         self.assertEqual(rep["recreated"], [])
         self.assertFalse(any("up" in c for c in calls))
 
+    def test_repair_and_ensure_cover_persisted_app_config(self):
+        """Rasel 25 Dec 2026 exact URL: authorize host .174 with
+        redirect_uri http://127.0.0.1:8770/oidc/callback. Cause:
+        KirraNVR data/config.json persisted the .174 issuer and won
+        over the repaired compose env; repair never targeted it."""
+        old="192.168.11.174"
+        data=app.APPS_DIR/"kirranvr"/"data"; data.mkdir(parents=True,exist_ok=True)
+        (data/"config.json").write_text(json.dumps({
+            "cameras":[{"main_rtsp":"rtsp://192.168.22.6:554/stream1"}],
+            "oidc":{"issuer":f"https://{old}:8768","client_secret":"keep"}}))
+        rep=app.repair_host_change("192.168.11.12",restart=False,unit_paths=[])
+        self.assertIn(old,rep["old_hosts"])
+        text=(data/"config.json").read_text()
+        self.assertIn("https://192.168.11.12:8768",text)
+        self.assertNotIn(old,text)
+        self.assertIn("rtsp://192.168.22.6:554",text)  # camera untouched
+        self.assertIn("keep",text)
+        # ensure: env current but persisted config stale again -> recreate
+        (data/"config.json").write_text(json.dumps(
+            {"oidc":{"issuer":f"https://{old}:8768"}}))
+        compose=app.APPS_DIR/"kirranvr"/"docker-compose.yml"
+        compose.write_text("      - KIRRANVR_OIDC_ISSUER=https://192.168.11.12:8768\n")
+        calls=[]
+        class R:
+            def __init__(self,stdout="",returncode=0):
+                self.stdout,self.stderr,self.returncode=stdout,"",returncode
+        def fake_run(cmd,**kw):
+            calls.append(cmd)
+            if "ps" in cmd: return R("abc123\n")
+            if cmd[:2]==["docker","inspect"]:
+                return R(json.dumps(["KIRRANVR_OIDC_ISSUER=https://192.168.11.12:8768"]))
+            return R()
+        orig_run,orig_which=app.subprocess.run,app.shutil.which
+        app.subprocess.run=fake_run; app.shutil.which=lambda n:"/usr/bin/docker"
+        try:
+            rep=app.ensure_app_host_current("kirranvr","192.168.11.12")
+        finally:
+            app.subprocess.run,app.shutil.which=orig_run,orig_which
+        self.assertEqual(rep["stale_hosts"],[old])
+        self.assertEqual(rep["recreated"],["kirranvr"])
+        self.assertNotIn(old,(data/"config.json").read_text())
+
     def test_pikistudio_has_no_stored_host_to_repair(self):
         # Built-in app: relative URL behind the portal session, so an
         # IP change cannot break it and repair must not rewrite its
