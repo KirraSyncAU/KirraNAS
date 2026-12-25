@@ -1941,6 +1941,96 @@ def ensure_default_kirraoffice():
     except Exception:
         return False
 
+def _embedded_bundle_fingerprint(bundle_id):
+    """Hash of the bundle code shipped inside KirraNAS (app.py +
+    static/), so a KirraNAS update that carries new bundle code is
+    detected against the last refreshed copy."""
+    folder = APPS_DIR / bundle_id
+    h = hashlib.sha256()
+    found = False
+    for p in sorted(folder.rglob("*")):
+        if not p.is_file() or "data" in p.relative_to(folder).parts \
+                or p.name in ("docker-compose.yml",) \
+                or "__pycache__" in p.parts:
+            continue
+        h.update(str(p.relative_to(folder)).encode())
+        h.update(p.read_bytes())
+        found = True
+    return h.hexdigest() if found else ""
+
+def ensure_embedded_bundles_current():
+    """Curl/App Store update refresh (Rasel hub12, 26 Dec): a KirraNAS
+    update overlays new embedded bundle code (KirraPlay/KirraPhotos)
+    on disk, but the installed bundle keeps running the old code —
+    Docker single-file bind mount / native copy in /opt — until a
+    manual App Store reinstall. Normal users should never need that:
+    on portal startup, any installed embedded bundle whose shipped
+    code changed since the last refresh is reinstalled once in the
+    background with task-bar progress. Reinstall preserves the data
+    folder and adopts the existing OIDC client secret (see
+    install_bundle), so library/config/SSO survive. A bundle with no
+    recorded fingerprint (installed before this check existed) is
+    refreshed once. Never in demo/live mode."""
+    refreshed = []
+    try:
+        if DEMO or is_live_mode():
+            return refreshed
+        cfg = config()
+        marks = cfg.get("embedded_bundle_code_hash")
+        if not isinstance(marks, dict):
+            marks = {}
+        st = state()
+        apps = (st.get("apps") or {}) if isinstance(st, dict) else {}
+        for bundle_id in sorted(EMBEDDED_CODE_BUNDLES):
+            rec = apps.get(bundle_id) or {}
+            folder = APPS_DIR / bundle_id
+            installed = bool(rec.get("installed")) or \
+                (folder / "docker-compose.yml").exists() or \
+                (folder / "native" / "installed.json").exists()
+            if not installed:
+                continue
+            fp = _embedded_bundle_fingerprint(bundle_id)
+            if not fp or marks.get(bundle_id) == fp:
+                continue
+            mode = rec.get("mode") if rec.get("mode") in ("docker", "native") \
+                else ("native" if (folder / "native" / "installed.json").exists()
+                      and not (folder / "docker-compose.yml").exists()
+                      else "docker")
+            if NAS_ONLY and mode != "native":
+                continue
+            r = start_bundle_install(bundle_id, mode=mode)
+            if r.get("ok"):
+                marks[bundle_id] = fp
+                cfg["embedded_bundle_code_hash"] = marks
+                save_json(CONFIG_PATH, cfg)
+                refreshed.append(bundle_id)
+            audit("apps.embedded.auto_refresh",
+                  f"{bundle_id} ({mode}): " +
+                  str(r.get("message") or r.get("error")))
+    except Exception:
+        pass
+    return refreshed
+
+def _mark_embedded_bundle_current(bundle_id):
+    """Record shipped-code fingerprint after a successful manual
+    App Store install/reinstall, so startup auto-refresh does not
+    redo work the user just did."""
+    try:
+        if bundle_id not in EMBEDDED_CODE_BUNDLES or DEMO:
+            return
+        fp = _embedded_bundle_fingerprint(bundle_id)
+        if not fp:
+            return
+        cfg = config()
+        marks = cfg.get("embedded_bundle_code_hash")
+        if not isinstance(marks, dict):
+            marks = {}
+        marks[bundle_id] = fp
+        cfg["embedded_bundle_code_hash"] = marks
+        save_json(CONFIG_PATH, cfg)
+    except Exception:
+        pass
+
 
 # --- web shell (admin only, PTY with polling) ---
 SHELL_SESSIONS = {}
@@ -7132,6 +7222,8 @@ def start_bundle_install(bundle_id, mode="docker"):
             r=install_bundle(bundle_id,job_id=job_id,mode=mode)
         except Exception as ex:
             r={"ok":False,"message":f"{name} install failed: {ex}","log":[]}
+        if r.get("ok"):
+            _mark_embedded_bundle_current(bundle_id)
         _job_update(job_id,pct=100,done=True,ok=bool(r.get("ok")),
                     stage="Done" if r.get("ok") else "Failed",
                     message=r.get("message") or r.get("error") or "",
@@ -11961,6 +12053,10 @@ def main():
         # KirraOffice default installed (inside KirraCloud): once, in the
         # background with task-bar progress; never live/demo/32-bit.
         ensure_default_kirraoffice()
+        # Curl update carried new embedded bundle code (KirraPlay/
+        # KirraPhotos): refresh installed bundles once in the
+        # background, data/OIDC preserved — no manual reinstall.
+        ensure_embedded_bundles_current()
     def _sampler():
         while True:
             try: overview()

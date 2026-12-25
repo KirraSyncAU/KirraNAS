@@ -541,6 +541,63 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIn("kirraplay-suite-shell-v3",shipped.read_text())
         compose=app.bundle_compose("kirraplaysuite")
         self.assertIn("./data:/opt/kirraplaysuite-data",compose)
+    def test_embedded_bundle_auto_refresh_after_curl_update(self):
+        # Rasel hub12 26 Dec: curl update overlays new embedded code
+        # but installed KirraPlay kept running shell v2. Portal
+        # startup now refreshes installed embedded bundles once when
+        # shipped code changed (or no fingerprint recorded yet),
+        # preserving data/OIDC via the normal reinstall path.
+        import tempfile
+        old=(app.DEMO,app.CONFIG_PATH,app.STATE_PATH,app.APPS_DIR,
+             app.start_bundle_install,app.is_live_mode,app.audit)
+        calls=[]
+        with tempfile.TemporaryDirectory() as td:
+            td=pathlib.Path(td)
+            app.DEMO=False
+            app.CONFIG_PATH=td/"config.json"
+            app.STATE_PATH=td/"state.json"
+            app.APPS_DIR=td/"apps"
+            app.is_live_mode=lambda: False
+            app.audit=lambda *a,**k: None
+            app.start_bundle_install=lambda bid,mode="docker": (
+                calls.append((bid,mode)) or {"ok":True,"message":"job"})
+            shipped=app.APPS_DIR/"kirraplaysuite"/"static"
+            shipped.mkdir(parents=True)
+            (app.APPS_DIR/"kirraplaysuite"/"app.py").write_text("# v3")
+            (shipped/"sw.js").write_text("kirraplay-suite-shell-v3")
+            data=app.APPS_DIR/"kirraplaysuite"/"data"
+            data.mkdir(); (data/"library.json").write_text("{}")
+            app.STATE_PATH.write_text(json.dumps({"apps":{
+                "kirraplaysuite":{"installed":True,"mode":"native"}}}))
+            app.CONFIG_PATH.write_text(json.dumps(
+                {"oidc_clients":{"kirraplaysuite":{"secret":"keep-me"}}}))
+            try:
+                # no fingerprint yet (pre-feature install): refresh once
+                self.assertEqual(app.ensure_embedded_bundles_current(),
+                                 ["kirraplaysuite"])
+                self.assertEqual(calls,[("kirraplaysuite","native")])
+                cfg=json.loads(app.CONFIG_PATH.read_text())
+                self.assertEqual(
+                    cfg["oidc_clients"]["kirraplaysuite"]["secret"],"keep-me")
+                self.assertTrue((data/"library.json").exists())
+                # current now: no second refresh on next startup
+                self.assertEqual(app.ensure_embedded_bundles_current(),[])
+                self.assertEqual(len(calls),1)
+                # shipped code changes again: refresh again
+                (shipped/"sw.js").write_text("kirraplay-suite-shell-v4")
+                self.assertEqual(app.ensure_embedded_bundles_current(),
+                                 ["kirraplaysuite"])
+                # not installed: never auto-installed by refresh
+                app.STATE_PATH.write_text(json.dumps({"apps":{}}))
+                (app.APPS_DIR/"kirraplaysuite"/"docker-compose.yml").unlink(
+                    missing_ok=True)
+                (shipped/"sw.js").write_text("kirraplay-suite-shell-v5")
+                self.assertEqual(app.ensure_embedded_bundles_current(),[])
+            finally:
+                (app.DEMO,app.CONFIG_PATH,app.STATE_PATH,app.APPS_DIR,
+                 app.start_bundle_install,app.is_live_mode,app.audit)=old
+        src=Path(app.__file__).read_text()
+        self.assertIn("ensure_embedded_bundles_current()",src)
     def test_app_store_default_only_kirra_apps(self):
         # Rasel 26 Dec: Default section only Kirra apps, KirraCloud
         # first; others are normal apps. KirraOffice (in KirraCloud)
