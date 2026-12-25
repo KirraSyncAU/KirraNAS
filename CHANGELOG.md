@@ -1,5 +1,8 @@
 # KirraNAS OS changelog
 ## Unreleased
+- App Store status icons per card: every bundle and catalog card
+  now shows 🟢 Running / 🟠 Installed · stopped / ⚪ Not installed
+  with a matching status dot (bundle cards previously had none).
 - KirraPlay bundle refresh v0.6.0: embedded engine synced to
   KirraPlaySuite 0.6.0 (YouTube watch & download — quality presets,
   size estimates, download queue into library folders, shell v9).

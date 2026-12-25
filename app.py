@@ -8947,6 +8947,14 @@ def help_html():
             f"<div id=helpNav>{nav}<p class=muted id=helpNone style=display:none>No topics match — try fewer words.</p></div>"
             f"<div id=helpBody><p class=muted>👈 Choose a topic. New here? Start with <b>Getting started</b>.</p>{articles}</div></div>")
 
+def app_status_icon(installed, running):
+    """App Store status icon per card: (icon, label, dot class)."""
+    if running:
+        return ("🟢", "Running", "on")
+    if installed:
+        return ("🟠", "Installed · stopped", "mid")
+    return ("⚪", "Not installed", "off")
+
 def page(username="admin"):
     ov = overview(); cfg = config(); st = state().get("apps", {})
     e = html.escape; links = system_links()
@@ -8993,8 +9001,7 @@ def page(username="admin"):
     apps = ""; kirra_apps = ""
     for a in all_apps():
         rec = st.get(a["id"], {})
-        status = "Running" if rec.get("running") else ("Installed" if rec.get("installed") else "Not installed")
-        dot = "on" if rec.get("running") else ("mid" if rec.get("installed") else "off")
+        _icon, status, dot = app_status_icon(rec.get("installed"), rec.get("running"))
         if rec.get("installed"):
             btn = (f"<button class=ghost onclick=\"act('{a['id']}','stop')\">Stop</button>" if rec.get("running")
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
@@ -9015,7 +9022,7 @@ def page(username="admin"):
                  f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · HTTPS {app_https_endpoint(a)[0]}</p></div>"
                  f"<span class='dot {dot}' title='{status}'></span></div>"
                  f"<p class=desc>{e(a.get('description',''))}</p>"
-                 f"<p class=muted>{'✅ ' if rec.get('installed') else ''}{status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
+                 f"<p class=muted><span class='statusicon' title='{status}'>{_icon}</span> {status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
         if is_kirra_app(a): kirra_apps += _card
         else: apps += _card
@@ -9074,7 +9081,7 @@ def page(username="admin"):
             f"<div><h3>{b['name']}</h3><p class=muted>Built-in app · zero setup · no Docker</p></div>"
             f"<span class='dot {'on' if _inst else 'off'}' title='{'Installed and running' if _inst else 'Files missing'}'></span></div>"
             f"<p class=desc>{b['description']}</p>"
-            f"<p class=muted>{'✅ Installed (built into KirraNAS) · opens behind your KirraNAS login — no separate account. Import media from pools/shares/home; save projects and exports back to the NAS.' if _inst else '⚠ App files missing — update/reinstall KirraNAS.'}</p>"
+            f"<p class=muted>{'🟢 Installed (built into KirraNAS) · opens behind your KirraNAS login — no separate account. Import media from pools/shares/home; save projects and exports back to the NAS.' if _inst else '⚠ App files missing — update/reinstall KirraNAS.'}</p>"
             f"<div class=btnrow><button onclick=\"window.open('/gate/{b['id']}','_blank')\">Open PikiStudio ↗</button>"
             f"<button class=ghost onclick=\"bundle('{b['id']}','builtin')\">Install (zero setup)</button></div></div>")
         scan=("<button class=ghost title='Run PhotoPrism index over pools + home folders' "
@@ -9093,9 +9100,20 @@ def page(username="admin"):
         _docker_btn="" if NAS_ONLY else f"<button onclick=\"bundle('{b['id']}','docker')\">🐳 Install Docker</button>"
         _badge=("⭐ Default installed — KirraOffice" if b['id'] in DEFAULT_INSTALLED_BUNDLES
                 else "Kirra app" if is_kirra_app(b) else "Normal app")
+        _ann=next((x for x in bundle_apps if x["id"]==b["id"]),None)
+        if _ann is not None:
+            _inst,_run=bool(_ann.get("_installed")),bool(_ann.get("_running"))
+        else:
+            _rec=st.get(b["id"],{})
+            _run=bool(_rec.get("running")) or any(b["id"].split("-")[0] in n for n in running_names) or _port_open(b["port"])
+            _inst=bool(_rec.get("installed")) or (APPS_DIR/b["id"]/"docker-compose.yml").exists() or _run or (APPS_DIR/b["id"]/"native"/"installed.json").exists()
+            _run=_run and _inst
+        _icon,_status,_dot=app_status_icon(_inst,_run)
         return (f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>{app_icon_svg(b['id'],b['name'],size=24)}</div>"
-        f"<div><h3>{b['name']}</h3><p class=muted>{_badge} · Zero-config bundle · Port {b['port']}</p></div></div>"
-        f"<p class=desc>{b['description']}</p>{_mode_note}{scan}<div class=btnrow>{_docker_btn}{_native_btn}"
+        f"<div><h3>{b['name']}</h3><p class=muted>{_badge} · Zero-config bundle · Port {b['port']}</p></div>"
+        f"<span class='dot {_dot}' title='{_status}'></span></div>"
+        f"<p class=desc>{b['description']}</p>"
+        f"<p class=muted><span class='statusicon' title='{_status}'>{_icon}</span> {_status}</p>{_mode_note}{scan}<div class=btnrow>{_docker_btn}{_native_btn}"
         f"<button class=ghost title='Opens sign-in choice in a new tab' onclick=\"window.open('/gate/{b['id']}','_blank')\">Open ↗</button></div></div>")
     _visible_bundles = [b for b in BUNDLES if not NAS_ONLY or native_available(b['id']) or b.get('builtin')]
     _default_bundles, _other_bundles = app_store_bundle_sections(_visible_bundles)

@@ -2212,3 +2212,15 @@ class KirraPlaySeparateAppsTests(unittest.TestCase):
         shipped = Path(app.__file__).parent / "apps" / "kirraplaysuite"
         self.assertEqual((shipped / "VERSION").read_text().strip(), "0.6.0")
         self.assertIn('VERSION = "0.6.0"', (shipped / "app.py").read_text())
+
+    def test_app_store_status_icons_per_card(self):
+        # Every App Store card shows a status icon: running /
+        # installed-stopped / not installed.
+        self.assertEqual(app.app_status_icon(True, True), ("🟢", "Running", "on"))
+        self.assertEqual(app.app_status_icon(True, False), ("🟠", "Installed · stopped", "mid"))
+        self.assertEqual(app.app_status_icon(False, False), ("⚪", "Not installed", "off"))
+        src = Path(app.__file__).read_text()
+        # catalog cards + bundle cards both render the icon
+        self.assertGreaterEqual(src.count("class='statusicon'"), 2)
+        self.assertIn("app_status_icon(_inst,_run)", src)
+        self.assertIn("app_status_icon(rec.get", src)
