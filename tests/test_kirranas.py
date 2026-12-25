@@ -510,6 +510,47 @@ class KirraNVRTests(unittest.TestCase):
         self.assertTrue((shipped/"app.py").exists())
         self.assertTrue((shipped/"static"/"index.html").exists())
         self.assertEqual((shipped/"VERSION").read_text().strip(),"0.1.0")
+    def test_app_store_default_only_kirra_apps(self):
+        # Rasel 26 Dec: Default section only Kirra apps, KirraCloud
+        # first; others are normal apps. KirraOffice (in KirraCloud)
+        # is the one default-installed app; Immich is normal now.
+        default, other = app.app_store_bundle_sections()
+        self.assertEqual([b["id"] for b in default],
+                         list(app.KIRRA_BUNDLE_IDS))
+        self.assertEqual(default[0]["id"], "nextcloud-onlyoffice")
+        self.assertIn("KirraCloud", default[0]["name"])
+        for bid in ("immich", "jellyfin", "kirraphotos", "adguard",
+                    "dockhand", "duplicati", "urbackup", "cosmos"):
+            self.assertIn(bid, [b["id"] for b in other], bid)
+            self.assertFalse(app.is_kirra_app(
+                next(b for b in app.BUNDLES if b["id"] == bid)), bid)
+        self.assertEqual(app.DEFAULT_INSTALLED_BUNDLES,
+                         ("nextcloud-onlyoffice",))
+        # catalog Kirra built-ins are Kirra apps; custom apps are normal
+        for a in app.CATALOG:
+            self.assertEqual(app.is_kirra_app(a),
+                             a["category"].startswith("Kirra"), a["id"])
+        self.assertFalse(app.is_kirra_app(
+            {"id": "kirrabackup", "category": "Kirra Built-in",
+             "custom": True}))
+        src = open(app.__file__).read()
+        for tok in ("Default — Kirra apps", "__DEFAULT_BUNDLES__",
+                    "__OTHER_BUNDLES__", "__KIRRA_APPS__",
+                    "Install KirraOffice (default)",
+                    "⭐ Default installed — KirraOffice inside",
+                    "ensure_default_kirraoffice()"):
+            self.assertIn(tok, src)
+        # default install is KirraCloud/KirraOffice only, never Immich
+        import inspect
+        body = inspect.getsource(app.install_default_apps)
+        self.assertIn("nextcloud-onlyoffice", body)
+        self.assertNotIn('"immich"', body)
+        # auto-install guards: never demo/live/NAS-only, opt-out honoured
+        guard = inspect.getsource(app.ensure_default_kirraoffice)
+        for tok in ("DEMO", "NAS_ONLY", "is_live_mode()",
+                    "kirraoffice_default_install",
+                    "kirraoffice_default_attempted"):
+            self.assertIn(tok, guard)
     def test_record_quality_ui(self):
         for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
             self.assertIn(tok, app.PAGE if hasattr(app,"PAGE") else open(app.__file__).read())

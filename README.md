@@ -29,8 +29,13 @@ itself, not bolted on per app:
   format, wipe), Filesystem Manager for every filesystem (label, read-only
   check, TRIM, grow, defrag), RAID/LVM/LUKS discovery, shares
   and ACLs, host-user sync (portal = OS = SMB users).
-- ☁️ **KirraCloud ready out of the box** — Nextcloud files + KirraOffice (OnlyOffice) editing
-  auto-configured with SSO, PDF viewer, external storage and home folders.
+- ☁️ **KirraCloud in the Default section, KirraOffice installed by default** —
+  the App Store Default section shows only Kirra apps (KirraCloud first);
+  KirraOffice (OnlyOffice) editing inside KirraCloud installs by default on
+  64-bit systems, once, in the background with progress. Nextcloud files +
+  KirraOffice editing auto-configured with SSO, PDF viewer, external storage
+  and home folders. Every other app is a normal App Store app, installed
+  only if you choose it.
   Normal users never hit setup pain: bundles self-configure and
   health-check before reporting ready.
 - 🔄 **KirraBackup & Sync (rclone + Duplicati + UrBackup, [design](docs/KIRRABACKUP.md), [KirraBackup repo](https://github.com/KirraSyncAU/kirrabackup))** — rclone GUI for local, NAS and 70+ cloud
@@ -117,7 +122,7 @@ All screenshots use demo/sample data.
 
 ![App Store with single sign-on](docs/screenshot-appstore.svg)
 
-*App Store + zero-config bundles: KirraCloud (Nextcloud + KirraOffice/OnlyOffice), KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand — SSO prewired, admin role carried through, no per-app passwords. Plus built-in PikiStudio video editor (by Arib Mahmud): zero setup, no Docker, NAS media import + project/video save behind your KirraNAS login.*
+*App Store: Default section with only Kirra apps — KirraCloud (Nextcloud + KirraOffice/OnlyOffice, KirraOffice installed by default), KirraPhotos, KirraPlay Suite, KirraNVR, KirraTeam Vault, PikiStudio — then Other apps (normal upstream apps like Immich, Jellyfin alternative, Dockhand), installed only if chosen. SSO prewired, admin role carried through, no per-app passwords.*
 
 ![KirraBackup and Sync](docs/screenshot-backup.svg)
 
