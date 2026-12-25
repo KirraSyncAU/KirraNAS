@@ -2043,14 +2043,40 @@ class KirraOfficeOpenTests(unittest.TestCase):
         self.assertIsNone(bad); self.assertIn("another user", why)
         self.assertIsNone(app.office_nc_path("/etc/passwd", "rasel")[0])
 
-    def test_office_open_sso_deep_link(self):
+    def test_office_open_direct_no_kirracloud(self):
+        # Rasel hub12 26 Dec 2026: docx refused-to-connect because the
+        # editor iframed KirraCloud/Nextcloud :8443 (down). KirraOffice
+        # is the default — open directly, no KirraCloud required.
         old = app.DEMO; app.DEMO = True
         try:
             r = app.office_open("/srv/tank/My Doc.docx", "rasel", "192.168.11.12")
             self.assertTrue(r["ok"], r)
-            self.assertIn("https://192.168.11.12:8443/apps/user_oidc/login/1?redirectUrl=", r["url"])
-            self.assertIn("scrollto%3DMy%2520Doc.docx", r["url"])  # demo: no file id
+            self.assertTrue(r["url"].startswith("/office/edit?path="), r)
+            self.assertNotIn("8443", r["url"])
+            self.assertTrue(r["editor"])
             self.assertFalse(app.office_open("/srv/tank/photo.jpg", "rasel", "h")["ok"])
+            page = app.office_editor_page("/srv/tank/My Doc.docx", "rasel", "192.168.11.12")
+            self.assertIn(b"8483/web-apps/apps/api/documents/api.js", page)
+            self.assertIn(b"DocsAPI.DocEditor", page)
+            self.assertIn(b"/office/callback?token=", page)
+            self.assertIn(b'"token"', page)  # JWT-signed config
+        finally:
+            app.DEMO = old
+
+    def test_office_token_and_callback_save(self):
+        import tempfile
+        old = app.DEMO; app.DEMO = True
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                doc = Path(td) / "a.docx"; doc.write_bytes(b"old")
+                tok = app._office_token(doc, "rasel")
+                self.assertEqual(app._office_token_ok(tok), doc.resolve())
+                self.assertIsNone(app._office_token_ok(tok + "x"))
+                edited = Path(td) / "edited.bin"; edited.write_bytes(b"new-content")
+                out = app.office_callback(tok, {"status": 2, "url": edited.as_uri()})
+                self.assertEqual(out, {"error": 0})
+                self.assertEqual(doc.read_bytes(), b"new-content")
+                self.assertEqual(app.office_callback("bad", {"status": 2}), {"error": 1})
         finally:
             app.DEMO = old
 
@@ -2069,7 +2095,7 @@ class KirraOfficeOpenTests(unittest.TestCase):
         self.assertTrue(callable(app.configure_kirracloud_native))
         src = Path(app.__file__).read_text()
         self.assertIn('mode == "native"', src)
-        self.assertIn("http://{host}:8080", src)
+        self.assertIn("/office/edit?path=", src)  # direct KirraOffice, no KirraCloud iframe
         self.assertIn("kirracloud.conf", src)
 
 class KirraCloudPermissionTests(unittest.TestCase):

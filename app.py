@@ -4539,8 +4539,146 @@ def _office_file_id(username, nc_path):
     except Exception:
         return None
 
+_OFFICE_SECRET=None
+def _office_secret():
+    global _OFFICE_SECRET
+    if _OFFICE_SECRET: return _OFFICE_SECRET
+    cfg=config(); nc=cfg.setdefault("nextcloud",{})
+    _OFFICE_SECRET=nc.setdefault("onlyoffice_secret",secrets.token_hex(16))
+    if not DEMO: save_json(CONFIG_PATH,cfg)
+    return _OFFICE_SECRET
+
+def _b64u(b):
+    import base64 as _b
+    return _b.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+def _office_jwt(payload):
+    head=_b64u(json.dumps({"alg":"HS256","typ":"JWT"},separators=(",",":")).encode())
+    body=_b64u(json.dumps(payload,separators=(",",":")).encode())
+    sig=hmac.new(_office_secret().encode(),f"{head}.{body}".encode(),hashlib.sha256).digest()
+    return f"{head}.{body}.{_b64u(sig)}"
+
+def _office_token(path, username):
+    payload={"p":str(path),"u":username,"exp":int(time.time())+86400}
+    body=_b64u(json.dumps(payload,separators=(",",":")).encode())
+    sig=hmac.new(_office_secret().encode(),body.encode(),hashlib.sha256).digest()
+    return f"{body}.{_b64u(sig)}"
+
+def _office_token_ok(token):
+    try:
+        import base64 as _b
+        body,sig=token.split(".",1)
+        expect=_b64u(hmac.new(_office_secret().encode(),body.encode(),hashlib.sha256).digest())
+        if not hmac.compare_digest(sig,expect): return None
+        payload=json.loads(_b.urlsafe_b64decode(body+"="*(-len(body)%4)))
+        if payload.get("exp",0)<time.time(): return None
+        path=_safe_path(payload.get("p",""))
+        return path if path and path.is_file() else None
+    except Exception:
+        return None
+
+OFFICE_INTERNAL_PORT=8767
+
+def office_editor_page(raw, username, host):
+    """Portal-hosted KirraOffice editor (standalone OnlyOffice, no
+    KirraCloud/Nextcloud needed — Rasel hub12 docx refused-to-connect
+    26 Dec 2026: the old path iframed Nextcloud :8443, which was down,
+    even though KirraOffice itself is the default). DocumentServer
+    fetches/saves via signed token URLs on the internal HTTP port
+    (container cannot trust the portal self-signed cert)."""
+    from urllib.parse import quote as _q
+    path=_safe_path(raw)
+    if path is None or (not DEMO and not path.is_file()):
+        return None
+    ext=path.suffix.lower().lstrip(".")
+    if ext not in OFFICE_EXTS: return None
+    token=_office_token(path,username)
+    internal=f"http://{host}:{OFFICE_INTERNAL_PORT}"
+    try: mtime=int(path.stat().st_mtime)
+    except Exception: mtime=0
+    key=hashlib.sha256(f"{path}:{mtime}".encode()).hexdigest()[:32]
+    dtype={"xls":"cell","xlsx":"cell","ods":"cell","csv":"cell",
+           "ppt":"slide","pptx":"slide","odp":"slide"}.get(ext,"word")
+    cfg={"document":{"fileType":ext,"key":key,"title":path.name,
+                     "url":f"{internal}/office/file?token={token}",
+                     "permissions":{"edit":ext!="pdf","download":True,"print":True}},
+         "documentType":dtype,
+         "editorConfig":{"callbackUrl":f"{internal}/office/callback?token={token}",
+                         "lang":"en","mode":"edit" if ext!="pdf" else "view",
+                         "user":{"id":username or "kirranas","name":username or "KirraNAS user"},
+                         "customization":{"autosave":True,"forcesave":True}}}
+    cfg["token"]=_office_jwt(cfg)
+    page=("<!doctype html><html><head><meta charset=utf-8>"
+          f"<title>{html.escape(path.name)} — KirraOffice</title>"
+          "<style>html,body{margin:0;height:100%;background:#17102b}"
+          "#ed{width:100%;height:100vh}#msg{color:#f3efff;font-family:system-ui;"
+          "padding:24px}</style></head><body><div id=msg>Opening KirraOffice…</div>"
+          "<div id=ed></div>"
+          f"<script src='https://{host}:8483/web-apps/apps/api/documents/api.js'></script>"
+          "<script>var cfg="+json.dumps(cfg)+";"
+          "function fail(m){document.getElementById('msg').innerHTML=m;}"
+          "if(typeof DocsAPI==='undefined'){fail('KirraOffice document server is not answering on this NAS. '"
+          "+'Open App Store → KirraOffice → reinstall/start it, wait a minute, then open the document again.');}"
+          "else{document.getElementById('msg').remove();"
+          "new DocsAPI.DocEditor('ed',cfg);}</script></body></html>")
+    return page.encode()
+
+def office_callback(token, payload, auth_header=""):
+    """OnlyOffice save callback: status 2/6 -> download edited file
+    from DocumentServer and write it back to the NAS file."""
+    path=_office_token_ok(token)
+    if path is None: return {"error":1}
+    status=payload.get("status")
+    if status in (2,6) and payload.get("url"):
+        import urllib.request as _u
+        try:
+            data=_u.urlopen(payload["url"],timeout=60).read()
+            tmp=path.with_name(path.name+".kirraoffice-tmp")
+            tmp.write_bytes(data); tmp.replace(path)
+            audit("office.save",str(path))
+        except Exception as ex:
+            audit("office.save.failed",f"{path}: {ex}")
+            return {"error":1}
+    return {"error":0}
+
+class _OfficeInternalHandler(BaseHTTPRequestHandler):
+    # Signed-token file/callback only, for the OnlyOffice container.
+    def log_message(self,*a): pass
+    def do_GET(self):
+        u=urlparse(self.path)
+        if u.path!="/office/file": return self.send_error(404)
+        token=parse_qs(u.query).get("token",[""])[0]
+        path=_office_token_ok(token)
+        if path is None: return self.send_error(403)
+        body=path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type","application/octet-stream")
+        self.send_header("Content-Disposition",f'attachment; filename="{path.name}"')
+        self.send_header("Content-Length",str(len(body)));self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        u=urlparse(self.path)
+        if u.path!="/office/callback": return self.send_error(404)
+        token=parse_qs(u.query).get("token",[""])[0]
+        try: payload=json.loads(self.rfile.read(int(self.headers.get("Content-Length",0))) or b"{}")
+        except Exception: payload={}
+        out=json.dumps(office_callback(token,payload,self.headers.get("Authorization",""))).encode()
+        self.send_response(200);self.send_header("Content-Type","application/json")
+        self.send_header("Content-Length",str(len(out)));self.end_headers()
+        self.wfile.write(out)
+
+def start_office_internal(host="0.0.0.0"):
+    if DEMO: return
+    try:
+        srv=ThreadingHTTPServer((host,OFFICE_INTERNAL_PORT),_OfficeInternalHandler)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+    except Exception:
+        pass
+
 def office_open(raw, username, host):
-    """SSO deep link that opens one NAS document in KirraOffice/OnlyOffice."""
+    """Open one NAS document directly in KirraOffice (standalone
+    OnlyOffice — the default). KirraCloud is NOT required; either
+    bundle provides the document server on 8082."""
     from urllib.parse import quote as _q
     path = _safe_path(raw)
     if path is None:
@@ -4550,30 +4688,16 @@ def office_open(raw, username, host):
         return {"ok": False, "error": f"KirraOffice does not open .{ext} files"}
     if not DEMO and not path.is_file():
         return {"ok": False, "error": f"File not found: {path}"}
-    nc_path, err = office_nc_path(raw, username)
-    if nc_path is None:
-        return {"ok": False, "error": err}
     if not DEMO:
-        st = state().get("apps", {}).get("nextcloud-onlyoffice", {})
-        if not st.get("installed"):
-            return {"ok": False, "error": "KirraOffice (document server) is the default, but opening documents from File Manager needs the KirraCloud editor UI — install KirraCloud from the App Store (optional, Docker or native; it includes KirraOffice), then open the document again."}
-    fid = _office_file_id(username, nc_path)
-    if fid and ext != "pdf":
-        target = f"/apps/onlyoffice/{fid}?filePath=" + _q(nc_path, safe="")
-        editor = True
-    elif fid:
-        target = f"/f/{fid}"
-        editor = True
-    else:
-        parent, _, name = nc_path.rpartition("/")
-        target = "/apps/files/?dir=" + _q(parent or "/", safe="") + "&scrollto=" + _q(name, safe="")
-        editor = False
-    mode = state().get("apps", {}).get("nextcloud-onlyoffice", {}).get("mode", "docker") if not DEMO else "docker"
-    base = f"http://{host}:8080" if mode == "native" else f"https://{host}:8443"
-    url = (f"{base}/apps/user_oidc/login/1?redirectUrl=" + _q(target, safe=""))
+        apps=state().get("apps",{})
+        installed=any(apps.get(b,{}).get("installed") for b in ("kirraoffice","nextcloud-onlyoffice"))
+        if not installed:
+            return {"ok": False, "error": "KirraOffice is not installed yet — App Store → KirraOffice → Install (it is the default office app; KirraCloud is not needed), then open the document again."}
+        if not _port_open(8082):
+            return {"ok": False, "error": "KirraOffice document server is installed but not answering (port 8082). It may still be starting — wait a minute and try again, or App Store → KirraOffice → reinstall to restart it. Your document is untouched."}
     audit("office.open", str(path))
-    return {"ok": True, "url": url, "nc_path": nc_path, "editor": editor, "mode": mode,
-            "name": path.name}
+    return {"ok": True, "url": "/office/edit?path="+_q(str(path),safe=""),
+            "editor": True, "name": path.name}
 
 # --- custom Docker apps ---
 def custom_apps():
@@ -10700,14 +10824,14 @@ async function openOffice(path,mode){
   const body=win.querySelector('.winbody');body.style.padding='0';
   body.innerHTML='<div class=btnrow style="padding:8px 10px"><button id=ofTab>↗ Open in browser tab</button>'
    +'<a class=ghost href="/api/files/download?path='+encodeURIComponent(path)+'">⬇ Download</a>'
-   +'<span class=muted>Signed in with KirraNAS SSO · edits save to the NAS file. Blank below? KirraOffice blocks framing — use the tab button.</span></div>'
+   +'<span class=muted>Signed in with KirraNAS SSO · edits save to the NAS file. Edits save back to the NAS file.</span></div>'
    +'<iframe src="'+r.url+'" style="width:100%;height:calc(100% - 52px);border:0;background:#fff"></iframe>';
   body.querySelector('#ofTab').onclick=()=>window.open(r.url,'_blank');
   focusWin('office-'+path);
  } else {
   window.open(r.url,'_blank');
   toast(r.editor?'Opening in KirraOffice (OnlyOffice) — KirraNAS SSO, edits save to the NAS file.'
-                :'Opening KirraCloud at the file — click it to edit in KirraOffice.');
+                :'Opening in KirraOffice.');
  }
 }
 window.openOffice=openOffice;
@@ -10799,7 +10923,7 @@ async function openFile(path,siblings){
    +'<a class=ghost href="/api/files/download?path='+encodeURIComponent(path)+'">⬇ Download</a></div>'
    +'<p class=muted>Default for the 📘 button: <b>'+(pref==='window'?'KirraNAS window':'browser tab')+'</b> '
    +'<a href="#" id=ofPref>change</a>. A browser tab is most reliable; some browsers/KirraOffice '
-   +'settings block the editor inside a window frame. Works with KirraCloud installed via Docker or native.</p>';
+   +'settings block the editor inside a window frame. KirraOffice is installed by default — KirraCloud is not needed.</p>';
   body.querySelector('#ofGoTab').onclick=()=>openOffice(path,'tab');
   body.querySelector('#ofGoWin').onclick=()=>openOffice(path,'window');
   body.querySelector('#ofPref').onclick=e=>{e.preventDefault();
@@ -11877,6 +12001,21 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(office_open(
                 _pq(urlparse(self.path).query).get("path", [""])[0],
                 _sess.get("username", ""), _host))
+        elif path == "/office/edit":
+            from urllib.parse import parse_qs as _pq
+            _sess = self.session() or {}
+            _host = self.headers.get("Host", "localhost").split(":")[0]
+            body = office_editor_page(
+                _pq(urlparse(self.path).query).get("path", [""])[0],
+                _sess.get("username", ""), _host)
+            if body is None:
+                self.send_json({"error": "document not found"}, 404)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type","text/html; charset=utf-8")
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Content-Length",str(len(body)));self.end_headers()
+                self.wfile.write(body)
         elif path == "/api/files/download":
             from urllib.parse import parse_qs as _pq
             target = _safe_path(_pq(urlparse(self.path).query).get("path", [""])[0])
@@ -12226,6 +12365,7 @@ def main():
             time.sleep(5)
     threading.Thread(target=_sampler, daemon=True).start()
     start_https_proxies(args.host)
+    start_office_internal(args.host)
     ThreadingHTTPServer.daemon_threads=True
     ThreadingHTTPServer.allow_reuse_address=True
     server = ThreadingHTTPServer((args.host, args.port), Handler)

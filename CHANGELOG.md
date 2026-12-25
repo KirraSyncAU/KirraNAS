@@ -1,5 +1,11 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraOffice docx refused-to-connect fix (hub12, Rasel): File Manager
+  documents now open directly in KirraOffice/OnlyOffice (portal-hosted
+  editor page, browser tab or KirraNAS window) — never through
+  KirraCloud/Nextcloud, which stays optional and opens as itself.
+  Signed token file/callback endpoints save edits back to the NAS
+  file; plain error if the document server is not answering.
 - KirraCloud cannot-write-config fix (hub12): Nextcloud bind mount
   pre-created and chowned to www-data (33:33) on install, in
   configure (with one retry after permission fix), and on every
