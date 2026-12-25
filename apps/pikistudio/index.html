@@ -694,6 +694,30 @@
         </div>
         <div id="export-result" class="hidden px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[11px] leading-relaxed" aria-live="polite"></div>
 
+        <!-- Python render engine (v0.6.0): only shown when KirraNAS
+             reports a healthy engine; standalone never sees this. -->
+        <div id="export-engine" class="hidden px-3 py-2.5 rounded-xl bg-surface-800 border border-emerald-400/40 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-300">Render method</span>
+            <span id="export-engine-health" class="text-[10px] text-zinc-400 text-right"></span>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button type="button" id="render-method-browser" class="px-2 py-2 rounded-lg bg-yellow-400/15 text-yellow-300 border border-yellow-400/45 font-bold text-[11px] transition">Browser export<br /><span class="font-medium text-zinc-400">realtime, on this device</span></button>
+            <button type="button" id="render-method-engine" class="px-2 py-2 rounded-lg bg-surface-900 hover:bg-surface-700 text-zinc-300 border border-surface-700 font-semibold text-[11px] transition">KirraNAS engine ⚙<br /><span class="font-medium text-zinc-400">FFmpeg on your NAS, background</span></button>
+          </div>
+          <p id="export-engine-note" class="hidden text-[11px] text-zinc-400 leading-snug">Engine renders save to a KirraNAS folder you pick (destination: KirraNAS, up to 2160p). Your phone/computer only sends the project; the NAS does the work. Browser export stays available.</p>
+          <div id="export-engine-preflight" class="hidden space-y-2 rounded-lg bg-surface-900 border border-yellow-400/40 p-2.5" aria-live="polite">
+            <div class="font-bold text-yellow-200 text-[11px]">Engine preflight — please confirm</div>
+            <p id="export-engine-estimate" class="text-[11px] text-zinc-300 leading-snug"></p>
+            <ul id="export-engine-warnings" class="list-disc pl-4 space-y-1 text-[11px] text-zinc-300 leading-snug"></ul>
+            <div class="flex gap-2 pt-0.5">
+              <button type="button" id="btn-engine-continue" class="flex-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-[11px] transition">Continue engine render</button>
+              <button type="button" id="btn-engine-cancel-preflight" class="px-3 py-1.5 rounded-lg bg-surface-800 hover:bg-surface-700 text-zinc-200 text-[11px] font-medium transition">Cancel</button>
+            </div>
+          </div>
+          <button type="button" id="btn-engine-browser-fallback" class="hidden w-full px-3 py-1.5 rounded-lg bg-yellow-400 hover:bg-yellow-300 text-zinc-950 font-bold text-[11px] transition">Export in browser instead</button>
+        </div>
+
         <p class="text-[11px] text-zinc-500 leading-relaxed">
           All rendering happens 100% locally in your browser—your media never leaves your device. 4K/8K video encoding performance depends on your device's GPU &amp; RAM; if a device limits real-time 8K video encoding, try 4K WebM or 8K PNG frame export.
         </p>
@@ -780,7 +804,7 @@
           <img src="assets/logo.svg" alt="PikiStudio logo" class="w-8 h-8 rounded-lg" />
           <div>
             <h2 class="font-extrabold text-base leading-tight">PikiStudio Studio</h2>
-            <p class="text-[11px] text-yellow-300 font-medium">Open Source • MIT License • v0.5.2</p>
+            <p class="text-[11px] text-yellow-300 font-medium">Open Source • MIT License • v0.6.0</p>
           </div>
         </div>
         <button data-close="modal-about" class="p-1 rounded-lg hover:bg-surface-700 text-zinc-400"><i data-lucide="x" class="w-4 h-4"></i></button>
@@ -1474,7 +1498,7 @@
     async function idbPersistProject(entry) {
       const referenced = new Set((entry.clips || []).map(c => c.mediaId).filter(Boolean));
       const mediaToStore = state.uploadedMedia.filter(m =>
-        referenced.has(m.id) && (m.blob || (m.url && (m.url.startsWith('data:') || /^https?:/i.test(m.url)))));
+        referenced.has(m.id) && (m.blob || m.nasPath || (m.url && (m.url.startsWith('data:') || /^https?:/i.test(m.url)))));
       await idbRun(['projects', 'media'], 'readwrite', tx => {
         tx.objectStore('projects').put(entry);
         const ms = tx.objectStore('media');
@@ -1487,6 +1511,7 @@
             blob: m.blob || null,
             dataUrl: (!m.blob && m.url && m.url.startsWith('data:')) ? m.url : null,
             remoteUrl: (!m.blob && m.url && /^https?:/i.test(m.url)) ? m.url : null,
+            nasPath: m.nasPath || null,
           });
           persistedMediaKeys.add(key);
         }
@@ -1560,9 +1585,12 @@
         persistedMediaKeys.add(`${project.id}:${r.id}`);
         if (state.uploadedMedia.some(m => m.id === r.id)) continue;
         const url = r.blob ? URL.createObjectURL(r.blob) : (r.dataUrl || r.remoteUrl);
-        if (!url) continue;
+        if (!url) {
+          if (r.nasPath) state.uploadedMedia.push({ id: r.id, name: r.name, type: r.type, url: null, element: null, duration: r.duration, blob: null, mime: r.mime, nasPath: r.nasPath });
+          continue;
+        }
         const element = await createMediaElement(r.type, url);
-        state.uploadedMedia.push({ id: r.id, name: r.name, type: r.type, url, element, duration: r.duration, blob: r.blob || null, mime: r.mime });
+        state.uploadedMedia.push({ id: r.id, name: r.name, type: r.type, url, element, duration: r.duration, blob: r.blob || null, mime: r.mime, nasPath: r.nasPath || null });
       }
       const wanted = new Set((project.clips || []).map(c => c.mediaId).filter(Boolean));
       const missing = [...wanted].filter(id => !state.uploadedMedia.some(m => m.id === id));
@@ -1608,6 +1636,7 @@
         captionStyle: normalizeCaptionStyle(state.captionStyle),
         showSafeZones: !!state.showSafeZones,
         beatMarkers: [...(state.beatMarkers || [])],
+        media: mediaManifest(),
       };
     }
 
@@ -1692,6 +1721,7 @@
       state.captionStyle = normalizeCaptionStyle(p.captionStyle);
       state.showSafeZones = !!p.showSafeZones; updateSafeZones();
       state.beatMarkers = Array.isArray(p.beatMarkers) ? p.beatMarkers : [];
+      state.mediaManifest = Array.isArray(p.media) ? p.media : [];
       state.selectedClipId = state.clips[0]?.id || null;
       state.playhead = 0;
       state.hasEditedCurrent = true;
@@ -4790,7 +4820,7 @@
       reader.readAsDataURL(file);
     }
 
-    function handleUploadedFiles(fileList) {
+    function handleUploadedFiles(fileList, opts = {}) {
       const files = Array.from(fileList || []);
       if (!files.length) return;
 
@@ -4810,7 +4840,7 @@
 
         const finalize = (element, url, dur) => {
           if (state.uploadedMedia.some(m => m.id === mId)) return;
-          const item = { id: mId, name: file.name, type: kind, url, element, duration: dur, blob: file, mime: file.type || '' };
+          const item = { id: mId, name: file.name, type: kind, url, element, duration: dur, blob: file, mime: file.type || '', nasPath: opts.nasPath || null };
           state.uploadedMedia.push(item);
           if (state.activeTab === 'media') renderLeftDrawer();
           addUploadedMediaToTimeline(item);
@@ -5524,7 +5554,28 @@
       updateExportEstimate();
     }
 
+    let renderMethod = 'browser'; // 'browser' | 'engine' (KirraNAS only)
     async function runExport() {
+      if (renderMethod === 'engine' && window.PikiNAS && window.PikiNAS.engineAvailable) {
+        const fmt = document.getElementById('export-format').value;
+        if (fmt === 'png') { showToast('PNG snapshots use browser export — switch render method or format.', 'error'); return; }
+        if (!window.PikiNAS.exportFolder) {
+          document.getElementById('modal-export').classList.add('hidden');
+          window.PikiNAS.openPicker('save-export', () => {
+            document.getElementById('modal-export').classList.remove('hidden');
+            runExport();
+          });
+          return;
+        }
+        await window.PikiNAS.runEngineExport({
+          height: parseInt(document.getElementById('export-resolution').value, 10) || 1080,
+          fps: parseInt(document.getElementById('export-fps').value, 10) || 30,
+          format: fmt,
+          bitrateMbps: parseInt(document.getElementById('export-bitrate').value, 10) || 12,
+          durationSec: getTotalDuration(),
+        });
+        return;
+      }
       if (exportDestination === 'kirranas' && window.PikiNAS && window.PikiNAS.enabled && !window.PikiNAS.exportFolder) {
         document.getElementById('modal-export').classList.add('hidden');
         window.PikiNAS.openPicker('save-export', () => {
@@ -5733,6 +5784,20 @@
     }
 
     /* ---------------- SAVE / LOAD PROJECT JSON ---------------- */
+    function mediaManifest() {
+      const byId = new Map();
+      for (const m of (state.mediaManifest || [])) if (m && m.id) byId.set(m.id, { ...m });
+      for (const m of state.uploadedMedia) {
+        byId.set(m.id, {
+          id: m.id, name: m.name, type: m.type, duration: m.duration,
+          mime: m.blob?.type || m.mime || '',
+          ...(m.nasPath ? { nasPath: m.nasPath } : {}),
+          ...(!m.blob && !m.nasPath && m.url && /^https?:/i.test(m.url) ? { remoteUrl: m.url } : {}),
+        });
+      }
+      const referenced = new Set(state.clips.map(c => c.mediaId).filter(Boolean));
+      return [...byId.values()].filter(m => referenced.has(m.id));
+    }
     function projectFileData() {
       return {
         app: 'PikiStudio',
@@ -5741,6 +5806,7 @@
         aspectRatio: state.aspectRatio,
         bgColor: state.bgColor,
         clips: state.clips,
+        media: mediaManifest(),
         captions: normalizeCaptions(state.captions),
         captionStyle: normalizeCaptionStyle(state.captionStyle),
         showSafeZones: !!state.showSafeZones,
@@ -5846,7 +5912,10 @@
     document.getElementById('export-format').addEventListener('change', () => { updateExportFormatNote(); updateExportEstimate(); });
     document.getElementById('export-fps').addEventListener('change', updateExportEstimate);
     document.getElementById('btn-cancel-export').onclick = () => {
-      if (isExporting && activeRecorder) {
+      if (window.PikiNAS && window.PikiNAS.engineJobActive) {
+        window.PikiNAS.cancelEngineJob();
+        document.getElementById('export-status-text').textContent = 'Cancelling engine render…';
+      } else if (isExporting && activeRecorder) {
         exportCancelRequested = true;
         document.getElementById('export-status-text').textContent = 'Cancelling…';
         try { activeRecorder.stop(); } catch (_) {}
@@ -5901,6 +5970,7 @@
           state.captionStyle = normalizeCaptionStyle(parsed.captionStyle);
           state.showSafeZones = !!parsed.showSafeZones; updateSafeZones();
           state.beatMarkers = Array.isArray(parsed.beatMarkers) ? parsed.beatMarkers : [];
+          state.mediaManifest = Array.isArray(parsed.media) ? parsed.media : [];
           document.getElementById('project-name-input').value = state.projectName;
           document.getElementById('aspect-ratio-select').value = state.aspectRatio;
           state.projectId = genId('proj'); state.hasEditedCurrent = true;
@@ -6005,7 +6075,7 @@
       document.getElementById('btn-pwa-install').classList.add('hidden');
     };
 
-    /* ---------------- KIRRANAS INTEGRATION (v0.5.0) ----------------
+    /* ---------------- KIRRANAS INTEGRATION (v0.5.0, engine v0.6.0) ----------------
        Active only when PikiStudio is served by KirraNAS at
        /apps/pikistudio/ behind the KirraNAS login. Standalone (GitHub
        Pages, local file/server) hides every NAS control and keeps
@@ -6073,7 +6143,7 @@
         try {
           const blob = await downloadBlob(path, pct => setProgress(pct, 'Importing ' + name + ' from KirraNAS…'));
           const file = new File([blob], name, { type: blob.type || '' });
-          handleUploadedFiles([file]);
+          handleUploadedFiles([file], { nasPath: path });
           setProgress(100, 'Imported ' + name);
           setStatus('✅ Imported "' + name + '" from ' + path + ' — it is on your timeline and saved in this browser project.');
           setTimeout(() => { $('modal-nas').classList.add('hidden'); setProgress(null); }, 900);
@@ -6159,6 +6229,203 @@
           setStatus('Your home folder (' + start + ') does not exist yet, so pools are shown. Ask an admin to create your home folder, or save to a pool/share folder.');
         }
       };
+      /* ---- Python render engine (v0.6.0) ----
+         Only offered when KirraNAS health says the engine + FFmpeg are
+         ready. Preflight warnings are shown for explicit confirmation;
+         device media blobs upload into the job's private staging;
+         NAS media is referenced by nasPath (never re-uploaded, never
+         fetched from a URL by the server). */
+      api.engineAvailable = false;
+      api.engineHealth = null;
+      api.engineJobActive = false;
+      let engineJobId = null;
+      let engineCancelWanted = false;
+      async function apiPostJson(path, body) {
+        const r = await fetch(path, {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'X-KirraNAS': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify(body || {}),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.ok === false) throw new Error(j.error || ('KirraNAS error ' + r.status));
+        return j;
+      }
+      function setRenderMethod(method) {
+        renderMethod = method;
+        const b = $('render-method-browser'), e = $('render-method-engine');
+        const on = 'px-2 py-2 rounded-lg bg-yellow-400/15 text-yellow-300 border border-yellow-400/45 font-bold text-[11px] transition';
+        const off = 'px-2 py-2 rounded-lg bg-surface-900 hover:bg-surface-700 text-zinc-300 border border-surface-700 font-semibold text-[11px] transition';
+        if (b) b.className = method === 'browser' ? on : off;
+        if (e) e.className = method === 'engine' ? on : off;
+        const note = $('export-engine-note');
+        if (note) note.classList.toggle('hidden', method !== 'engine');
+        if (method === 'engine') selectExportDestination('kirranas');
+      }
+      async function initEngine() {
+        try {
+          const j = await apiJson('/api/pikistudio/render/health');
+          if (!j.ok) return;
+          api.engineAvailable = true;
+          api.engineHealth = j;
+          const panel = $('export-engine');
+          if (panel) panel.classList.remove('hidden');
+          const h = $('export-engine-health');
+          if (h) h.textContent = `engine v${j.version} · ${j.mode || 'built-in'} · font ${j.font || 'system'}`;
+          $('render-method-browser').onclick = () => setRenderMethod('browser');
+          $('render-method-engine').onclick = () => setRenderMethod('engine');
+          $('btn-engine-browser-fallback').onclick = () => {
+            $('btn-engine-browser-fallback').classList.add('hidden');
+            setRenderMethod('browser');
+            runExport();
+          };
+        } catch (_) { /* no engine: browser export only, panel stays hidden */ }
+      }
+      function engineProgress(pct, text) {
+        const w = $('export-progress-wrap'); w.classList.remove('hidden');
+        $('export-progress-bar').style.width = pct + '%';
+        $('export-percent-text').textContent = pct + '%';
+        if (text) $('export-status-text').textContent = text;
+      }
+      function confirmPreflight(pf) {
+        return new Promise(resolve => {
+          const panel = $('export-engine-preflight');
+          const est = pf.estimate || {};
+          $('export-engine-estimate').textContent =
+            `Output ${pf.width}×${pf.height} @ ${pf.fps}fps · ${formatExportDuration(pf.durationSec)} long` +
+            (est.estSec ? ` · estimated ${formatExportDuration(est.lowSec)}–${formatExportDuration(est.highSec)} on the NAS (${est.basis})` : '') +
+            (est.sizeBytes ? ` · about ${formatExportBytes(est.sizeBytes)}` : '') +
+            ` · font ${pf.font || 'system'}. Saves to ${api.exportFolder}.`;
+          const ul = $('export-engine-warnings');
+          ul.innerHTML = '';
+          const warnings = pf.warnings || [];
+          if (!warnings.length) {
+            const li = document.createElement('li');
+            li.textContent = 'No approximations — everything in this project renders exactly.';
+            ul.appendChild(li);
+          }
+          for (const w of warnings) {
+            const li = document.createElement('li');
+            li.textContent = w.message;
+            ul.appendChild(li);
+          }
+          panel.classList.remove('hidden');
+          $('btn-engine-continue').onclick = () => { panel.classList.add('hidden'); resolve(true); };
+          $('btn-engine-cancel-preflight').onclick = () => { panel.classList.add('hidden'); resolve(false); };
+        });
+      }
+      async function mediaBlobFor(mediaId) {
+        const m = state.uploadedMedia.find(x => x.id === mediaId);
+        if (!m) return null;
+        if (m.blob) return m.blob;
+        if (m.url && m.url.startsWith('data:')) {
+          try { return await (await fetch(m.url)).blob(); } catch (_) { return null; }
+        }
+        if (m.url && /^https?:/i.test(m.url)) {
+          // The editor uploads the copy it can read; the server never fetches URLs.
+          try { const r = await fetch(m.url); if (r.ok) return await r.blob(); } catch (_) {}
+          return null;
+        }
+        return null;
+      }
+      function uploadJobMedia(jobId, mediaId, blob, name) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/pikistudio/render/jobs/' + jobId + '/media/' + encodeURIComponent(mediaId));
+          xhr.withCredentials = true;
+          xhr.setRequestHeader('X-KirraNAS', '1');
+          xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream');
+          xhr.upload.onprogress = e => {
+            if (e.lengthComputable) engineProgress(Math.round(e.loaded / e.total * 100), 'Uploading ' + name + ' to KirraNAS engine…');
+          };
+          xhr.onload = () => {
+            let j = {}; try { j = JSON.parse(xhr.responseText); } catch (_) {}
+            if (xhr.status >= 200 && xhr.status < 300 && j.ok) resolve(j.job);
+            else reject(new Error(j.error || ('KirraNAS returned ' + xhr.status)));
+          };
+          xhr.onerror = () => reject(new Error('could not reach KirraNAS'));
+          xhr.send(blob);
+        });
+      }
+      api.cancelEngineJob = async () => {
+        engineCancelWanted = true;
+        if (engineJobId) {
+          try { await apiPostJson('/api/pikistudio/render/jobs/' + engineJobId + '/cancel', {}); } catch (_) {}
+        }
+      };
+      api.runEngineExport = async (options) => {
+        const startBtn = $('btn-start-export');
+        $('btn-engine-browser-fallback').classList.add('hidden');
+        $('export-result')?.classList.add('hidden');
+        engineCancelWanted = false;
+        try {
+          engineProgress(0, 'Checking project with KirraNAS engine…');
+          const project = projectFileData();
+          const pf = await apiPostJson('/api/pikistudio/render/preflight', { project, options });
+          if (!(await confirmPreflight(pf))) {
+            $('export-progress-wrap').classList.add('hidden');
+            showToast('Engine render cancelled — nothing was sent.');
+            return;
+          }
+          startBtn.disabled = true;
+          api.engineJobActive = true;
+          $('btn-cancel-export').textContent = 'Cancel engine render';
+          const created = await apiPostJson('/api/pikistudio/render/jobs', {
+            project, options, outputFolder: api.exportFolder,
+            outputName: `${safeFilename()}-${options.height}p-${options.fps}fps.${options.format}`,
+          });
+          let job = created.job;
+          engineJobId = job.id;
+          for (const mediaId of (job.needsUpload || [])) {
+            const entry = (project.media || []).find(m => m.id === mediaId) || {};
+            const blob = await mediaBlobFor(mediaId);
+            if (!blob) {
+              await api.cancelEngineJob();
+              throw new Error(`Media "${entry.name || mediaId}" is not available on this device to upload (URL imports the browser cannot read cannot be engine-rendered). Re-import the file, or use browser export.`);
+            }
+            job = await uploadJobMedia(job.id, mediaId, blob, entry.name || mediaId);
+          }
+          job = (await apiPostJson('/api/pikistudio/render/jobs/' + job.id + '/start', {})).job;
+          const estimate = pf.estimate || {};
+          while (true) {
+            await new Promise(r => setTimeout(r, 1000));
+            const polled = await apiJson('/api/pikistudio/render/jobs/' + engineJobId);
+            job = polled.job;
+            const eta = job.etaSec != null ? ` · about ${formatExportDuration(job.etaSec)} left` : '';
+            engineProgress(job.pct || 0,
+              `Engine ${job.stage || job.status} on KirraNAS… ${formatExportDuration(job.elapsedSec || 0)} elapsed${eta}`);
+            if (job.status === 'done') {
+              const msg = `✅ Engine render saved to KirraNAS: ${job.outputPath} (${fmtSize(job.outputSize)}). ` +
+                `Took ${formatExportDuration(job.actualSec)}` +
+                (estimate.estSec ? ` (estimated ${formatExportDuration(estimate.lowSec)}–${formatExportDuration(estimate.highSec)})` : '') +
+                `. Find it in KirraNAS File Manager or your share.`;
+              const el = $('export-nas-result');
+              el.textContent = msg;
+              el.className = 'px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[11px] leading-relaxed';
+              el.classList.remove('hidden');
+              showToast('Engine render saved: ' + job.outputPath, 'success');
+              break;
+            }
+            if (job.status === 'cancelled') {
+              showToast('Engine render cancelled — no file saved.');
+              break;
+            }
+            if (job.status === 'error') throw new Error(job.error || 'Engine render failed.');
+          }
+        } catch (err) {
+          const el = $('export-nas-result');
+          el.textContent = '⚠ Engine render failed: ' + err.message + ' Your project is untouched.';
+          el.className = 'px-3 py-2 rounded-lg bg-red-500/15 border border-red-400/40 text-red-200 text-[11px] leading-relaxed';
+          el.classList.remove('hidden');
+          $('btn-engine-browser-fallback').classList.remove('hidden');
+          showToast('Engine render failed: ' + err.message, 'error');
+        } finally {
+          api.engineJobActive = false;
+          engineJobId = null;
+          startBtn.disabled = false;
+          $('btn-cancel-export').textContent = 'Cancel';
+          $('export-progress-wrap').classList.add('hidden');
+        }
+      };
       async function init() {
         if (!onKirraNAS) return; // standalone: hide NAS UI, zero NAS requests
         try {
@@ -6197,6 +6464,7 @@
           if (api.onChoose) { const cb = api.onChoose; api.onChoose = null; cb(); }
         };
         if (state.activeTab === 'media') renderLeftDrawer();
+        initEngine();
       }
       window.addEventListener('load', init);
       return api;

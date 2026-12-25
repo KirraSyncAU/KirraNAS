@@ -209,8 +209,15 @@ separate account, and it works in 32-bit NAS-only mode too.
 3. **Save project to NAS** writes `<project>.pikistudio.json` to a
    folder you pick. **Export → KirraNAS** destination saves the
    rendered MP4/WebM/PNG to a chosen NAS folder and shows the exact
-   saved path. Rendering happens in your browser; only the finished
-   file is uploaded to the NAS.
+   saved path. Browser rendering uploads only the finished file.
+4. **Render on the NAS (v0.6.0):** in Export pick **KirraNAS
+   engine** to render with FFmpeg on the NAS in the background
+   (built in, zero setup, up to 2160p). A preflight lists the
+   estimate and every approximation (synth music/SFX and browser
+   TTS are silent in engine renders; some scenes/animations are
+   approximated) for you to confirm, then progress/ETA/cancel show
+   and the result saves to your chosen folder with the exact path.
+   Jobs are private to you; browser export always stays available.
 - Normal users see only their own home folder; share read-only rules
   are honoured. Saved files belong to your user and appear in File
   Manager and shares like any other NAS file.

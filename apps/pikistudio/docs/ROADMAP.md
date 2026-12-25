@@ -1,6 +1,6 @@
 # PikiStudio parity & roadmap checklist
 
-Status key: ✅ included (v0.5.0 unless noted) · 🔜 deferred (planned) · ⛔ out of scope
+Status key: ✅ included (v0.6.0 unless noted) · 🔜 deferred (planned) · ⛔ out of scope
 
 ## First run & install
 - ✅ Runs in browser on phone and computer, no account, no install required
@@ -103,12 +103,12 @@ Status key: ✅ included (v0.5.0 unless noted) · 🔜 deferred (planned) · ⛔
   NAS requests, offline precache unchanged (service worker v5 never
   caches `/api/` calls)
 
-## Python render engine (planned — hybrid architecture)
+## Python render engine (hybrid architecture — v0.6.0 shipped)
 
 Decision (25 Dec 2026): PikiStudio will **not** be rewritten in Python.
 The editor stays HTML/JavaScript; an **optional Python render engine**
-is planned behind it for KirraNAS and desktop. Nothing in this section
-exists yet — it is the agreed direction, not a current feature.
+(`pikirender.py`, stdlib + FFmpeg) sits behind it for KirraNAS and
+desktop. v0.6.0 shipped the engine MVP below; v0.7/v0.8 remain planned.
 
 ### Why the editor stays HTML
 - One app on phone and computer: any browser, installable PWA, fully
@@ -138,7 +138,7 @@ exists yet — it is the agreed direction, not a current feature.
   export path; a project is never lost because an engine is absent.
 
 ### Planned phases
-- 🔜 **v0.6 — Engine MVP**: small Python service (native systemd or
+- ✅ **v0.6.0 — Engine MVP**: small Python service (native systemd or
   Docker on KirraNAS; optional desktop run) exposing a render-job API
   behind KirraNAS login/permissions. Editor sends the project JSON
   (`.pikistudio.json`) + media references; engine renders with FFmpeg,

@@ -8,7 +8,7 @@ account — your media stays on your device (or on your own KirraNAS).
 PikiSpace / PikiCut project and is developed as a
 [KirraSyncAU](https://github.com/KirraSyncAU) project. Licence: MIT.
 
-> Screenshots in this guide are the real current app (v0.5.2) captured
+> Screenshots in this guide are the real current app (v0.6.0) captured
 > in a desktop/phone-width browser using the built-in demo project and
 > sample file names only — no personal media. The KirraNAS picker
 > screenshot uses a sample listing with a `demo` user so no real NAS,
@@ -41,7 +41,7 @@ macOS, Linux, ChromeOS, Android or iOS. Nothing to install to try it.
 **Ways to open PikiStudio**
 
 1. **Live web app:** <https://kirrasyncau.github.io/PikiStudio/>
-   > ⚠️ **Status at v0.5.2: GitHub Pages is not enabled yet**, so that
+   > ⚠️ **Status at v0.6.0: GitHub Pages is not enabled yet**, so that
    > link may not load until a maintainer does the one-time step below.
    > Until then use KirraNAS (below), a local copy, or the standalone
    > download from inside the app.
@@ -398,6 +398,44 @@ photo or audio file to import it.*
 - **Standalone stays standalone:** PikiStudio opened from the live
   link, a local server or a file hides all NAS controls and makes no
   NAS requests.
+
+### Render on the NAS: Python engine (v0.6.0)
+
+![Export dialog on KirraNAS with Browser export / KirraNAS engine render method choice](screenshots/render-engine-desktop.svg)
+
+*Export on KirraNAS: choose Browser export (realtime, on your device)
+or KirraNAS engine (FFmpeg on the NAS, background). The engine option
+only appears when KirraNAS reports a healthy engine.*
+
+On KirraNAS, Export shows a **Render method** choice. **KirraNAS
+engine** renders with FFmpeg on the NAS (built in, zero setup) instead
+of realtime capture in your browser — handy for long/4K projects and
+phones: the NAS does the work, your device just sends the project.
+
+1. Pick **KirraNAS engine**, resolution (up to 2160p), frame rate,
+   MP4/WebM and bitrate, then **Start Export** and choose the NAS
+   folder to save into.
+2. **Preflight — please confirm:** the engine lists its estimate
+   (measured on your NAS) and every approximation before anything
+   renders. Built-in synth music/SFX and browser text-to-speech are
+   silent in engine renders; procedural scenes/green-screens, emoji/
+   shape stickers and some animations/effects/transitions are
+   approximated; speed ramps use average speed. Nothing is silently
+   dropped — **Continue** or **Cancel**.
+3. Media already on the NAS is used in place (your permissions are
+   checked); media from your device uploads into your job's private
+   staging with progress. The NAS never fetches URLs.
+4. Progress, stage, elapsed and time-left update while it renders;
+   **Cancel engine render** stops it. When done, the exact saved path
+   and actual time vs estimate are shown. If the engine fails, your
+   project is untouched and **Export in browser instead** is offered.
+
+Caps: 200 clips, 2 hours, 2160p, 8 GB of uploaded media per job.
+Jobs are private — only you (or a KirraNAS admin) can see or cancel
+yours. Desktop users can run the same engine without KirraNAS:
+`python3 pikirender.py render project.pikistudio.json --media-dir
+~/Videos --output ~/Videos/out.mp4` (see `render-engine/README.md`
+for native systemd / Docker service installs).
 
 ## Privacy: local-first
 

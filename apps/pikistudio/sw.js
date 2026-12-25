@@ -2,7 +2,7 @@
 // vendored Tailwind/Lucide/font assets) so the editor works fully offline
 // after the first load. Bump CACHE_NAME on every release; old caches are
 // deleted on activate.
-const CACHE_NAME = 'pikistudio-v7';
+const CACHE_NAME = 'pikistudio-v8';
 const ASSETS = [
   './',
   './index.html',

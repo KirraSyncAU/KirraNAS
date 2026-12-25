@@ -1,0 +1,25 @@
+# PikiStudio render engine in Docker, for KirraNAS.
+#   PIKI_RENDER_TOKEN=$(openssl rand -hex 24) docker compose -f render-engine/docker-compose.yml up -d --build
+# Then add to KirraNAS config.json and restart kirranas:
+#   "pikistudio_render": {"mode": "docker", "url": "http://127.0.0.1:8771", "token": "<same token>"}
+# Loopback only — never publish this port to the LAN/internet; KirraNAS
+# is the authenticated front door and proxies with the token.
+services:
+  pikistudio-render:
+    build:
+      context: ..
+      dockerfile: render-engine/Dockerfile
+    image: pikistudio-render:0.6.0
+    container_name: pikistudio-render
+    restart: unless-stopped
+    environment:
+      PIKI_RENDER_TOKEN: "${PIKI_RENDER_TOKEN:?set PIKI_RENDER_TOKEN}"
+    ports:
+      - "127.0.0.1:8771:8771"
+    volumes:
+      - /srv:/srv
+      - /mnt:/mnt
+      - /home:/home
+      - pikistudio-render-data:/var/lib/pikistudio-render
+volumes:
+  pikistudio-render-data:
