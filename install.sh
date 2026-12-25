@@ -69,6 +69,51 @@ while [ $# -gt 0 ]; do
 done
 
 log() { printf '\n==> %s\n' "$*"; }
+portal_answers() {
+  # Any HTTP response (200/302/401) proves portal listening; curl -k for self-signed.
+  curl -ksS -o /dev/null --max-time 3 "https://127.0.0.1:$PORT/" 2>/dev/null \
+    || curl -sS -o /dev/null --max-time 3 "http://127.0.0.1:$PORT/" 2>/dev/null
+}
+verify_portal() {
+  # $1 = seconds to wait. Never claim success on a dead portal
+  # (Rasel Mint VM 25 Dec 2026: installer printed success, browser timed out).
+  local wait_s="${1:-90}" i
+  [ "$DRY_RUN" = 1 ] && { echo "[dry-run] verify portal answers on https://127.0.0.1:$PORT (wait ${wait_s}s)"; return 0; }
+  for i in $(seq 1 "$wait_s"); do
+    if portal_answers; then echo "  Portal answering on https://127.0.0.1:$PORT/ (after ${i}s)"; return 0; fi
+    sleep 1
+  done
+  echo "ERROR: KirraNAS portal is NOT answering on port $PORT after ${wait_s}s." >&2
+  systemctl status "$APP" --no-pager -l 2>&1 | head -30 >&2 || true
+  journalctl -u "$APP" -n 40 --no-pager 2>&1 >&2 || true
+  ss -tlnp 2>/dev/null | grep -E ":$PORT\\b" >&2 || echo "  Nothing listening on $PORT (ss)." >&2
+  cat >&2 <<RECOVERY
+Recovery (run on this machine):
+  sudo systemctl restart kirranas
+  systemctl status kirranas --no-pager
+  journalctl -u kirranas -n 50 --no-pager
+  curl -k https://127.0.0.1:$PORT/
+  ss -tlnp | grep $PORT
+  hostname -I   # confirm the IP you open in the browser is current
+If curl works locally but the browser times out, the firewall is dropping it:
+  sudo ufw allow $PORT/tcp && sudo ufw status
+RECOVERY
+  return 1
+}
+open_firewall() {
+  [ "$DRY_RUN" = 1 ] && { echo "[dry-run] if ufw/firewalld active, allow $PORT/tcp (+8447 CasaOS HTTPS)"; return 0; }
+  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
+    log "Firewall (ufw) is active — allowing KirraNAS $PORT/tcp and CasaOS HTTPS 8447/tcp (LAN)"
+    ufw allow "$PORT/tcp" comment 'KirraNAS portal' || true
+    ufw allow 8447/tcp comment 'KirraNAS CasaOS HTTPS proxy' || true
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    log "Firewall (firewalld) is active — allowing KirraNAS $PORT/tcp and 8447/tcp"
+    firewall-cmd --permanent --add-port="$PORT/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port=8447/tcp >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
+}
 run() {
   if [ "$DRY_RUN" = 1 ]; then printf '[dry-run] %s\n' "$*"; else "$@"; fi
 }
@@ -249,12 +294,8 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   run systemctl daemon-reload
   run systemctl enable "$APP"
   run systemctl restart "$APP"
-  if [ "$DRY_RUN" = 0 ]; then
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      if curl -kfsS -o /dev/null "https://127.0.0.1:$PORT/" 2>/dev/null; then break; fi
-      sleep 1
-    done
-  fi
+  open_firewall
+  verify_portal 90 || exit 1
 else
   echo "systemd not running here; start manually: python3 $INSTALL_DIR/app.py --port $PORT"
 fi
@@ -472,6 +513,15 @@ BANNER
   sh "$INSTALL_DIR/scripts/kirranas-banner.sh" --issue || true
 fi
 
+# Panels/Docker installs can disturb networking or the service; prove the
+# portal still answers at the very end, restart once if not, else fail loudly.
+if [ "$DRY_RUN" = 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if ! portal_answers; then
+    log "Portal not answering after panel install — restarting $APP"
+    systemctl restart "$APP" || true
+  fi
+  verify_portal 90 || exit 1
+fi
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 # kirranas hosts: hostname must resolve to LAN IP, not 127.0.1.1 (SSO)
 if [ -n "$IP" ] && [ "$(id -u)" = 0 ] && [ "$DRY_RUN" = 0 ]; then

@@ -1334,7 +1334,7 @@ def gate_oidc_heal(app, host):
 # actually takes effect. No reinstall needed. Tailscale addresses
 # (100.64.0.0/10, *.ts.net) and the configured remote-access domain
 # are never rewritten to the LAN IP.
-_HOST_REPAIR_LOCK=threading.Lock()
+_HOST_REPAIR_LOCK=threading.RLock()
 # Ports whose URLs in compose/native files point back at this NAS.
 # Static floor; _nas_url_ports() adds every bundle/catalog/gate/
 # native/panel port so a catalog-only app (Paperless 8000, Grafana
@@ -8752,8 +8752,12 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
         # into this app's compose/native config (OIDC issuer etc.) and
         # recreate it BEFORE redirecting, or login bounces to the old
         # IP (Rasel Mint VM, 25 Dec 2026). No-op when nothing changed.
-        try: repair_host_change(host, app_id=app_id)
-        except Exception: pass
+        # Non-blocking: if startup repair is already running, don't hold
+        # this redirect (browser timeout, Rasel Mint VM 25 Dec 2026).
+        if _HOST_REPAIR_LOCK.acquire(blocking=False):
+            try: repair_host_change(host, app_id=app_id)
+            except Exception: pass
+            finally: _HOST_REPAIR_LOCK.release()
         # Self-heal SSO registration for the host in use before the user
         # reaches the app (missing client / changed NAS address used to
         # dead-end at {"error":"invalid_client"}).
@@ -9630,6 +9634,8 @@ def main():
             time.sleep(5)
     threading.Thread(target=_sampler, daemon=True).start()
     start_casaos_https_proxy(args.host)
+    ThreadingHTTPServer.daemon_threads=True
+    ThreadingHTTPServer.allow_reuse_address=True
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     cert = ROOT / "cert.pem"; key = ROOT / "key.pem"
     scheme = "http"

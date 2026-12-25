@@ -1205,3 +1205,14 @@ class MobileNavTests(unittest.TestCase):
         self.assertIn('body.menu-max #dock{width:min(232px,80vw)}',html)
         self.assertIn('@media(max-width:760px)',html)
         self.assertIn('min-height:52px',html)  # touch targets
+
+class PortalHealthTests(unittest.TestCase):
+    def test_installer_verifies_portal_and_firewall(self):
+        install=(Path(__file__).resolve().parent.parent/"install.sh").read_text()
+        for needle in ("verify_portal 90 || exit 1","portal_answers",
+                       "ufw allow \"$PORT/tcp\"","journalctl -u \"$APP\"",
+                       "Portal not answering after panel install",
+                       "sudo systemctl restart kirranas"):
+            self.assertIn(needle,install)
+        src=(Path(__file__).resolve().parent.parent/"app.py").read_text()
+        self.assertIn("acquire(blocking=False)",src)  # gate repair never blocks redirect
