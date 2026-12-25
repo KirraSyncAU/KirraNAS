@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
-VERSION = "0.2.2"
+VERSION = "0.2.4"
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg",
               ".heic", ".heif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
@@ -339,13 +339,24 @@ def timeline_groups(items):
     return [(label, groups[label]) for label in order]
 
 def albums_of(items):
+    """Albums grouped by (root, folder) — same-named folders in
+    different roots (home vs pool) stay separate albums, so album
+    archive/lock acts on exactly the album Rasel picked."""
     albums = {}
     for it in items:
-        a = albums.setdefault(it["album"], {"name": it["album"], "items": [], "cover": None})
+        key = (it.get("root", 0), it["album"])
+        a = albums.setdefault(key, {"name": it["album"], "root": key[0],
+                                    "items": [], "cover": None})
         a["items"].append(it)
         if a["cover"] is None and not it["video"]:
             a["cover"] = it
+    for a in albums.values():
+        if a["cover"] is None and a["items"]:
+            a["cover"] = a["items"][0]  # video-only album: poster thumb
     return sorted(albums.values(), key=lambda a: -max(i["mtime"] for i in a["items"]))
+
+def album_items(items, root, name):
+    return [i for i in items if i.get("root", 0) == root and i["album"] == name]
 
 def search_items(items, q):
     q = (q or "").strip().lower()
@@ -664,7 +675,13 @@ h2.day{position:sticky;top:0;background:#0f1226;padding:10px 16px;margin:0;z-ind
 .chips a{color:#cfd3ff;background:#1c2147;padding:6px 12px;border-radius:999px;text-decoration:none}
 .chips a.on{background:#6c5ce7;color:#fff}
 .albumGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px;padding:16px}
-.album{background:#1c2147;border-radius:14px;overflow:hidden;color:#eef;text-decoration:none}
+.album{background:#1c2147;border-radius:14px;overflow:visible;color:#eef;text-decoration:none;position:relative}
+.album img{border-radius:14px 14px 0 0}
+.album:has(.kpMenu.open){z-index:20}
+.album a{color:#eef;text-decoration:none;display:block}
+.album.kpSel{outline:3px solid #ffd166;outline-offset:-3px}
+.album.kpSel .kpCheck{background:#ffd166;color:#221a00;border-color:#ffd166}
+body.kpSelecting .album{cursor:pointer}
 .album img{width:100%;height:150px;object-fit:cover;display:block;background:#111}
 .album div{padding:10px}
 #kpInfo{position:absolute;bottom:0;left:0;right:0;padding:12px 16px;color:#ddd;
@@ -744,7 +761,7 @@ VIEWER_HTML = """
 </div></div>
 <div id=kpBulk role=toolbar aria-label="Selected photos actions">
  <b id=kpBulkCount>0 selected</b>
- <button onclick="kpBulk('favourite')">⭐ Favourite</button>
+ <button id=kpBulkFav onclick="kpBulk('favourite')">⭐ Favourite</button>
  <button onclick="kpBulk('archive')">📦 Archive</button>
  <button onclick="kpBulk('lock')">🔒 Lock</button>
  <button onclick="kpClearSel()">✕ Clear</button>
@@ -777,7 +794,7 @@ document.addEventListener('DOMContentLoaded',()=>{
  let v='medium';try{v=localStorage.getItem('kpView')||'medium';}catch(e){}
  kpSetView(v);});
 /* --- card actions: top-corner menu, right-click, select mode --- */
-function kpCard(el){return el.closest('.card');}
+function kpCard(el){return el.closest('.card,.album');}
 function kpCloseMenus(){document.querySelectorAll('.kpMenu.open')
  .forEach(m=>m.classList.remove('open'));}
 function kpMenu(btn,ev){if(ev)ev.stopPropagation();
@@ -842,14 +859,45 @@ function kpCheckClick(ev,el){ev.stopPropagation();ev.preventDefault();
  const on=c.classList.contains('kpSel');
  el.textContent=on?'✓':'';el.setAttribute('aria-checked',on?'true':'false');
  kpBulkCount();}
-function kpSelected(){return[...document.querySelectorAll('.card.kpSel')];}
+function kpSelected(){return[...document.querySelectorAll('.card.kpSel,.album.kpSel')];}
+function kpSelAlbums(){return[...document.querySelectorAll('.album.kpSel')];}
 function kpClearSel(){kpSelected().forEach(c=>{c.classList.remove('kpSel');
  const chk=c.querySelector('.kpCheck');chk.textContent='';
  chk.setAttribute('aria-checked','false');});kpBulkCount();}
-function kpBulkCount(){const n=kpSelected().length;
- document.getElementById('kpBulkCount').textContent=n+' selected';}
-async function kpBulk(action){const sel=kpSelected();
- if(!sel.length){kpToast('Select photos first — tap the tick box.',true);return;}
+function kpBulkCount(){const n=kpSelected().length,na=kpSelAlbums().length;
+ document.getElementById('kpBulkCount').textContent=
+  na?n+' album(s) selected':n+' selected';
+ const fav=document.getElementById('kpBulkFav');
+ if(fav)fav.style.display=na?'none':'';}
+function kpAlbumAction(action,btn){const c=kpCard(btn);kpCloseMenus();
+ const name=c.dataset.name,count=c.dataset.count;
+ if(action==='open'){location.href='/album?name='+encodeURIComponent(name)+
+  '&root='+c.dataset.root;return;}
+ if(action==='select'){if(!document.body.classList.contains('kpSelecting'))
+   kpToggleSelect(true);
+  if(!c.classList.contains('kpSel'))kpCheckClick({stopPropagation(){},
+   preventDefault(){}},c.querySelector('.kpCheck'));return;}
+ kpPostAlbums(action,[c]);}
+async function kpPostAlbums(action,cards){
+ const total=cards.reduce((n,c)=>n+(+c.dataset.count||0),0);
+ let password='';
+ if(action==='lock'){password=await kpModal('🔒 Lock album(s)',
+   'Locked folder password — '+total+' item(s) in '+cards.length+
+   ' album(s) will be encrypted',true);if(!password)return;}
+ if(action==='archive'&&!await kpModal('📦 Archive album(s)',
+   'Archive '+total+' item(s) from '+cards.length+' album(s)?'))return;
+ kpToast('Working…');
+ kpPost('/bulk-albums',{action,password,
+  albums:JSON.stringify(cards.map(c=>({root:+c.dataset.root,
+   name:c.dataset.name})))})
+ .then(r=>r.json()).then(d=>{kpToast(d.message||'Done',!d.ok);
+   setTimeout(()=>location.reload(),1100);})
+ .catch(()=>kpToast('Album action failed',true));}
+async function kpBulk(action){const sel=kpSelected(),albums=kpSelAlbums();
+ if(albums.length){if(action==='favourite'){
+   kpToast('Favourite works on photos, not albums.',true);return;}
+  return kpPostAlbums(action,albums);}
+ if(!sel.length){kpToast('Select photos or albums first — tap the tick box.',true);return;}
  let password='';
  if(action==='lock'){password=await kpModal('🔒 Lock '+sel.length+' photo(s)',
    'Locked folder password',true);if(!password)return;}
@@ -1224,20 +1272,51 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(200, page("Timeline", body))
 
     def albums_page(self):
+        # Albums get the same tick-box + ⋯/right-click actions as
+        # photos (Rasel 26 Dec): select albums, then Archive or Lock
+        # the whole album from the bulk bar or its own menu.
         items = scan_gallery(self.session_user() or "")
         cards = []
         for a in albums_of(items):
             cover = item_thumb(a["cover"]) if a["cover"] else ""
             img = f"<img loading=lazy src='{cover}'>" if cover else "<div style='height:150px;display:grid;place-items:center;font-size:44px'>🎞️</div>"
-            cards.append(f"<a class=album href='/album?name={quote(a['name'])}'>{img}"
-                         f"<div><b>🗂 {html.escape(a['name'])}</b><br>{len(a['items'])} items</div></a>")
-        body = (f"<p class=msg>🗂 Albums — your folders, automatically.</p>"
+            menu = ["<button onclick=\"kpAlbumAction('open',this)\">👁 Open album</button>"]
+            if a["root"] == 0:
+                menu.append("<button onclick=\"kpAlbumAction('archive',this)\">📦 Archive album</button>")
+                if FEATURES["locked_folder"]:
+                    menu.append("<button onclick=\"kpAlbumAction('lock',this)\">🔒 Lock album</button>")
+                else:
+                    menu.append("<button disabled title='64-bit only'>🔒 Lock album (64-bit only)</button>")
+            else:
+                menu.append("<button disabled title='Only main-library albums can archive/lock'>📦 Archive / 🔒 Lock (main library only)</button>")
+            menu.append("<button onclick=\"kpAlbumAction('select',this)\">☑ Select…</button>")
+            href = f"/album?name={quote(a['name'])}&root={a['root']}"
+            cards.append(
+                f"<div class=album data-root='{a['root']}' "
+                f"data-name='{html.escape(a['name'])}' data-count='{len(a['items'])}' "
+                f"oncontextmenu='kpContext(event)'>"
+                f"<span class=kpCheck role=checkbox aria-checked=false tabindex=0 "
+                f"title='Tick to select album' onclick='kpCheckClick(event,this)'></span>"
+                f"<button class=corner title='Album actions (or right-click)' "
+                f"onclick='kpMenu(this,event)'>⋯</button>"
+                f"<div class=kpMenu>{''.join(menu)}</div>"
+                f"<a href='{href}'>{img}"
+                f"<div><b>🗂 {html.escape(a['name'])}</b><br>{len(a['items'])} items</div></a></div>")
+        body = (f"<p class=msg>🗂 Albums — your folders, automatically. "
+                f"Tick albums to select, ⋯ or right-click to archive/lock a whole album.</p>"
                 f"<div class=albumGrid>{''.join(cards) or '<p class=msg>No albums yet.</p>'}</div>")
         self.send_bytes(200, page("Albums", body))
 
     def album_page(self, qs):
         name = qs.get("name", [""])[0]
-        items = [i for i in scan_gallery(self.session_user() or "") if i["album"] == name]
+        all_items = scan_gallery(self.session_user() or "")
+        if "root" in qs:
+            try:
+                items = album_items(all_items, int(qs["root"][0]), name)
+            except ValueError:
+                items = []
+        else:
+            items = [i for i in all_items if i["album"] == name]
         body = (f"<p class=msg>🗂 {html.escape(name)} · {len(items)} items · "
                 f"<a href='/albums'>← Albums</a></p><div class=grid>"
                 f"{self.cards(items, 'photos')}</div>")
@@ -1430,6 +1509,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect("/")
             if path == "/bulk":
                 return self.bulk_action(f)
+            if path == "/bulk-albums":
+                return self.bulk_albums_action(f)
             if path == "/archive-photo":
                 archive_photo(f["path"]); return self.redirect("/")
             if path == "/restore-photo":
@@ -1487,6 +1568,52 @@ class Handler(BaseHTTPRequestHandler):
             msg += f", {failed} skipped (not in main library or failed)"
         return self.send_bytes(200, json.dumps(
             {"ok": True, "done": done, "failed": failed, "message": msg}).encode(),
+            "application/json")
+
+    def bulk_albums_action(self, f):
+        """Whole-album archive/lock. The server resolves each album's
+        items itself from the gallery scan by (root, name) — the
+        browser never supplies file paths."""
+        action = f.get("action", "")
+        if action not in ("archive", "lock"):
+            return self.send_bytes(400, json.dumps(
+                {"ok": False, "message": "Unknown album action."}).encode(),
+                "application/json")
+        try:
+            wanted = json.loads(f.get("albums", "[]"))
+        except Exception:
+            wanted = []
+        items = scan_gallery(self.session_user() or "")
+        done = failed = albums_done = 0
+        for w in wanted:
+            try:
+                root, name = int(w.get("root", -1)), str(w.get("name", ""))
+            except Exception:
+                failed += 1; continue
+            album = album_items(items, root, name)
+            if not album:
+                failed += 1; continue
+            moved = 0
+            for it in album:
+                if it.get("root", 0) != 0:
+                    failed += 1; continue  # main library only, as photos
+                try:
+                    if action == "archive":
+                        archive_photo(it["path"])
+                    else:
+                        lock_photo(it["path"], f.get("password", ""))
+                    done += 1; moved += 1
+                except Exception:
+                    failed += 1
+            if moved:
+                albums_done += 1
+        verb = "archived" if action == "archive" else "locked"
+        msg = f"{done} item(s) from {albums_done} album(s) {verb}"
+        if failed:
+            msg += f", {failed} skipped (not in main library, not found, or failed)"
+        return self.send_bytes(200, json.dumps(
+            {"ok": done > 0, "done": done, "failed": failed,
+             "albums": albums_done, "message": msg}).encode(),
             "application/json")
 
 def main():

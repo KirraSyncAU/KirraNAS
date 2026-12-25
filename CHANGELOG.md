@@ -1,5 +1,9 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPhotos 0.2.4: album selection + ⋯/right-click Archive/Lock
+  for whole albums (Rasel); tick-box per album, bulk bar for selected
+  albums, server resolves items by root+folder. Auto-refresh updates
+  installs. (0.2.3: in-app toast/modal notifications.)
 - KirraPhotos 0.2.2: ⋯ menu / tick-box select / List-S-M-L view fixed
   (page script syntax error killed all three); tick-box always visible
   on each card; menu no longer clipped. Auto-refresh updates installs.

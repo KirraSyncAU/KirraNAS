@@ -482,14 +482,14 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIn("KIRRAPHOTOS_OIDC_CLIENT_ID=kirranas-kirraphotos-app",unit)
         for needle in ("auto_provision_sso","Timeline","Albums","/folders","/places","/api/scan"):
             self.assertIn(needle,shipped.read_text(),needle)
-        self.assertEqual((shipped.parent/"VERSION").read_text().strip(),"0.2.2")
+        self.assertEqual((shipped.parent/"VERSION").read_text().strip(),"0.2.4")
         # Rasel 26 Dec: thumbnail previews incl. video posters
         self.assertIn("thumbnail",b["description"])
         self.assertIn("ffmpeg",compose)          # Docker thumb engine
         self.assertIn("pillow",compose)
         self.assertIn("ffmpeg",spec["apt"])      # native thumb engine
         self.assertIn("python3-pil",spec["apt"])
-        for needle in ("/thumb-r/","make_thumbnail","serve_thumb","item_thumb","kpToggleSelect","kpSetView","class=corner","/bulk"):
+        for needle in ("/thumb-r/","make_thumbnail","serve_thumb","item_thumb","kpToggleSelect","kpSetView","class=corner","/bulk","kpAlbumAction","/bulk-albums","Archive album","Lock album"):
             self.assertIn(needle,shipped.read_text(),needle)
     def test_kirraplaysuite_bundle_default_media(self):
         # Rasel 25 Dec: KirraPlay Suite is the default media bundle,
