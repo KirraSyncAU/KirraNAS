@@ -716,11 +716,32 @@ body.kpList .kpMenu{top:8px}
 .kpViewBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .kpViewBar button{background:#1c2147;padding:6px 11px;border-radius:999px}
 .kpViewBar button.on{background:#6c5ce7}
+#kpToast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(16px);
+ background:#141a3d;color:#fff;border:1px solid #6c5ce7;border-radius:14px;padding:12px 18px;
+ z-index:9999;opacity:0;pointer-events:none;transition:.25s;max-width:92vw;text-align:center;
+ box-shadow:0 12px 36px rgba(0,0,0,.6);font-weight:600}
+#kpToast.open{opacity:1;transform:translateX(-50%) translateY(0)}
+#kpToast.err{border-color:#e74c3c}
+#kpModal{position:fixed;inset:0;background:rgba(5,7,24,.72);z-index:10000;display:none;
+ align-items:center;justify-content:center;padding:18px}
+#kpModal.open{display:flex}
+#kpModal .box{background:#141a3d;color:#fff;border:1px solid #3a4178;border-radius:18px;
+ padding:22px;max-width:420px;width:100%;box-shadow:0 18px 50px rgba(0,0,0,.65)}
+#kpModal h3{margin:0 0 10px}
+#kpModal input{width:100%;box-sizing:border-box;padding:11px;border-radius:10px;margin:8px 0 14px}
+#kpModal .row{display:flex;gap:10px;justify-content:flex-end}
 #kpBar{position:absolute;top:0;left:0;right:0;display:flex;gap:10px;align-items:center;
  padding:12px 16px;color:#fff;flex-wrap:wrap}
 """
 
 VIEWER_HTML = """
+<div id=kpToast role=status aria-live=polite></div>
+<div id=kpModal role=dialog aria-modal=true><div class=box>
+ <h3 id=kpModalTitle></h3><div id=kpModalMsg></div>
+ <input id=kpModalInput type=password autocomplete=current-password style="display:none">
+ <div class=row><button id=kpModalCancel>Cancel</button>
+ <button id=kpModalOk style="background:#c9a227;color:#111;font-weight:700">OK</button></div>
+</div></div>
 <div id=kpBulk role=toolbar aria-label="Selected photos actions">
  <b id=kpBulkCount>0 selected</b>
  <button onclick="kpBulk('favourite')">⭐ Favourite</button>
@@ -770,6 +791,23 @@ document.addEventListener('click',e=>{
 function kpPost(url,data){return fetch(url,{method:'POST',
  headers:{'Content-Type':'application/x-www-form-urlencoded'},
  body:new URLSearchParams(data)});}
+let kpToastTimer=null;
+function kpToast(msg,err){const t=document.getElementById('kpToast');
+ t.textContent=msg;t.className='open'+(err?' err':'');
+ clearTimeout(kpToastTimer);kpToastTimer=setTimeout(()=>t.className='',3400);}
+function kpModal(title,msg,needPw){return new Promise(res=>{
+ const m=document.getElementById('kpModal'),inp=document.getElementById('kpModalInput');
+ document.getElementById('kpModalTitle').textContent=title;
+ document.getElementById('kpModalMsg').textContent=msg;
+ inp.style.display=needPw?'':'none';inp.value='';m.classList.add('open');
+ if(needPw)setTimeout(()=>inp.focus(),50);
+ const done=v=>{m.classList.remove('open');
+  document.getElementById('kpModalOk').onclick=null;
+  document.getElementById('kpModalCancel').onclick=null;res(v);};
+ document.getElementById('kpModalOk').onclick=()=>done(needPw?inp.value:true);
+ document.getElementById('kpModalCancel').onclick=()=>done(needPw?'':false);
+ inp.onkeydown=e=>{if(e.key==='Enter')done(inp.value);
+  if(e.key==='Escape')done('');};});}
 function kpAction(action,btn){const c=kpCard(btn);kpCloseMenus();
  const src=c.dataset.src,path=c.dataset.path,kind=c.dataset.kind;
  if(action==='open'){c.querySelector('img').click();return;}
@@ -777,13 +815,14 @@ function kpAction(action,btn){const c=kpCard(btn);kpCloseMenus();
  if(action==='edit'){location.href='/edit?src='+encodeURIComponent(src);return;}
  if(action==='favourite'){kpPost('/favourite',{src}).then(()=>location.reload());return;}
  if(action==='restore'){kpPost('/restore-photo',{path}).then(()=>location.reload());return;}
- if(action==='archive'){if(confirm('Archive '+c.dataset.name+'?'))
-  kpPost('/archive-photo',{path}).then(()=>location.reload());return;}
- if(action==='lock'){const pw=prompt('Locked folder password for '+c.dataset.name);
-  if(pw)kPPostLock(path,pw);return;}}
+ if(action==='archive'){kpModal('📦 Archive','Archive '+c.dataset.name+'?').then(ok=>{
+   if(ok)kpPost('/archive-photo',{path}).then(()=>{kpToast('Archived '+c.dataset.name);
+    setTimeout(()=>location.reload(),700);});});return;}
+ if(action==='lock'){kpModal('🔒 Lock','Locked folder password for '+c.dataset.name,true)
+   .then(pw=>{if(pw)kPPostLock(path,pw);});return;}}
 function kPPostLock(path,pw){kpPost('/lock-photo',{path,password:pw})
  .then(r=>{if(r.ok)location.reload();
-  else r.text().then(t=>alert('Lock failed — wrong password?'));});}
+  else r.text().then(t=>kpToast('Lock failed — wrong password?',true));});}
 function kpToggleSelect(force){const on=force!==undefined?force:
  !document.body.classList.contains('kpSelecting');
  document.body.classList.toggle('kpSelecting',on);
@@ -809,16 +848,20 @@ function kpClearSel(){kpSelected().forEach(c=>{c.classList.remove('kpSel');
  chk.setAttribute('aria-checked','false');});kpBulkCount();}
 function kpBulkCount(){const n=kpSelected().length;
  document.getElementById('kpBulkCount').textContent=n+' selected';}
-function kpBulk(action){const sel=kpSelected();
- if(!sel.length){alert('Select photos first — tap them.');return;}
+async function kpBulk(action){const sel=kpSelected();
+ if(!sel.length){kpToast('Select photos first — tap the tick box.',true);return;}
  let password='';
- if(action==='lock'){password=prompt('Locked folder password');if(!password)return;}
- if(action==='archive'&&!confirm('Archive '+sel.length+' photo(s)?'))return;
+ if(action==='lock'){password=await kpModal('🔒 Lock '+sel.length+' photo(s)',
+   'Locked folder password',true);if(!password)return;}
+ if(action==='archive'&&!await kpModal('📦 Archive',
+   'Archive '+sel.length+' photo(s)?'))return;
+ kpToast('Working…');
  kpPost('/bulk',{action,password,
   srcs:JSON.stringify(sel.map(c=>c.dataset.src)),
   paths:JSON.stringify(sel.map(c=>c.dataset.path))})
- .then(r=>r.json()).then(d=>{alert(d.message||'Done');location.reload();})
- .catch(()=>alert('Bulk action failed'))}
+ .then(r=>r.json()).then(d=>{kpToast(d.message||'Done');
+   setTimeout(()=>location.reload(),900);})
+ .catch(()=>kpToast('Bulk action failed',true))}
 function kpShow(){
  const it=(window.KP_ITEMS||[])[kpIdx]; if(!it)return;
  document.getElementById('kpName').textContent=it.name;
