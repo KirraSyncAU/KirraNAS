@@ -1188,3 +1188,20 @@ class PikiStudioTests(unittest.TestCase):
             self.assertTrue(lst["ok"]); self.assertTrue(lst["entries"])
         finally:
             app.DEMO,app.config=old
+
+class MobileNavTests(unittest.TestCase):
+    def test_menu_scrollable_min_max_hide(self):
+        old=app.DEMO; app.DEMO=True
+        try: html=app.page("admin")
+        finally: app.DEMO=old
+        # menu-style navigation: hamburger + minimise/maximise/hide controls
+        for needle in ('id=menuBtn','toggleMenu()',"setMenu('min')","setMenu('max')",
+                       "setMenu('hidden')",'aria-label="KirraNAS menu"'):
+            self.assertIn(needle,html)
+        # column is capped between topbar/taskbar and scrolls (not whole screen)
+        self.assertIn('max-height:calc(100dvh - 114px)',html)
+        self.assertIn('overflow-y:auto',html)
+        self.assertIn('-webkit-overflow-scrolling:touch',html)
+        self.assertIn('body.menu-max #dock{width:min(232px,80vw)}',html)
+        self.assertIn('@media(max-width:760px)',html)
+        self.assertIn('min-height:52px',html)  # touch targets
