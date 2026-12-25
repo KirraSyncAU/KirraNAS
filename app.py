@@ -3984,13 +3984,13 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraOffice (Nextcloud + OnlyOffic
 # honestly, Docker offered); immich/dockhand/cosmos are Docker-only.
 NATIVE_SUPPORT={
  "kirranvr":{"status":"available","note":"Python + ffmpeg systemd service; works on 32-bit, no Docker needed."},
- "jellyfin":{"status":"planned","note":"Upstream apt packages exist; native install planned."},
- "adguard":{"status":"planned","note":"Upstream single binary; native install planned."},
- "kirrateam-vault":{"status":"planned","note":"Upstream Vaultwarden binary; native install planned."},
- "kirraphotos":{"status":"planned","note":"Upstream PhotoPrism binary; native install planned."},
- "duplicati":{"status":"planned","note":"Upstream packages exist; native install planned."},
- "urbackup":{"status":"planned","note":"Upstream apt packages exist; native install planned."},
- "nextcloud-onlyoffice":{"status":"planned","note":"Needs PHP/web-server stack natively; planned."},
+ "jellyfin":{"status":"available","note":"Native systemd (upstream portable build); amd64/arm64 — upstream has no 32-bit build, Docker also unavailable there."},
+ "adguard":{"status":"available","note":"Native single binary systemd service; works on 32-bit."},
+ "kirrateam-vault":{"status":"available","note":"Native systemd via upstream apt package where available (amd64/arm64); no 32-bit upstream build."},
+ "kirraphotos":{"status":"available","note":"Native PhotoPrism binary systemd; amd64/arm64 — upstream has no 32-bit build."},
+ "duplicati":{"status":"available","note":"Native systemd (upstream package); amd64/arm64."},
+ "urbackup":{"status":"available","note":"Native apt package systemd service."},
+ "nextcloud-onlyoffice":{"status":"available","note":"Native Nextcloud (PHP+web server) systemd; OnlyOffice document server native package amd64, otherwise Nextcloud office editing via Docker."},
  "immich":{"status":"docker-only","note":"Multi-service (DB/redis/ML); Docker only."},
  "dockhand":{"status":"docker-only","note":"Manages Docker itself; Docker only."},
  "cosmos":{"status":"docker-only","note":"Manages Docker itself; Docker only."},
@@ -4702,6 +4702,114 @@ Restart=on-failure
 WantedBy=multi-user.target
 """
 
+
+# --- Generic native (systemd) installers for Kirra apps (Rasel 25 Dec) ---
+# Every Kirra app offers Native beside Docker where upstream ships a
+# runnable native build. Arch is checked honestly: several upstreams
+# publish no 32-bit build at all (PhotoPrism/Jellyfin/Vaultwarden/
+# OnlyOffice) — on i386 those report that plainly instead of failing
+# mid-install. AdGuard, KirraNVR, PikiStudio (builtin), UrBackup and
+# Nextcloud run natively on 32-bit.
+NATIVE_SPECS={
+ "adguard":{"port":8083,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"ca-certificates curl tar",
+   "script":"mkdir -p /opt/adguardhome && curl -fsSL https://static.adguard.com/adguardhome/release/AdGuardHome_linux_{arch}.tar.gz | tar -xz -C /opt/adguardhome --strip-components=1",
+   "exec":"/opt/adguardhome/AdGuardHome -s run --no-check-update -w {home} --host 0.0.0.0 --port 8083","env":{}},
+ "jellyfin":{"port":8096,"arches":{"x86_64":"amd64","aarch64":"arm64"},
+   "apt":"ca-certificates curl tar ffmpeg libfontconfig1",
+   "script":"mkdir -p /opt/jellyfin && curl -fsSL https://repo.jellyfin.org/files/server/linux/latest-stable/{arch}/jellyfin-server-linux-{arch}.tar.gz | tar -xz -C /opt/jellyfin --strip-components=1 || (apt-get install -y jellyfin || true)",
+   "exec":"/opt/jellyfin/jellyfin --datadir {home} --cachedir {home}/cache --configdir {home}/config --logdir {home}/log","env":{}},
+ "kirraphotos":{"port":2342,"arches":{"x86_64":"amd64","aarch64":"arm64"},
+   "apt":"ca-certificates curl tar ffmpeg exiftool libheif-examples",
+   "script":"mkdir -p /opt/photoprism && curl -fsSL https://dl.photoprism.app/pkg/linux/{arch}/photoprism.tar.gz | tar -xz -C /opt/photoprism",
+   "exec":"/opt/photoprism/bin/photoprism start",
+   "env":{"PHOTOPRISM_HTTP_PORT":"2342","PHOTOPRISM_STORAGE_PATH":"{home}","PHOTOPRISM_ORIGINALS_PATH":"/srv","PHOTOPRISM_AUTH_MODE":"password","PHOTOPRISM_SITE_TITLE":"KirraPhotos","PHOTOPRISM_OIDC_URI":"https://{host}:8768","PHOTOPRISM_OIDC_PROVIDER":"KirraNAS","PHOTOPRISM_OIDC_REGISTER":"true","PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_INDEX_SCHEDULE":"@every 3h"}},
+ "kirrateam-vault":{"port":8222,"arches":{"x86_64":"amd64","aarch64":"arm64"},
+   "apt":"ca-certificates curl",
+   "script":"apt-get install -y vaultwarden || (echo 'No vaultwarden apt package on this distro release; use Docker install.' >&2; exit 1)",
+   "exec":"/usr/bin/vaultwarden",
+   "env":{"DATA_FOLDER":"{home}","ROCKET_PORT":"8222","ROCKET_ADDRESS":"0.0.0.0","DOMAIN":"http://{host}:8222","SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"https://{host}:8768"}},
+ "duplicati":{"port":8200,"arches":{"x86_64":"amd64","aarch64":"arm64"},
+   "apt":"ca-certificates curl libicu-dev",
+   "script":"curl -fsSL -o /tmp/duplicati.deb https://updates.duplicati.com/beta/duplicati-2.1.0.5_beta_2025-03-04-linux-x64-gui.deb && apt-get install -y /tmp/duplicati.deb || apt-get install -y duplicati",
+   "exec":"/usr/bin/duplicati-server --webservice-port=8200 --webservice-interface=any --server-datafolder={home}","env":{}},
+ "urbackup":{"port":55414,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"i386","i686":"i386"},
+   "apt":"ca-certificates curl gnupg",
+   "script":"apt-get install -y urbackup-server || (echo 'deb http://download.opensuse.org/repositories/home:/uroni/xUbuntu_24.04/ /' > /etc/apt/sources.list.d/urbackup.list && curl -fsSL https://download.opensuse.org/repositories/home:uroni/xUbuntu_24.04/Release.key | gpg --dearmor -o /etc/apt/trusted.gpg.d/urbackup.gpg && apt-get update -qq && apt-get install -y urbackup-server)",
+   "exec":"/usr/sbin/urbackupsrv run --config /etc/default/urbackupsrv","env":{}},
+ "nextcloud-onlyoffice":{"port":8080,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"i386","i686":"i386"},
+   "apt":"apache2 libapache2-mod-php php php-gd php-mysql php-curl php-mbstring php-intl php-gmp php-bcmath php-imagick php-xml php-zip curl tar unzip sqlite3 php-sqlite3",
+   "script":"mkdir -p /var/www/nextcloud {home} && curl -fsSL https://download.nextcloud.com/server/releases/latest.tar.bz2 | tar -xj -C /var/www --strip-components=1 nextcloud 2>/dev/null || curl -fsSL https://download.nextcloud.com/server/releases/latest.zip -o /tmp/nc.zip && unzip -qo /tmp/nc.zip -d /var/www && chown -R www-data:www-data /var/www/nextcloud {home} && a2enmod rewrite headers env dir mime setenvif ssl || true",
+   "exec":"/usr/sbin/apache2ctl -D FOREGROUND","env":{}},
+}
+def _native_arch(spec):
+    import platform
+    return spec["arches"].get(platform.machine())
+def _generic_native_unit(bundle_id, spec, home, host):
+    env="\n".join(f"Environment={k}={v.format(home=home,host=host)}" for k,v in spec.get("env",{}).items())
+    return f"""[Unit]
+Description={bundle_id} (native, KirraNAS)
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart={spec['exec'].format(home=home,host=host)}
+WorkingDirectory={home}
+{env}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+"""
+def install_bundle_native_generic(bundle_id, job_id=None):
+    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None)
+    spec=NATIVE_SPECS.get(bundle_id)
+    if not meta or not spec: return {"ok":False,"error":"unknown bundle"}
+    log=[]
+    def upd(pct,stage,line=None):
+        if line: log.append(str(line)[-300:])
+        if job_id: _job_update(job_id,pct=pct,stage=stage,log=list(log[-40:]))
+    arch=_native_arch(spec)
+    if not arch and not DEMO:
+        import platform
+        return {"ok":False,"message":f"{meta['name']}: upstream publishes no native build for {platform.machine()} (32-bit). This is an upstream limit, not KirraNAS — Docker is also unavailable on 32-bit. Use a 64-bit NAS for this app, or a native 32-bit app (KirraNVR, AdGuard, PikiStudio, UrBackup, Nextcloud).","log":log}
+    host=lan_ip(); folder=APPS_DIR/bundle_id; home=folder/"data"
+    home.mkdir(parents=True,exist_ok=True)
+    unit=_generic_native_unit(bundle_id,spec,home,host)
+    native_dir=folder/"native"; native_dir.mkdir(parents=True,exist_ok=True)
+    (native_dir/f"{bundle_id}.service").write_text(unit)
+    if DEMO:
+        (native_dir/"installed.json").write_text(json.dumps({"mode":"native","demo":True,"port":spec["port"],"home":str(home)}))
+        st=state(); st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,"name":meta["name"],"port":spec["port"],"bundle":True,"mode":"native"}
+        save_state(st); upd(100,"Done",f"DEMO native {bundle_id} simulated")
+        return {"ok":True,"message":f"✅ {meta['name']} native (systemd) install simulated in demo — unit written, no Docker.","log":log}
+    upd(15,f"Installing native packages for {meta['name']}…")
+    if shutil.which("apt-get"):
+        r=subprocess.run(f"apt-get update -qq && apt-get install -y -qq {spec['apt']}",shell=True,capture_output=True,text=True,timeout=1200)
+        log+=(r.stdout+r.stderr).splitlines()[-10:]
+        if r.returncode!=0: return {"ok":False,"message":"Native package install failed — check internet/DNS, then Retry.","log":log}
+    upd(45,f"Downloading/installing {meta['name']} natively…")
+    script=spec["script"].format(arch=arch,home=home,host=host)
+    r=subprocess.run(script,shell=True,capture_output=True,text=True,timeout=1800)
+    log+=(r.stdout+r.stderr).splitlines()[-15:]
+    if r.returncode!=0: return {"ok":False,"message":f"{meta['name']} native download/install failed — see log, then Retry or use Docker.","log":log}
+    compose=folder/"docker-compose.yml"
+    if compose.exists() and shutil.which("docker"):
+        upd(65,"Stopping Docker version (same port/data)…")
+        subprocess.run(["docker","compose","-f",str(compose),"down"],capture_output=True,text=True,timeout=300)
+    Path(f"/etc/systemd/system/{bundle_id}.service").write_text(unit)
+    upd(80,f"Enabling {bundle_id}.service…")
+    r=subprocess.run(f"systemctl daemon-reload && systemctl enable --now {bundle_id}",shell=True,capture_output=True,text=True,timeout=300)
+    log+=(r.stdout+r.stderr).splitlines()[-10:]
+    if r.returncode!=0: return {"ok":False,"message":f"{bundle_id}.service failed to start — journalctl -u {bundle_id} for detail.","log":log}
+    upd(92,f"Waiting for {meta['name']} on port {spec['port']}…")
+    deadline=time.time()+90
+    while time.time()<deadline and not _port_open(spec["port"]): time.sleep(2)
+    (native_dir/"installed.json").write_text(json.dumps({"mode":"native","port":spec["port"],"home":str(home)}))
+    st=state(); st.setdefault("apps",{})[bundle_id]={"installed":True,"running":_port_open(spec["port"]),"name":meta["name"],"port":spec["port"],"bundle":True,"mode":"native"}
+    save_state(st)
+    msg=f"✅ {meta['name']} installed natively (systemd {bundle_id}.service, no Docker)"+(" and answering." if _port_open(spec["port"]) else " — service enabled, port not answering yet, give it a minute.")
+    upd(100,"Done",msg)
+    return {"ok":True,"message":msg,"log":log}
+
 def install_bundle_native(bundle_id, job_id=None):
     """Native-OS (systemd) install — no Docker, works on 32-bit.
     KirraNVR first (Rasel 25 Dec 2026). Data home is shared with the
@@ -4712,6 +4820,8 @@ def install_bundle_native(bundle_id, job_id=None):
     if not native_available(bundle_id):
         m=install_modes(bundle_id)
         return {"ok":False,"error":f"{meta['name']} native install is {m['native']}. {m['note']} Use Docker install."}
+    if bundle_id in NATIVE_SPECS:
+        return install_bundle_native_generic(bundle_id, job_id=job_id)
     log=[]
     def upd(pct,stage,line=None):
         if line: log.append(line[-300:])

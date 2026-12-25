@@ -1023,7 +1023,9 @@ class NvrModuleBundleSyncTests(unittest.TestCase):
 class TestNativeInstallChoice(unittest.TestCase):
     def test_modes_audit(self):
         self.assertEqual(app.install_modes("kirranvr")["native"],"available")
-        self.assertEqual(app.install_modes("jellyfin")["native"],"planned")
+        for bid in ("jellyfin","adguard","kirrateam-vault","kirraphotos","duplicati","urbackup","nextcloud-onlyoffice"):
+            self.assertEqual(app.install_modes(bid)["native"],"available",bid)
+            self.assertIn(bid,app.NATIVE_SPECS)
         self.assertEqual(app.install_modes("immich")["native"],"docker-only")
         for b in app.BUNDLES:
             self.assertIn(b["id"],app.NATIVE_SUPPORT)
@@ -1063,7 +1065,8 @@ class PikiStudioTests(unittest.TestCase):
         m=app.install_modes("pikistudio")
         self.assertEqual(m["native"],"builtin"); self.assertFalse(m["docker"])
         self.assertTrue((app.APPS_DIR/"pikistudio"/"index.html").exists())
-        self.assertEqual((app.APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.5.0")
+        self.assertEqual((app.APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.5.1")
+        self.assertTrue((app.APPS_DIR/"pikistudio"/"docs"/"USER-GUIDE.md").exists())
     def test_dashboard_always_installed_running(self):
         apps=app.dashboard_bundle_apps({},{},port_open=lambda p: False,running_names=set())
         piki=[a for a in apps if a["id"]=="pikistudio"]

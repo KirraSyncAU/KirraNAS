@@ -1,5 +1,17 @@
 # KirraNAS OS changelog
 
+## 0.3.5 — All Kirra apps native + Docker choice (25 Dec 2026)
+- Native systemd installers for KirraPhotos, KirraOffice, KirraTeam Vault, Jellyfin, AdGuard, Duplicati, UrBackup beside KirraNVR native and PikiStudio builtin; honest arch check where upstream has no 32-bit build
+- IP-change host repair, CasaOS gateway port repair, share permissions, KirraBackup browse/visuals, PhotoPrism SSO admin fix
+
+## 0.3.4 — PikiStudio v0.5.1 + user guide (25 Dec 2026)
+- Built-in PikiStudio synced to v0.5.1: About shows the version and
+  links the new User Guide with screenshots, served from the app
+  itself at `/apps/pikistudio/docs/USER-GUIDE.md` behind the
+  KirraNAS login (no separate account, works offline on the NAS)
+- Service-worker cache bumped (pikistudio-v6) so browsers pick up
+  the new editor shell automatically
+
 ## 0.3.3 — PikiStudio built-in video editor (25 Dec 2026)
 - PikiStudio v0.5.0 (concept and creation: Arib Mahmud) is a built-in
   KirraNAS app: App Store card + Installed Apps, zero-setup install

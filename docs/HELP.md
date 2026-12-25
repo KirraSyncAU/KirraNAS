@@ -429,7 +429,7 @@ Everything else — including SSO identity for other machines — works the same
 ### Docker or Native install?
 Apps that can run directly on the OS offer a choice on their App Store card:
 - **🐳 Install Docker** — isolated container, easy update/remove (64-bit).
-- **🖥️ Install native (OS)** — systemd service on the OS itself; lighter, no Docker, works on 32-bit. KirraNVR is native-ready; Jellyfin/AdGuard/Vaultwarden/PhotoPrism/Duplicati/UrBackup native is planned (card says so); Immich/Dockhand/Cosmos are Docker-only. Data/config is kept if you switch modes.
+- **🖥️ Install native (OS)** — systemd service on the OS itself; lighter, no Docker, works on 32-bit. All Kirra apps offer native: KirraNVR, KirraPhotos, KirraOffice, KirraTeam Vault, Jellyfin, AdGuard, Duplicati, UrBackup (PikiStudio is built in). Some upstreams publish no 32-bit build (PhotoPrism/Jellyfin/Vaultwarden/OnlyOffice) — the card/installer says so plainly on 32-bit; KirraNVR/AdGuard/PikiStudio/UrBackup/Nextcloud run natively on 32-bit. Immich/Dockhand/Cosmos are Docker-only (multi-service / manage Docker itself). Data/config is kept if you switch modes.
 
 
 ## Troubleshooting
