@@ -3592,6 +3592,9 @@ def live_install_plan(form, require_password=False):
                                     data_gb, swap_gb)
     if err:
         return None, err
+    bootloader = form.get("bootloader", ["both"])[0].strip().lower() or "both"
+    if bootloader not in ("both", "bios", "uefi"):
+        return None, "Bootloader: choose both, bios (legacy only) or uefi."
     hostname = (form.get("hostname", ["kirranas"])[0].strip().lower() or "kirranas")
     if not _LIVE_HOST_RE.match(hostname):
         return None, "Hostname: lowercase letters, numbers and hyphens only."
@@ -3603,7 +3606,7 @@ def live_install_plan(form, require_password=False):
             "size": disk.get("size", ""), "tran": disk.get("tran", ""),
             "mode": mode, "segments": segs, "hostname": hostname, "admin_user": admin,
             "root_gb": root_gb, "data_mode": form.get("data_mode", ["none"])[0].strip() or "none",
-            "data_gb": data_gb, "swap_gb": swap_gb,
+            "data_gb": data_gb, "swap_gb": swap_gb, "bootloader": bootloader,
             "confirm_text": f"ERASE /dev/{name}"}
     if require_password:
         pw = form.get("password", [""])[0]
@@ -3672,7 +3675,8 @@ def start_live_install(form, role="user"):
                "KIRRANAS_CONFIRM": plan["confirm_text"],
                "KIRRANAS_ROOT_BYTES": str(seg.get("root", 0)),
                "KIRRANAS_DATA_BYTES": str(seg.get("data", 0)),
-               "KIRRANAS_SWAP_BYTES": str(seg.get("swap", 0))}
+               "KIRRANAS_SWAP_BYTES": str(seg.get("swap", 0)),
+               "KIRRANAS_BOOTLOADER": plan.get("bootloader", "both")}
         try:
             proc = subprocess.Popen(["bash", script], stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -9321,7 +9325,7 @@ async function pollJobDone(jobId,cb){const t=setInterval(async()=>{
   if(j.done){clearInterval(t);if(cb)cb(j);}}catch(e){clearInterval(t);}},900);}
 
 // --- graphical live installer wizard (Rasel 25 Dec) ---
-let LI={step:1,disks:[],disk:'',mode:'whole',root_gb:60,data_mode:'rest',data_gb:100,swap_gb:0,hostname:'kirranas',admin_user:'admin',job:null};
+let LI={step:1,disks:[],disk:'',mode:'whole',root_gb:60,data_mode:'rest',data_gb:100,swap_gb:0,bootloader:'both',hostname:'kirranas',admin_user:'admin',job:null};
 function liGB(b){return b>=1e12?(b/1e12).toFixed(2)+' TB':b>=1e9?(b/1e9).toFixed(1)+' GB':Math.round(b/1e6)+' MB';}
 function liBar(segs,total,label){
  const cols={'vfat':'#4cc9f0','ext4':'#7c5cff','btrfs':'#2ec4b6','zfs':'#2ec4b6','swap':'#f9844a','ntfs':'#ef476f','':'#5a4a8a'};
@@ -9382,6 +9386,7 @@ function liRender(body){
     +'<label>Data partition<select id=liDataMode onchange="LI.data_mode=this.value;liRender()"><option value=rest '+(LI.data_mode==='rest'?'selected':'')+'>Rest of disk → /srv/data</option><option value=size '+(LI.data_mode==='size'?'selected':'')+'>Fixed size (GB)</option><option value=none '+(LI.data_mode==='none'?'selected':'')+'>None — leave unallocated</option></select></label>'
     +(LI.data_mode==='size'?'<label>Data size (GB)<input type=number id=liData min=1 value='+LI.data_gb+' oninput="LI.data_gb=+this.value||0;liPreview()"></label>':'')
     +'</div>';}
+  h+='<div class=li-opt><b>Bootloader</b><br><label><input type=radio name=liBoot value=both '+(LI.bootloader==='both'?'checked':'')+' onchange="LI.bootloader=this.value"> Both UEFI + BIOS (recommended)</label><br><label><input type=radio name=liBoot value=bios '+(LI.bootloader==='bios'?'checked':'')+' onchange="LI.bootloader=this.value"> BIOS / legacy only — ignore UEFI (old 32-bit NAS)</label><br><label><input type=radio name=liBoot value=uefi '+(LI.bootloader==='uefi'?'checked':'')+' onchange="LI.bootloader=this.value"> UEFI only</label></div>';
   h+='</div><div class=li-opt><label>Swap (GB, 0 = none — NAS usually needs none)<input type=number id=liSwap min=0 max=64 value='+LI.swap_gb+' oninput="LI.swap_gb=+this.value||0;liPreview()" style="width:120px"></label></div>';
   h+='<div id=liPreview></div><div id=liErr class=dlgerr></div>';
   h+='<div class=btnrow><button class=ghost onclick="LI.step=1;liRender()">← Back</button><button onclick="liCheckPlan(3)">Next: Hostname & admin →</button></div>';
@@ -9397,7 +9402,7 @@ function liRender(body){
  if(LI.step===4){
   const segs=liPlanSegs(d);
   h+='<p class=muted>Step 4 of 5 — check everything. Nothing has been erased yet.</p>';
-  h+='<div class=kv><div><small>Install disk</small><b>/dev/'+esc(d.name)+'</b></div><div><small>Model</small><b>'+esc(d.model||'—')+'</b></div><div><small>Serial</small><b>'+esc(d.serial||'—')+'</b></div><div><small>Size</small><b>'+esc(d.size||liGB(d.size_bytes))+'</b></div><div><small>Hostname</small><b>'+esc(LI.hostname)+'</b></div><div><small>Admin user</small><b>'+esc(LI.admin_user)+'</b></div><div><small>Partitioning</small><b>'+(LI.mode==='whole'?'Guided — whole disk':'Manual sizes')+'</b></div></div>';
+  h+='<div class=kv><div><small>Install disk</small><b>/dev/'+esc(d.name)+'</b></div><div><small>Model</small><b>'+esc(d.model||'—')+'</b></div><div><small>Serial</small><b>'+esc(d.serial||'—')+'</b></div><div><small>Size</small><b>'+esc(d.size||liGB(d.size_bytes))+'</b></div><div><small>Hostname</small><b>'+esc(LI.hostname)+'</b></div><div><small>Admin user</small><b>'+esc(LI.admin_user)+'</b></div><div><small>Bootloader</small><b>'+esc(LI.bootloader)+'</b></div><div><small>Partitioning</small><b>'+(LI.mode==='whole'?'Guided — whole disk':'Manual sizes')+'</b></div></div>';
   h+=liBar(segs,d.size_bytes,'New layout that will be created on /dev/'+d.name+':');
   h+='<table><tr><th>Partition</th><th>Size</th><th>Filesystem</th><th>Mount</th></tr>'+segs.map(s=>'<tr><td>'+esc(s.label)+'</td><td>'+liGB(s.size_bytes)+'</td><td>'+esc(s.fs||'—')+'</td><td>'+esc(s.mount||'—')+'</td></tr>').join('')+'</table>';
   h+='<div class=li-warn>⚠️ <b>Everything on /dev/'+esc(d.name)+' ('+esc(d.model||'')+' '+esc(d.serial||'')+') will be permanently erased.</b> Make sure your backup is current. Other disks are not touched.</div>';
@@ -9419,7 +9424,7 @@ function liPreview(){const d=liDisk();const el=document.getElementById('liPrevie
   +'<p class=muted>'+segs.map(s=>esc(s.label)+' '+liGB(s.size_bytes)+(s.mount?' → '+esc(s.mount):'')).join(' · ')
   +(total>d.size_bytes?' · <b style="color:#ff8fa3">⚠️ sizes exceed the disk</b>':'')+'</p>';}
 async function liCheckPlan(next){
- const r=await post('/api/live-install',{action:'plan',disk:LI.disk,mode:LI.mode,root_gb:LI.root_gb,data_mode:LI.data_mode,data_gb:LI.data_gb,swap_gb:LI.swap_gb,hostname:LI.hostname,admin_user:LI.admin_user});
+ const r=await post('/api/live-install',{action:'plan',disk:LI.disk,mode:LI.mode,root_gb:LI.root_gb,data_mode:LI.data_mode,data_gb:LI.data_gb,swap_gb:LI.swap_gb,bootloader:LI.bootloader,hostname:LI.hostname,admin_user:LI.admin_user});
  if(!r.ok){const e=document.getElementById('liErr');if(e){e.textContent='⚠️ '+(r.error||'Invalid plan');e.style.display='block';}return;}
  LI.step=next;liRender();}
 function liEye(id,btn){const i=document.getElementById(id);i.type=i.type==='password'?'text':'password';btn.textContent=i.type==='password'?'👁':'🙈';}
@@ -9435,7 +9440,7 @@ function liSaveAccount(){
  if(LI._pw!==LI._pw2)return err('Admin passwords do not match.');
  liCheckPlan(4);}
 async function liStart(){
- const r=await post('/api/live-install',{action:'start',disk:LI.disk,mode:LI.mode,root_gb:LI.root_gb,data_mode:LI.data_mode,data_gb:LI.data_gb,swap_gb:LI.swap_gb,hostname:LI.hostname,admin_user:LI.admin_user,password:LI._pw||'',password2:LI._pw2||'',confirm:document.getElementById('liConfirm').value.trim()});
+ const r=await post('/api/live-install',{action:'start',disk:LI.disk,mode:LI.mode,root_gb:LI.root_gb,data_mode:LI.data_mode,data_gb:LI.data_gb,swap_gb:LI.swap_gb,bootloader:LI.bootloader,hostname:LI.hostname,admin_user:LI.admin_user,password:LI._pw||'',password2:LI._pw2||'',confirm:document.getElementById('liConfirm').value.trim()});
  if(!r.ok||!r.job){const e=document.getElementById('liErr');if(e){e.textContent='⚠️ '+(r.error||'Installer did not start');e.style.display='block';}return;}
  LI.job=r.job;LI._pw=LI._pw2='';LI.step=5;liRender();pollTaskLog();}
 function liPoll(){

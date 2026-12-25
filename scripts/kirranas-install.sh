@@ -7,7 +7,7 @@ set -euo pipefail
 
 # Graphical installer (live portal) drives this script non-interactively:
 # KIRRANAS_INSTALL_NONINTERACTIVE=1 + KIRRANAS_DISK/HOSTNAME/ADMIN_USER/
-# CONFIRM/ROOT_BYTES/DATA_BYTES/SWAP_BYTES env, admin password on stdin,
+# CONFIRM/ROOT_BYTES/DATA_BYTES/SWAP_BYTES/BOOTLOADER env, admin password on stdin,
 # "PROGRESS <pct> <stage>" lines on stdout for the portal progress bar.
 # All safety checks below run in both modes.
 progress() { echo "PROGRESS $1 $2"; }
@@ -180,6 +180,18 @@ ROOT_BYTES="${KIRRANAS_ROOT_BYTES:-0}"
 DATA_BYTES="${KIRRANAS_DATA_BYTES:-0}"
 SWAP_BYTES="${KIRRANAS_SWAP_BYTES:-0}"
 case "$ROOT_BYTES$DATA_BYTES$SWAP_BYTES" in *[!0-9]*) echo "Invalid partition sizes." >&2; exit 1;; esac
+# Bootloader choice: both (default amd64), bios (legacy only, ignore UEFI —
+# Rasel's 32-bit NAS 25 Dec 2026), uefi only. i386 defaults to bios.
+BOOTLOADER="${KIRRANAS_BOOTLOADER:-}"
+if [ -z "$BOOTLOADER" ]; then
+  case "$(uname -m)" in i386|i686) BOOTLOADER=bios;; *) BOOTLOADER=both;; esac
+fi
+if [ "$NONINTERACTIVE" != "1" ]; then
+  read -r -p "Bootloader [both/bios/uefi, Enter=$BOOTLOADER]: " BOOTLOADER_IN \
+    || { echo "Cancelled — nothing changed." >&2; exit 1; }
+  BOOTLOADER="${BOOTLOADER_IN:-$BOOTLOADER}"
+fi
+case "$BOOTLOADER" in both|bios|uefi) ;; *) echo "Invalid bootloader: $BOOTLOADER (both, bios or uefi)" >&2; exit 1;; esac
 
 part() { case "$DISK" in *nvme*|*mmcblk*) echo "${DISK}p$1";; *) echo "${DISK}$1";; esac; }
 MNT="$(mktemp -d /tmp/kirranas-install.XXXXXX)"
@@ -265,8 +277,8 @@ rm -f "$MNT/opt/kirranas/config.json" "$MNT/opt/kirranas/cert.pem" \
       "$MNT/opt/kirranas/leaf.csr" "$MNT/opt/kirranas/leaf.ext" \
       "$MNT/opt/kirranas/ca.srl"
 
-progress 85 "Installing bootloader (UEFI + BIOS)"
-echo "==> Installing bootloader (UEFI + BIOS)"
+progress 85 "Installing bootloader ($BOOTLOADER)"
+echo "==> Installing bootloader ($BOOTLOADER)"
 for d in dev dev/pts proc sys run; do
   mkdir -p "$MNT/$d"; mount --bind "/$d" "$MNT/$d"
 done
@@ -276,12 +288,18 @@ chroot "$MNT" /bin/sh -c "
   set -e
   printf '@include common-auth\n@include common-account\n' > /etc/pam.d/kirranas
   systemctl enable kirranas kirranas-banner ssh smbd nmbd nfs-kernel-server 2>/dev/null || true
-  for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable "$u" 2>/dev/null || true; done
+  for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable \"\$u\" 2>/dev/null || true; done
   systemctl disable kirranas-installer 2>/dev/null || true
   update-initramfs -u
-  grub-install --target=x86_64-efi --efi-directory=/boot/efi \
-               --bootloader-id=KirraNAS --removable --no-nvram || true
-  grub-install --target=i386-pc '$DISK' || true
+  case '$BOOTLOADER' in both|uefi)
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+                 --bootloader-id=KirraNAS --removable --no-nvram || \
+      { [ '$BOOTLOADER' = uefi ] && exit 1; echo UEFI-bootloader-failed-continuing-with-BIOS; } ;;
+  esac
+  case '$BOOTLOADER' in both|bios)
+    grub-install --target=i386-pc '$DISK' || \
+      { [ '$BOOTLOADER' = bios ] && exit 1; echo BIOS-bootloader-failed-continuing-with-UEFI; } ;;
+  esac
   update-grub
 "
 progress 95 "Finishing up"

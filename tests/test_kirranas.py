@@ -1597,6 +1597,11 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("KIRRANAS_INSTALL_NONINTERACTIVE", sh)
         self.assertIn('progress 100 "Done"', sh)
         self.assertIn("KIRRANAS_ROOT_BYTES", sh)
+        # Rasel 25 Dec: line 231 "u: unbound variable" — $u in the chroot
+        # double-quoted string was expanded by the outer set -u shell.
+        self.assertIn(r'systemctl enable \"\$u\"', sh)
+        self.assertIn("KIRRANAS_BOOTLOADER", sh)  # both/bios/uefi choice
+        self.assertIn("BOOTLOADER=bios", sh)      # i386 defaults BIOS
         self.assertIn("holds the live medium", sh)  # disk_problem() refusal
         self.assertIn("sudo kirranas-install",
                       (root / "scripts/kirranas-banner.sh").read_text())

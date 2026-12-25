@@ -304,3 +304,9 @@ alternative panels, `--uninstall` to remove.
 
 Full user guide: [HELP.md](HELP.md) (mirrors the in-portal ❓ Help).
 ISO build details: [ISO.md](ISO.md).
+
+
+### Installer failed: `u: unbound variable` (0.3.5.1 ISO, fixed in newer builds)
+Live-patch without waiting for a new ISO — in the live portal Shell (or console), run:
+`sudo sed -i 's/systemctl enable "$u"/systemctl enable "\$u"/' /usr/local/sbin/kirranas-install`
+then re-run the graphical installer (Back to summary & retry). To skip UEFI on an old BIOS/32-bit NAS in newer builds choose **BIOS / legacy only** in Step 2 (console: answer `bios` at the Bootloader prompt); on the old ISO the UEFI step is harmless once patched (`|| true`).
