@@ -782,6 +782,17 @@ class KirraNVRTests(unittest.TestCase):
             nvr = [c for c in app.dashboard_bundle_apps({}, {}, apps_dir=td, port_open=lambda p: False)
                    if c["id"]=="kirranvr"][0]
             self.assertTrue(nvr["_installed"]); self.assertFalse(nvr["_running"])
+            # KirraOffice: background document service, never a dashboard
+            # card (Rasel, 26 Dec) — even installed + port listening.
+            cards = app.dashboard_bundle_apps(
+                {"kirraoffice": {"installed": True, "running": True}}, {},
+                apps_dir=td, port_open=lambda p: p == 8082)
+            self.assertNotIn("kirraoffice", [c["id"] for c in cards])
+            self.assertIn("kirraoffice", app.DASHBOARD_HIDDEN_BUNDLES)
+            # ...but it stays default-installed + in the App Store.
+            self.assertEqual(app.DEFAULT_INSTALLED_BUNDLES, ("kirraoffice",))
+            self.assertEqual(app.app_store_bundle_sections()[0][0]["id"],
+                             "kirraoffice")
 
 class BundleInstallJobTest(unittest.TestCase):
     def test_install_is_background_job_with_progress(self):

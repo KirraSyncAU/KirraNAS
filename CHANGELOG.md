@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraCloud login error diagnosed (hub5): Nextcloud answered
+  installed:false — auto-configure never completed, so no login could
+  work. Compose now carries NEXTCLOUD_ADMIN_USER/PASSWORD so the image
+  self-installs, configure clears maintenance mode and audits install
+  failures, and portal startup self-heals an installed-but-unconfigured
+  KirraCloud in the background.
+- KirraOffice removed from the dashboard (Rasel, 26 Dec): it is a
+  background document service only — no Installed Apps card. Office
+  documents open from File Manager; KirraOffice stays default-installed
+  and in the App Store Default section.
 - KirraOffice is the default, not KirraCloud (Rasel, 26 Dec): new
   standalone KirraOffice bundle (OnlyOffice document server only, port
   8082, gate + HTTPS 8483) is first in the Default section and the one

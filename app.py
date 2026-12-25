@@ -5285,6 +5285,8 @@ def bundle_compose(bundle_id):
     ports: ["8080:80"]
     environment:
       - NEXTCLOUD_TRUSTED_DOMAINS=*
+      - NEXTCLOUD_ADMIN_USER=admin
+      - NEXTCLOUD_ADMIN_PASSWORD={admin_pw}
       - ONLYOFFICE_URL=http://onlyoffice:80
     volumes: ["./nextcloud:/var/www/html","/home:/mnt/home","/srv:/mnt/srv","/mnt:/mnt/mnt"]
     depends_on: [onlyoffice]
@@ -5529,7 +5531,7 @@ def bundle_compose(bundle_id):
     restart: unless-stopped
 """
     return None
-BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":8082,"description":"⭐ Default installed: KirraOffice document editing (OnlyOffice document server, upstream credited) — office only, no cloud files. Opens through the gatekeeper over HTTPS 8483. KirraCloud below is optional and includes its own KirraOffice, so install one or the other (both use port 8082)."},
+BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":8082,"description":"⭐ Default installed: KirraOffice document editing (OnlyOffice document server, upstream credited) — office only, no cloud files. Background document service — no dashboard app; office documents open from File Manager. KirraCloud below is optional and includes its own KirraOffice, so install one or the other (both use port 8082)."},
 {"id":"nextcloud-onlyoffice","name":"KirraCloud (Nextcloud + KirraOffice)","port":8080,"description":"Optional: your cloud files (Nextcloud) + KirraOffice document editing (OnlyOffice), prewired SSO + NAS mounts, File Manager documents open in the editor. Docker or native. Not installed by default — KirraOffice alone is the default."},
 {"id":"immich","name":"Immich Photos","port":2283,"description":"Photos bundle with database + redis."},
 {"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."},
@@ -5607,6 +5609,10 @@ def native_available(bundle_id):
     return NATIVE_SUPPORT.get(bundle_id,{}).get("status")=="available"
 
 DASHBOARD_ALWAYS_BUNDLES={"kirranvr"}
+# Background services with no dashboard card (Rasel, 26 Dec 2026):
+# KirraOffice only opens office documents from File Manager — it is
+# not an app to launch from the dashboard.
+DASHBOARD_HIDDEN_BUNDLES={"kirraoffice"}
 
 def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=None):
     """Bundle cards for Desktop Installed Apps with live status.
@@ -5622,6 +5628,8 @@ def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=
     cameras = bool((cfg or {}).get("nvr", {}).get("cameras"))
     out = []
     for b in BUNDLES:
+        if b["id"] in DASHBOARD_HIDDEN_BUNDLES:
+            continue
         rec = (st or {}).get(b["id"], {})
         compose = base / b["id"] / "docker-compose.yml"
         if b.get("builtin"):
@@ -6297,6 +6305,33 @@ def start_casaos_https_proxy(host="0.0.0.0"):
         return None
     return start_https_proxies(host)
 
+def ensure_kirracloud_configured():
+    """Self-heal (Rasel, 26 Dec: KirraCloud login error on hub5 —
+    Nextcloud status installed:false, auto-configure never completed,
+    so no login could work). If KirraCloud is installed but Nextcloud
+    is not configured (or answering 503 maintenance), re-run the
+    idempotent configurator once in the background."""
+    if DEMO or NAS_ONLY:
+        return None
+    compose = APPS_DIR/"nextcloud-onlyoffice"/"docker-compose.yml"
+    if not compose.exists():
+        return None
+    def _run():
+        import urllib.request as _u, json as _j
+        try:
+            with _u.urlopen("http://127.0.0.1:8080/status.php",
+                            timeout=10) as resp:
+                if _j.loads(resp.read()).get("installed"):
+                    return  # healthy, nothing to heal
+        except Exception:
+            pass  # 503/unreachable: try configure anyway
+        try:
+            audit("kirracloud.selfheal", configure_kirracloud()[:300])
+        except Exception as ex:
+            audit("kirracloud.selfheal.failed", str(ex)[:300])
+    import threading as _th
+    t=_th.Thread(target=_run, daemon=True); t.start(); return t
+
 def configure_kirracloud():
     """Auto-configure KirraCloud: install Nextcloud, wire KirraOffice (ONLYOFFICE),
     PDF viewer and KirraNAS OIDC SSO. Idempotent."""
@@ -6311,8 +6346,12 @@ def configure_kirracloud():
         if occ("status").returncode==0:
             break
         _t.sleep(5)
-    occ("maintenance:install","--database=sqlite","--admin-user=admin",
+    r=occ("maintenance:install","--database=sqlite","--admin-user=admin",
         "--admin-pass="+nc.get("admin_password","kirraoffice-admin"))
+    if "installed: true" not in occ("status").stdout:
+        audit("kirracloud.install.failed",
+              (r.stderr or r.stdout).strip()[:300])
+    occ("maintenance:mode","--off")
     host=lan_ip()
     occ("config:system:set","trusted_domains","1","--value="+host)
     occ("config:system:set","trusted_domains","2","--value=nextcloud")
@@ -9145,7 +9184,7 @@ __STORE_BTN__
 </template>
 
 <template id=tpl-store>__NASONLY_NOTE__<h2>Default — Kirra apps <button class=ghost title='Help: how this works' onclick="openHelp('app-store')">❓</button></h2>
-<p class=muted>Only Kirra apps are in the Default section. <b>KirraOffice</b> document editing (OnlyOffice) is installed by default on 64-bit systems — office only. <b>KirraCloud</b> (cloud files + KirraOffice, documents open from File Manager) is optional. The other Kirra apps install from their cards when you choose; nothing else is installed for you.</p>
+<p class=muted>Only Kirra apps are in the Default section. <b>KirraOffice</b> document editing (OnlyOffice) is installed by default on 64-bit systems as a background service — no dashboard app; office documents open from File Manager. <b>KirraCloud</b> (cloud files + KirraOffice, documents open from File Manager) is optional. The other Kirra apps install from their cards when you choose; nothing else is installed for you.</p>
 <p><button onclick="installDefaultApps()">Install KirraOffice (default)</button></p>
 <p class=muted>🔐 <b>Single sign-on:</b> your KirraNAS/OS login works across the Kirra apps (KirraCloud and other OIDC-capable bundles) — one account, no per-app passwords.</p>
 <p class=muted>KirraCloud login: use <b>KirraNAS SSO</b> with your KirraNAS/OS account (HTTPS, accept the self-signed certificate once).
@@ -12094,6 +12133,7 @@ def main():
         # KirraPhotos): refresh installed bundles once in the
         # background, data/OIDC preserved — no manual reinstall.
         ensure_embedded_bundles_current()
+        ensure_kirracloud_configured()
     def _sampler():
         while True:
             try: overview()
