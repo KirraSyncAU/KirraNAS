@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg",
               ".heic", ".heif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
@@ -643,7 +643,9 @@ body{font-family:system-ui,sans-serif;background:#0f1226;color:#eef;margin:0}
 header{padding:14px 20px;background:#171b38;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 header b{font-size:20px}.warn{background:#5a3b00;color:#ffe1a8;padding:12px 20px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;padding:16px}
-.card{background:#1c2147;border-radius:12px;overflow:hidden}
+.card{background:#1c2147;border-radius:12px;overflow:visible}
+.card img{border-radius:12px 12px 0 0}
+.card:has(.kpMenu.open){z-index:20}
 .card img{width:100%;height:150px;object-fit:cover;display:block;background:#111}
 .card .meta{padding:8px;font-size:13px;word-break:break-all}
 button,.btn{background:#6c5ce7;color:#fff;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;text-decoration:none;display:inline-block}
@@ -687,8 +689,9 @@ h2.day{position:sticky;top:0;background:#0f1226;padding:10px 16px;margin:0;z-ind
 .kpMenu button:hover{background:#6c5ce7}
 .kpCheck{position:absolute;top:6px;left:6px;z-index:4;width:30px;height:30px;
  border-radius:50%;background:rgba(10,8,30,.72);color:#fff;display:none;
- place-items:center;font-size:17px;border:2px solid rgba(255,255,255,.6)}
-body.kpSelecting .kpCheck{display:grid}
+ place-items:center;font-size:17px;border:2px solid rgba(255,255,255,.6);
+ display:grid;cursor:pointer}
+.kpCheck:hover{border-color:#ffd166}
 body.kpSelecting .card{cursor:pointer}
 .card.kpSel{outline:3px solid #ffd166;outline-offset:-3px}
 .card.kpSel .kpCheck{background:#ffd166;color:#221a00;border-color:#ffd166}
@@ -791,11 +794,19 @@ function kpToggleSelect(force){const on=force!==undefined?force:
 function kpCardClick(ev,idx){if(document.body.classList.contains('kpSelecting')){
  ev.stopPropagation();const c=kpCard(ev.target);
  c.classList.toggle('kpSel');
- c.querySelector('.kpCheck').textContent=c.classList.contains('kpSel')?'✓':'';
+ const on=c.classList.contains('kpSel'),chk=c.querySelector('.kpCheck');
+ chk.textContent=on?'✓':'';chk.setAttribute('aria-checked',on?'true':'false');
  kpBulkCount();return;}openViewer(idx);}
+function kpCheckClick(ev,el){ev.stopPropagation();ev.preventDefault();
+ if(!document.body.classList.contains('kpSelecting'))kpToggleSelect(true);
+ const c=kpCard(el);c.classList.toggle('kpSel');
+ const on=c.classList.contains('kpSel');
+ el.textContent=on?'✓':'';el.setAttribute('aria-checked',on?'true':'false');
+ kpBulkCount();}
 function kpSelected(){return[...document.querySelectorAll('.card.kpSel')];}
 function kpClearSel(){kpSelected().forEach(c=>{c.classList.remove('kpSel');
- c.querySelector('.kpCheck').textContent='';});kpBulkCount();}
+ const chk=c.querySelector('.kpCheck');chk.textContent='';
+ chk.setAttribute('aria-checked','false');});kpBulkCount();}
 function kpBulkCount(){const n=kpSelected().length;
  document.getElementById('kpBulkCount').textContent=n+' selected';}
 function kpBulk(action){const sel=kpSelected();
@@ -807,7 +818,7 @@ function kpBulk(action){const sel=kpSelected();
   srcs:JSON.stringify(sel.map(c=>c.dataset.src)),
   paths:JSON.stringify(sel.map(c=>c.dataset.path))})
  .then(r=>r.json()).then(d=>{alert(d.message||'Done');location.reload();})
- .catch(()=>alert('Bulk action failed'));}}
+ .catch(()=>alert('Bulk action failed'))}
 function kpShow(){
  const it=(window.KP_ITEMS||[])[kpIdx]; if(!it)return;
  document.getElementById('kpName').textContent=it.name;
@@ -1070,7 +1081,8 @@ class Handler(BaseHTTPRequestHandler):
                 f"<div class=card data-kind='{kind}' data-src='{html.escape(src)}' "
                 f"data-path='{html.escape(it['path'])}' data-name='{html.escape(it['name'])}' "
                 f"oncontextmenu='kpContext(event)'>"
-                f"<span class=kpCheck></span>"
+                f"<span class=kpCheck role=checkbox aria-checked=false tabindex=0 "
+                f"title='Tick to select' onclick='kpCheckClick(event,this)'></span>"
                 f"<button class=corner title='Actions (or right-click)' "
                 f"onclick='kpMenu(this,event)'>⋯</button>"
                 f"<div class=kpMenu>{''.join(menu)}</div>"

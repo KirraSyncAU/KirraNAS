@@ -1,5 +1,8 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPhotos 0.2.2: ⋯ menu / tick-box select / List-S-M-L view fixed
+  (page script syntax error killed all three); tick-box always visible
+  on each card; menu no longer clipped. Auto-refresh updates installs.
 - KirraCloud login error diagnosed (hub5): Nextcloud answered
   installed:false — auto-configure never completed, so no login could
   work. Compose now carries NEXTCLOUD_ADMIN_USER/PASSWORD so the image
