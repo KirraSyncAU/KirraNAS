@@ -1396,3 +1396,22 @@ class SetupWizardGuidanceTests(unittest.TestCase):
         help_text=" ".join(str(x) for x in app.HELP_TOPICS)
         self.assertIn("setup wizard",help_text)
         self.assertIn("Choosing Continue with KirraNAS skips the wizard",help_text)
+
+
+class IsoConsoleTests(unittest.TestCase):
+    """Rasel 25 Dec 2026: i386 ISO on real NAS stuck after
+    graphical.target — no boot menu, no login/banner. Causes: isolinux
+    had no vesamenu UI (menu invisible, prompt 0) and the installer
+    unit's Conflicts=getty@tty1 stopped the getty before systemd
+    evaluated its install-only condition."""
+    def test_iso_menu_and_getty(self):
+        root=Path(__file__).resolve().parent.parent
+        iso=(root/"build-iso.sh").read_text()
+        self.assertIn("ui vesamenu.c32",iso)
+        self.assertIn("menu title KirraNAS",iso)
+        self.assertNotIn("Conflicts=getty@tty1.service\n",iso)
+        self.assertIn("ConditionKernelCommandLine=!kirranas_install=1",iso)
+        self.assertIn("systemctl enable getty@tty1.service",iso)
+        self.assertIn("systemctl set-default multi-user.target",iso)
+        banner=(root/"scripts/kirranas-banner.sh").read_text()
+        self.assertIn("Live console login: user / live",banner)

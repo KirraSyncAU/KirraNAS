@@ -1,6 +1,7 @@
 # KirraNAS OS changelog
 
-## Unreleased — app setup wizards (25 Dec 2026)
+## Unreleased — ISO console fix + app setup wizards (25 Dec 2026)
+- ISO boot fix (Rasel's 32-bit NAS stuck after graphical.target, no login/menu): isolinux now loads vesamenu so Live/Install menu is visible; installer service no longer Conflicts=getty@tty1 (systemd stopped the getty before checking the install condition, killing the live login prompt) — getty stands aside only in install mode via drop-in; default target multi-user; banner shows live console login user/live
 - Install-success messages (Docker + native) now explain first sign-in: Continue with KirraNAS skips setup, or run the Kirra app's setup wizard (/setup) to create your own app admin — SSO optional (Rasel). Help (in-portal + docs/HELP.md) gatekeeper/App Store topics updated. KirraNVR 0.2.7, KirraDisk 0.1.1, KirraBackup/KirraWatch own-admin wizards shipped in their repos.
 
 ## 0.3.5 — All Kirra apps native + Docker choice (25 Dec 2026)

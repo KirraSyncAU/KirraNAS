@@ -99,6 +99,12 @@ lb config --distribution "$DIST" --architectures "$ARCH" \
 # the chroot and are dereferenced there by lb_binary_syslinux. isolinux 6.x
 # also needs ldlinux.c32 beside isolinux.bin at boot time.
 cat > config/bootloaders/isolinux/isolinux.cfg <<EOF
+# ui vesamenu.c32 is REQUIRED to show the menu: without it isolinux
+# boots the default silently after the timeout and the Install entry
+# is never seen (Rasel's 32-bit NAS, 25 Dec 2026).
+ui vesamenu.c32
+menu title KirraNAS OS $VERSION ($ARCH) - choose Live or Install
+menu color title 1;37;44 #ffffffff #00000000 std
 include live.cfg
 default live-$ARCH
 prompt 0
@@ -243,10 +249,12 @@ cat > /etc/systemd/system/kirranas-installer.service <<'INST'
 [Unit]
 Description=KirraNAS install-to-disk (explicit disk choice, typed confirmation)
 ConditionKernelCommandLine=kirranas_install=1
-After=network-online.target
-# Installer owns tty1: no live auto-login prompt racing it.
+# Installer owns tty1 in install mode via the getty drop-in below.
+# Do NOT use Conflicts=getty@tty1.service here: systemd stops the
+# conflicting getty in the boot transaction BEFORE evaluating this
+# unit's ConditionKernelCommandLine, so live boots lost their login
+# prompt entirely (stuck after graphical.target, 25 Dec 2026).
 Before=getty@tty1.service
-Conflicts=getty@tty1.service
 [Service]
 Type=simple
 ExecStart=/usr/local/sbin/kirranas-install
@@ -260,6 +268,17 @@ TTYVHangup=yes
 WantedBy=multi-user.target
 INST
 systemctl enable kirranas-installer || true
+# Live mode: login prompt on tty1. Install mode: getty stands aside so
+# the installer owns the console.
+mkdir -p /etc/systemd/system/getty@tty1.service.d
+cat > /etc/systemd/system/getty@tty1.service.d/kirranas.conf <<'GETTY'
+[Unit]
+ConditionKernelCommandLine=!kirranas_install=1
+GETTY
+systemctl enable getty@tty1.service || true
+# NAS appliance: no display manager, so graphical.target only confuses
+# the console boot. Multi-user is the real finish line.
+systemctl set-default multi-user.target || true
 mkdir -p /etc/update-motd.d
 cp /opt/kirranas/scripts/kirranas-banner.sh /etc/update-motd.d/99-kirranas || true
 chmod +x /etc/update-motd.d/99-kirranas /opt/kirranas/scripts/kirranas-banner.sh || true

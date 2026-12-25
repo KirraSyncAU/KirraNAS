@@ -48,7 +48,8 @@ ART
     echo "  To install to disk (choose disk + create admin user):"
     echo "      sudo kirranas-install"
     echo "  Or reboot and choose 'Install KirraNAS to disk' in the boot menu."
-    echo "  The temporary live console user is not your NAS admin account."
+    echo "  Live console login: user / live  (temporary, not your NAS admin)"
+    echo "  Then run: sudo kirranas-install"
   else
     echo "  Sign in with the admin user created during installation"
     echo "  (portal + SMB login), or root/sudo OS user. No default password."
