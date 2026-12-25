@@ -1526,6 +1526,34 @@ class LiveInstallTests(unittest.TestCase):
         finally:
             app._live_medium_disk = orig
 
+    def test_ventoy_usb_not_selectable(self):
+        # Rasel's real 32-bit NAS 25 Dec 2026: Ventoy USB /dev/sdf
+        # (sdf1 label 'Ventoy', tran usb) was selectable in step 1.
+        self.assertEqual(app._parent_disk_name("/dev/sdf1"), "sdf")
+        self.assertEqual(app._parent_disk_name("/dev/nvme0n1p2"), "nvme0n1")
+        self.assertEqual(app._parent_disk_name("/dev/mmcblk0p1"), "mmcblk0")
+        self.assertEqual(app._parent_disk_name("/dev/loop0"), "")
+        ventoy = {"name": "sdf", "tran": "usb"}
+        parts = [{"name": "sdf1", "label": "Ventoy", "mountpoint": ""},
+                 {"name": "sdf2", "label": "VTOYEFI", "mountpoint": ""}]
+        live, selectable, reason = app._live_disk_block(ventoy, parts, set())
+        self.assertTrue(live)
+        self.assertFalse(selectable)
+        self.assertIn("live install media", reason)
+        # plain USB disk in live mode is also blocked; internal SATA is not
+        live, selectable, reason = app._live_disk_block(
+            {"name": "sdg", "tran": "usb"}, [], set())
+        self.assertFalse(selectable)
+        self.assertIn("USB disk", reason)
+        live, selectable, reason = app._live_disk_block(
+            {"name": "sda", "tran": "ata"}, [], set())
+        self.assertTrue(selectable)
+        # console installer carries the same refusals
+        root = Path(__file__).resolve().parent.parent
+        sh = (root / "scripts/kirranas-install.sh").read_text()
+        self.assertIn("Ventoy live install media", sh)
+        self.assertIn("backing_file", sh)
+
     def test_simulated_install_job(self):
         import time as _t
         r = app.start_live_install(form(

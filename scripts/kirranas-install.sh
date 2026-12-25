@@ -35,17 +35,57 @@ normalize_disk() {
 #   an unguarded lsblk PKNAME command-substitution assignment
 # killed the installer silently under set -e + pipefail whenever lsblk
 # failed on the live source (stderr was suppressed, so no message).
-live_disk() {
-  local src pk
-  src="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
+# Resolve a mount source to its parent disk, following loop devices to
+# their backing file. Ventoy boots the ISO as a file on a USB partition
+# via a loop device, so the live source is /dev/loopN with no PKNAME and
+# the Ventoy USB looked like an ordinary selectable disk (Rasel's real
+# 32-bit NAS, 25 Dec 2026). Every step guarded (set -e + pipefail).
+resolve_disk() {
+  local src="$1" pk backing name
   src="${src%%\[*}"
-  case "$src" in
-    /dev/*)
-      pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)" || pk=""
-      if [ -n "$pk" ]; then echo "/dev/$pk"; else echo "$src"; fi
+  case "$src" in /dev/*) ;; *) echo ""; return ;; esac
+  name="${src#/dev/}"
+  case "$name" in
+    loop*)
+      backing="$(cat "/sys/block/$name/loop/backing_file" 2>/dev/null || true)"
+      [ -n "$backing" ] || backing="$(losetup -n -O BACK-FILE "$src" 2>/dev/null | head -1 || true)"
+      backing="${backing% (deleted)}"
+      case "$backing" in
+        /*)
+          src="$(findmnt -no SOURCE -T "$backing" 2>/dev/null || true)"
+          resolve_disk "$src"
+          ;;
+        *) echo "" ;;
+      esac
       ;;
-    *) echo "" ;;
+    *)
+      pk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)" || pk=""
+      if [ -n "$pk" ]; then
+        echo "/dev/$pk"
+      else
+        case "$name" in
+          nvme*n*p[0-9]*|mmcblk*p[0-9]*) echo "/dev/${name%p[0-9]*}" ;;
+          sd[a-z]*[0-9]|vd[a-z]*[0-9]|xvd[a-z]*[0-9]|hd[a-z]*[0-9])
+            echo "/dev/$(echo "$name" | sed 's/[0-9]*$//')" ;;
+          *) echo "$src" ;;
+        esac
+      fi
+      ;;
   esac
+}
+live_disk() {
+  local target src disk
+  for target in /run/live/medium /lib/live/mount/medium /run/live/rootfs; do
+    src="$(findmnt -no SOURCE "$target" 2>/dev/null || true)"
+    [ -n "$src" ] || continue
+    disk="$(resolve_disk "$src")"
+    if [ -n "$disk" ]; then echo "$disk"; return; fi
+  done
+  echo ""
+}
+# True if the disk carries a Ventoy/live partition label.
+has_ventoy_label() {
+  lsblk -no LABEL "$1" 2>/dev/null | grep -qiE '^(ventoy|vtoyefi)$'
 }
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo kirranas-install" >&2; exit 1; }
@@ -66,6 +106,10 @@ disk_problem() {
       *)
         if [ -n "$LIVE_DISK" ] && [ "$1" = "$LIVE_DISK" ]; then
           echo "Refusing: $1 holds the live medium. Choose another disk."
+        elif has_ventoy_label "$1"; then
+          echo "Refusing: $1 is Ventoy live install media. Choose an internal disk."
+        elif [ "$(lsblk -dno TRAN "$1" 2>/dev/null | head -1)" = "usb" ]; then
+          echo "Refusing: $1 is a USB disk — not selectable in the live installer. Choose an internal disk."
         fi
         ;;
     esac

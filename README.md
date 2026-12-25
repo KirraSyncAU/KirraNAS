@@ -69,7 +69,7 @@ Then open `https://<your-nas>:8768` and sign in with your admin/Linux
 account. 32-bit machines install NAS-only mode (no Docker) with
 Directory/AD and native apps where supported.
 
-![Live portal gold Install banner](docs/install-live-banner.svg)
+![Live portal on a real 32-bit NAS: LIVE MODE banner with Install KirraNAS to disk button](docs/install-real-live.svg)
 
 *Live-mode install banner (illustration, sample data). Every graphical
 step and the boot-menu/console path are pictured in

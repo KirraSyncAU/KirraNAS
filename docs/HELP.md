@@ -30,17 +30,21 @@ Full illustrated guide: [INSTALL.md](INSTALL.md). Two ways from the ISO — same
 **Way A — Graphical installer in the live portal (recommended)**
 Booted the KirraNAS ISO? You are in **LIVE MODE** — nothing is installed yet and changes are lost on reboot. Open the portal address from the console banner (e.g. `https://192.168.11.139:8768`), sign in with the temporary live account, and click the gold **💾 Install KirraNAS to disk** banner:
 
-![Live portal gold banner with Install KirraNAS to disk button](install-live-banner.svg)
+![Live portal on a real 32-bit NAS: LIVE MODE banner with Install KirraNAS to disk button](install-real-live.svg)
 
-*Live-mode banner (illustration, sample data). Installed systems never show it.*
+*Real screenshot: live portal, gold LIVE MODE banner at the top. Installed systems never show it.*
 
-1. **Choose disk** — every disk shows model, serial, size and its current partition layout as a visual bar. The live install media cannot be chosen; your other (data pool) disks are not touched.
+1. **Choose disk** — every disk shows model, serial, size and its current partition layout as a visual bar. The live install media (including Ventoy USB) and USB disks cannot be chosen; your other (data pool) disks are not touched and pool disks are labelled.
 
-   ![Step 1 choose disk](install-step1-disk.svg)
+   ![Step 1 choose disk on a real NAS, serials redacted](install-real-step1.svg)
+
+   *Real screenshot, serials blacked out. The Ventoy USB at the bottom is now greyed out (fixed after this screenshot).*
 
 2. **Partitioning** — Guided whole disk (recommended: EFI boot + KirraNAS system fills the disk) or Manual sizes (system GB, optional data partition rest/fixed/none at `/srv/data`, optional swap). The bar previews the exact new layout.
 
-   ![Step 2 partitioning with layout preview](install-step2-partition.svg)
+   ![Step 2 guided partitioning on a real NAS with layout preview](install-real-step2.svg)
+
+   *Real screenshot: Guided whole disk, swap 0, proposed-layout bar.*
 
 3. **Hostname & admin** — name the NAS and create its admin account (portal + SMB + sudo login after reboot).
 

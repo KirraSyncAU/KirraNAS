@@ -31,8 +31,11 @@ choose and confirm by model + serial.
 >   NAS-only mode: storage, shares, users, Directory/AD and native Kirra
 >   apps work; Docker/App Store do not (Docker needs 64-bit). The
 >   installer tells you which mode you are getting.
-> - Illustrations below use sample data and are labelled as such; your
->   disks, serials and IP address will differ.
+> - The live-portal, Step 1 and Step 2 pictures below are **real
+>   screenshots** from a 32-bit NAS install (25 Dec 2026), with disk
+>   serials blacked out for privacy. Steps 3–5 and the boot-menu/console
+>   pictures are labelled illustrations with sample data until real
+>   screenshots replace them; your disks, serials and IP will differ.
 
 ---
 
@@ -63,10 +66,11 @@ choose and confirm by model + serial.
 
 The portal desktop shows a gold banner:
 
-![Live portal gold banner with Install KirraNAS to disk button](install-live-banner.svg)
+![Live portal on a real 32-bit NAS: LIVE MODE banner with Install KirraNAS to disk button](install-real-live.svg)
 
-*Live-mode banner (illustration, sample data). Installed systems never
-show this banner.*
+*Real screenshot: live portal on a 32-bit NAS (note the “32-bit
+NAS-only” badge). The gold LIVE MODE banner is at the top; installed
+systems never show it.*
 
 Click **💾 Install KirraNAS to disk**. The step-by-step wizard opens as a
 full window with 5 steps across the top. You can go Back at any point
@@ -74,24 +78,39 @@ before the final Install — nothing is erased until step 5.
 
 ### A3. Step 1 — Choose disk
 
-![Step 1 choose disk: model, serial, size, current partition layout bar](install-step1-disk.svg)
+![Step 1 choose disk on a real NAS: five internal disks plus the Ventoy USB, serials redacted](install-real-step1.svg)
 
-*Step 1 (illustration, sample data).*
+*Step 1 — real screenshot (serials blacked out). Five internal disks
+and the Ventoy USB install media at the bottom. In this screenshot the
+USB still looked selectable — that bug is fixed: Ventoy/live and USB
+disks are now greyed out with a “live install media — cannot erase” /
+“USB disk — not selectable” badge, in the wizard and the console
+installer.*
 
 - Every disk is a card: device (`/dev/sda`), **model, serial, size**,
   and a **visual bar of its current partition layout**.
 - Pick the disk KirraNAS will live on. A small SSD is ideal for the
   system; keep big disks for your data pool.
-- The USB install media is listed but **cannot be chosen**.
-- Disks that belong to an existing pool are labelled — leave them
-  unselected and they will not be touched.
+- The USB install media is listed but **cannot be chosen** — Ventoy
+  media (partition label `Ventoy`), any disk backing the live system,
+  and USB disks generally are greyed out in the live installer.
+  Install to an internal disk.
+- Disks that belong to an existing pool are labelled (e.g. “part of an
+  existing btrfs pool”, as in the screenshot) — leave them unselected
+  and they will not be touched. A disk with no partitions shows
+  “No partitions found (blank disk)”; a partitioned disk shows its
+  current layout bar (e.g. `/dev/sdb` above).
 - Click **Next**.
 
 ### A4. Step 2 — Partitioning (guided)
 
-![Step 2 partitioning: guided whole disk or manual sizes with layout preview](install-step2-partition.svg)
+![Step 2 guided partitioning on a real NAS: whole disk selected, swap 0, proposed layout bar](install-real-step2.svg)
 
-*Step 2 (illustration, sample data).*
+*Step 2 — real screenshot: Guided whole disk selected for `/dev/sda`,
+swap 0, and the proposed-layout bar (EFI System 537 MB → KirraNAS
+system fills the disk → BIOS boot 2 MB). The step pills at the top
+show where you are: 1 Choose disk ✓ → 2 Partitioning → 3 Hostname &
+admin → 4 Summary → 5 Install.*
 
 - **Guided whole disk (recommended):** EFI boot partition + KirraNAS
   system fills the disk. One click, nothing to calculate.

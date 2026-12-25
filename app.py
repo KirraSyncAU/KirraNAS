@@ -3336,31 +3336,129 @@ def is_live_mode():
     except Exception:
         return False
 
-def _live_medium_disk():
-    """Disk name (e.g. sdc) backing the live medium, or '' if unknown."""
+def _parent_disk_name(dev):
+    """Parent disk for a partition device name, or '' for loop/dm/ram.
+    sda1->sda, nvme0n1p2->nvme0n1, mmcblk0p1->mmcblk0, sda->sda."""
+    name = (dev or "").strip().split("[")[0].replace("/dev/", "")
+    if not name or name.startswith(("loop", "ram", "dm-", "sr")):
+        return ""
+    if re.match(r"^(nvme\d+n\d+|mmcblk\d+)p\d+$", name):
+        return re.sub(r"p\d+$", "", name)
+    if re.match(r"^(sd|vd|xvd|hd)[a-z]+\d+$", name):
+        return re.sub(r"\d+$", "", name)
+    return name if _DISK_RE.match(name) else ""
+
+def _resolve_source_disk(src, _seen=None):
+    """Disk backing a mount source, following loop devices to their
+    backing file. Ventoy boots the ISO as a file on a USB partition via
+    a loop device, so /run/live/medium's source is /dev/loopN with no
+    PKNAME — Rasel's real 32-bit NAS (25 Dec 2026) showed the Ventoy
+    USB (/dev/sdf, label 'Ventoy') selectable in the wizard. Following
+    the loop backing file back to its partition fixes that."""
+    src = (src or "").strip().split("[")[0]
+    if not src.startswith("/dev/"):
+        return ""
+    _seen = _seen or set()
+    if src in _seen:
+        return ""
+    _seen.add(src)
+    name = src.replace("/dev/", "")
+    if name.startswith("loop"):
+        backing = ""
+        try:
+            backing = Path(f"/sys/block/{name}/loop/backing_file").read_text().strip()
+        except Exception:
+            pass
+        if not backing:
+            try:
+                r = subprocess.run(["losetup", "-n", "-O", "BACK-FILE", src],
+                                   capture_output=True, text=True, timeout=10)
+                backing = (r.stdout or "").strip().splitlines()[0].strip() if r.stdout.strip() else ""
+            except Exception:
+                backing = ""
+        backing = backing.replace(" (deleted)", "")
+        if backing.startswith("/"):
+            try:
+                r = subprocess.run(["findmnt", "-no", "SOURCE", "-T", backing],
+                                   capture_output=True, text=True, timeout=10)
+                return _resolve_source_disk((r.stdout or "").strip(), _seen)
+            except Exception:
+                return ""
+        return ""
     try:
-        r = subprocess.run(["findmnt", "-no", "SOURCE", "/run/live/medium"],
-                           capture_output=True, text=True, timeout=10)
-        src = (r.stdout or "").strip()
-        if not src:
-            return ""
         r = subprocess.run(["lsblk", "-no", "PKNAME", src],
                            capture_output=True, text=True, timeout=10)
-        return (r.stdout or "").strip().splitlines()[0].strip() if r.stdout.strip() else ""
+        pk = (r.stdout or "").strip().splitlines()[0].strip() if r.stdout.strip() else ""
+        if pk:
+            return pk
     except Exception:
-        return ""
+        pass
+    return _parent_disk_name(src)
+
+def _live_medium_disks():
+    """All disk names backing the live medium (usually one)."""
+    disks = set()
+    sources = []
+    for target in ("/run/live/medium", "/lib/live/mount/medium",
+                   "/run/live/rootfs", "/lib/live/mount/rootfs"):
+        try:
+            r = subprocess.run(["findmnt", "-no", "SOURCE", target],
+                               capture_output=True, text=True, timeout=10)
+            if (r.stdout or "").strip():
+                sources.append(r.stdout.strip())
+        except Exception:
+            pass
+    try:
+        for line in Path("/proc/mounts").read_text().splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[1].startswith(("/run/live", "/lib/live")):
+                sources.append(fields[0])
+    except Exception:
+        pass
+    for src in sources:
+        disk = _resolve_source_disk(src)
+        if disk:
+            disks.add(disk)
+    return disks
+
+def _live_medium_disk():
+    """Disk name (e.g. sdc) backing the live medium, or '' if unknown."""
+    disks = _live_medium_disks()
+    return sorted(disks)[0] if disks else ""
+
+def _live_disk_block(disk, partitions, live_disks):
+    """(live_medium, selectable, reason) for one wizard disk card.
+    A disk is never selectable when it backs the live medium, carries a
+    Ventoy/live partition, or is a USB disk while running live (the
+    install media is USB; an internal disk is the install target)."""
+    name = disk.get("name") or ""
+    labels = {(p.get("label") or "").strip().lower() for p in partitions or []}
+    mounts = [(p.get("mountpoint") or "") for p in partitions or []]
+    live_medium = (name in live_disks or bool(labels & {"ventoy", "vtoyefi"})
+                   or any(m.startswith(("/run/live", "/lib/live")) for m in mounts))
+    if live_medium:
+        return True, False, "live install media — cannot erase"
+    if (disk.get("tran") or "").strip().lower() == "usb" and (is_live_mode() or DEMO):
+        return False, False, "USB disk — not selectable in the live installer"
+    return False, bool(_DISK_RE.match(name)), ""
 
 def live_install_disks():
     """Disks for the wizard: model/serial/size/transport + current partitions
     (for the visual layout), live-medium disk marked and not selectable."""
-    live_disk = _live_medium_disk()
+    live_disks = set(_live_medium_disks())
+    _one = _live_medium_disk()
+    if _one:
+        live_disks.add(_one)
     if DEMO:
         out = []
         for d in detect_disks():
             det = disk_detail(d["name"])
-            out.append({**d, "partitions": det.get("partitions", []),
-                        "live_medium": d["name"] == live_disk,
-                        "selectable": d["name"] != live_disk})
+            parts = det.get("partitions", [])
+            live_medium, selectable, reason = _live_disk_block(d, parts, live_disks)
+            out.append({**d, "partitions": parts,
+                        "live_medium": live_medium,
+                        "selectable": selectable,
+                        "block_reason": reason})
         return out
     try:
         r = subprocess.run(["lsblk", "-J", "-b", "-o",
@@ -3378,17 +3476,19 @@ def live_install_disks():
                               "fstype": c.get("fstype") or "",
                               "label": c.get("label") or "",
                               "mountpoint": next((m for m in (c.get("mountpoints") or []) if m), "")})
-            out.append({"name": name, "size_bytes": d.get("size") or 0,
-                        "size": fmt_bytes(d.get("size") or 0),
-                        "model": (d.get("model") or "").strip(),
-                        "brand": (d.get("vendor") or "").strip(),
-                        "serial": d.get("serial") or "",
-                        "tran": (d.get("tran") or "").strip(),
-                        "rota": bool(d.get("rota")),
-                        "fstype": d.get("fstype") or "", "in_use": _disk_in_use(d),
-                        "partitions": parts,
-                        "live_medium": name == live_disk,
-                        "selectable": name != live_disk and bool(_DISK_RE.match(name))})
+            entry = {"name": name, "size_bytes": d.get("size") or 0,
+                     "size": fmt_bytes(d.get("size") or 0),
+                     "model": (d.get("model") or "").strip(),
+                     "brand": (d.get("vendor") or "").strip(),
+                     "serial": d.get("serial") or "",
+                     "tran": (d.get("tran") or "").strip(),
+                     "rota": bool(d.get("rota")),
+                     "fstype": d.get("fstype") or "", "in_use": _disk_in_use(d),
+                     "partitions": parts}
+            live_medium, selectable, reason = _live_disk_block(entry, parts, live_disks)
+            entry.update({"live_medium": live_medium, "selectable": selectable,
+                          "block_reason": reason})
+            out.append(entry)
         return out
     except Exception as ex:
         return [{"name": "error", "model": str(ex), "size_bytes": 0, "partitions": [],
@@ -3477,6 +3577,10 @@ def live_install_plan(form, require_password=False):
         return None, f"Disk /dev/{name} not found — refresh the disk list."
     if disk.get("live_medium"):
         return None, f"/dev/{name} holds the live install media and cannot be erased."
+    if not disk.get("selectable", True):
+        return None, (f"/dev/{name} cannot be chosen: "
+                      f"{disk.get('block_reason') or 'not selectable'}. "
+                      "Choose an internal disk.")
     mode = form.get("mode", ["whole"])[0].strip() or "whole"
     root_gb = _live_num(form, "root_gb", 0)
     data_gb = _live_num(form, "data_gb", 0)
@@ -9263,7 +9367,7 @@ function liRender(body){
    const cur=(x.partitions&&x.partitions.length)?liBar(x.partitions.map(p=>({label:p.name+(p.label?' '+p.label:''),size_bytes:p.size_bytes,fstype:p.fstype,mountpoint:p.mountpoint})),x.size_bytes,'Current layout on /dev/'+x.name+' — will be erased if chosen:')
      :'<p class=muted>No partitions found (blank disk).</p>';
    const dis=x.selectable?'':'disabled';
-   const note=x.live_medium?'<span class="badge warn">live install media — cannot erase</span>':(x.in_use?'<span class="badge warn">'+esc(x.in_use)+'</span>':'');
+   const note=x.block_reason?'<span class="badge warn">'+esc(x.block_reason)+'</span>':(x.in_use?'<span class="badge warn">'+esc(x.in_use)+'</span>':'');
    return '<div class="li-disk'+(LI.disk===x.name?' sel':'')+'"><label><input type=radio name=liDisk value="'+esc(x.name)+'" '+(LI.disk===x.name?'checked':'')+' '+dis+' onchange="LI.disk=this.value;liRender()"> <b>/dev/'+esc(x.name)+'</b> — '+esc(x.model||x.brand||'Disk')+' · '+esc(x.size||liGB(x.size_bytes))+(x.tran?' · '+esc(x.tran):'')+(x.serial?' · serial '+esc(x.serial):'')+' '+note+'</label>'+cur+'</div>';}).join('')
    ||'<p>❌ No disks found.</p>';
   h+='<div class=btnrow><button '+(d?'':'disabled')+' onclick="LI.step=2;liRender()">Next: Partitioning →</button></div>';
