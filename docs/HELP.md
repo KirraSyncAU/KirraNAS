@@ -102,7 +102,7 @@ KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/passwor
 1. Open **Users** (admin only).
 2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.
 3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).
-- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.
+- Give every family member their own account — shares, KirraCloud home folders and vaults are per-user.
 - Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.
 
 
@@ -238,7 +238,7 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 *App Store — zero-config bundles with KirraNAS SSO*
 
 - **Built-in apps:** PikiStudio video editor — zero setup, no Docker, opens behind your KirraNAS login (see its topic).
-- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.
+- **Zero-config Bundles** (top): KirraCloud, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.
 - **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
 - Installs can take a few minutes (image downloads). Green dot on the Desktop = running.
 - Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.
@@ -289,17 +289,18 @@ separate account, and it works in 32-bit NAS-only mode too.
   Manager and shares like any other NAS file.
 
 
-### KirraOffice (documents & files)
+### KirraCloud (files) + KirraOffice (documents)
 
-![Opening KirraOffice — Continue with KirraNAS for SSO](screenshot-kirraoffice.svg)
+![Opening KirraCloud — Continue with KirraNAS for SSO](screenshot-kirraoffice.svg)
 
-*Opening KirraOffice — Continue with KirraNAS for SSO*
+*Opening KirraCloud — Continue with KirraNAS for SSO*
 
-KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.
+KirraCloud is the bundle: Nextcloud (your cloud files) + KirraOffice (the OnlyOffice document-editor integration), auto-configured with KirraNAS SSO. Install via Docker or native — File Manager document opening works either way (Docker: HTTPS 8443; native: http 8080, OnlyOffice document server on 8082).
 1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.
 2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.
-3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.
-4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.
+3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. **KirraNAS Mounts** = /mnt mounts. Files saved there are real NAS files, also visible in File Manager/shares.
+4. **Open documents from File Manager:** click a Word/Excel/PowerPoint/OpenDocument file (or its 📘 button) → **Open in browser tab** (recommended) or **Open in KirraNAS window**. You land straight in the OnlyOffice editor, signed in automatically with KirraNAS SSO — no second password — and edits save back to the same NAS file. The 📘 button remembers your tab/window choice. PDFs get the 📘 button too. Files in another user's home cannot open as you (each home mounts only for its owner); pool/share files can. If KirraCloud is not installed, KirraNAS says so — install the bundle first (Docker or native). Existing installs: reinstall/recreate the KirraCloud bundle once so the /mnt mount is added.
+5. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.
 - Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps.
 
 
@@ -325,7 +326,7 @@ KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.
 Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.
 1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.
 2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.
-3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).
+3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraCloud/share).
 - Back up the .kdbx file with KirraBackup like any important file.
 
 
@@ -503,7 +504,7 @@ Everything else — including SSO identity for other machines — works the same
 ### Docker or Native install?
 Apps that can run directly on the OS offer a choice on their App Store card:
 - **🐳 Install Docker** — isolated container, easy update/remove (64-bit).
-- **🖥️ Install native (OS)** — systemd service on the OS itself; lighter, no Docker, works on 32-bit. All Kirra apps offer native: KirraNVR, KirraPhotos (64-bit full; ⚠️ 32-bit limited viewer + archive), PhotoPrism, KirraOffice, KirraTeam Vault, Jellyfin, AdGuard, Duplicati, UrBackup (PikiStudio is built in). Some upstreams publish no 32-bit build (PhotoPrism/Jellyfin/Vaultwarden/OnlyOffice) — the card/installer says so plainly on 32-bit; KirraNVR/AdGuard/PikiStudio/UrBackup/Nextcloud run natively on 32-bit. Immich/Dockhand/Cosmos are Docker-only (multi-service / manage Docker itself). Data/config is kept if you switch modes.
+- **🖥️ Install native (OS)** — systemd service on the OS itself; lighter, no Docker, works on 32-bit. All Kirra apps offer native: KirraNVR, KirraPhotos (64-bit full; ⚠️ 32-bit limited viewer + archive), PhotoPrism, KirraCloud, KirraTeam Vault, Jellyfin, AdGuard, Duplicati, UrBackup (PikiStudio is built in). Some upstreams publish no 32-bit build (PhotoPrism/Jellyfin/Vaultwarden/OnlyOffice) — the card/installer says so plainly on 32-bit; KirraNVR/AdGuard/PikiStudio/UrBackup/Nextcloud run natively on 32-bit. Immich/Dockhand/Cosmos are Docker-only (multi-service / manage Docker itself). Data/config is kept if you switch modes.
 
 
 ## Troubleshooting
@@ -559,7 +560,7 @@ Apps that can run directly on the OS offer a choice on their App Store card:
 - **Red dot / stopped:** click ▶ Start on Desktop; if it stops again, Docker Manager → logs.
 - **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.
 - **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.
-- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.
+- **OnlyOffice document error:** reopen via KirraCloud SSO; ensure NAS address unchanged since install.
 - **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.
 
 

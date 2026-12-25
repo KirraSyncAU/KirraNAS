@@ -1808,3 +1808,45 @@ Label: none  uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
         for needle in ("/api/pools/importable", "/api/pools/import", "/api/pools/export",
                        "Import an existing pool", "Export pool", "never formats"):
             self.assertIn(needle, src)
+
+
+class KirraOfficeOpenTests(unittest.TestCase):
+    def test_nc_path_mapping(self):
+        self.assertEqual(app.office_nc_path("/srv/tank/Docs/a.docx", "rasel")[0],
+                         "/KirraNAS Storage (Pools & Shares)/tank/Docs/a.docx")
+        self.assertEqual(app.office_nc_path("/home/rasel/a.xlsx", "rasel")[0],
+                         "/Home (rasel)/a.xlsx")
+        self.assertEqual(app.office_nc_path("/mnt/usb/a.pptx", "rasel")[0],
+                         "/KirraNAS Mounts/usb/a.pptx")
+        bad, why = app.office_nc_path("/home/other/a.docx", "rasel")
+        self.assertIsNone(bad); self.assertIn("another user", why)
+        self.assertIsNone(app.office_nc_path("/etc/passwd", "rasel")[0])
+
+    def test_office_open_sso_deep_link(self):
+        old = app.DEMO; app.DEMO = True
+        try:
+            r = app.office_open("/srv/tank/My Doc.docx", "rasel", "192.168.11.12")
+            self.assertTrue(r["ok"], r)
+            self.assertIn("https://192.168.11.12:8443/apps/user_oidc/login/1?redirectUrl=", r["url"])
+            self.assertIn("scrollto%3DMy%2520Doc.docx", r["url"])  # demo: no file id
+            self.assertFalse(app.office_open("/srv/tank/photo.jpg", "rasel", "h")["ok"])
+        finally:
+            app.DEMO = old
+
+    def test_file_manager_office_ui_and_mounts(self):
+        src = Path(app.__file__).read_text()
+        self.assertIn("data-office", src)
+        self.assertIn("Open in browser tab", src)
+        self.assertIn("Open in KirraNAS window", src)
+        self.assertIn("/mnt:/mnt/mnt", src)  # mounts visible in KirraOffice
+        self.assertIn("KirraNAS Mounts", src)
+
+    def test_kirracloud_rename_and_native_mode(self):
+        bundle = next(b for b in app.BUNDLES if b["id"] == "nextcloud-onlyoffice")
+        self.assertIn("KirraCloud", bundle["name"])
+        self.assertTrue(callable(app.configure_kirracloud))
+        self.assertTrue(callable(app.configure_kirracloud_native))
+        src = Path(app.__file__).read_text()
+        self.assertIn('mode == "native"', src)
+        self.assertIn("http://{host}:8080", src)
+        self.assertIn("kirracloud.conf", src)

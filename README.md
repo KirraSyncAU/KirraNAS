@@ -29,7 +29,7 @@ itself, not bolted on per app:
   format, wipe), Filesystem Manager for every filesystem (label, read-only
   check, TRIM, grow, defrag), RAID/LVM/LUKS discovery, shares
   and ACLs, host-user sync (portal = OS = SMB users).
-- ☁️ **KirraOffice ready out of the box** — Nextcloud + OnlyOffice
+- ☁️ **KirraCloud ready out of the box** — Nextcloud files + KirraOffice (OnlyOffice) editing
   auto-configured with SSO, PDF viewer, external storage and home folders.
   Normal users never hit setup pain: bundles self-configure and
   health-check before reporting ready.
@@ -92,7 +92,7 @@ Web desktop: dock, live widgets, draggable/resizable windows with embedded apps 
 Settings → Remote Access guides normal users step by step: **Tailscale** (recommended — private, no open ports, MagicDNS), **Cloudflare Tunnel** (your hostname, no port forwarding, token stored mode-600), **real SSL** (Let's Encrypt DNS-01 guidance or bring-your-own certificate, validated before install), and DDNS/port-forwarding warnings as last resort. Domain/IP/port changes refresh `/etc/hosts` and show the new SSO issuer to update in apps. Status is readable by all signed-in users; changes are admin only. Full user guide: [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
 ## Help / How-to guide
 
-In-portal **❓ Help** (dock) covers everything step by step for normal users — getting started, users, pools, partitions, shares/ACLs, File Manager, apps/gatekeeper SSO, KirraOffice/Photos/Vault/Team Vault, backup, network, services, scheduler, logs, shell, Docker, panels, Remote Access, security, updates and troubleshooting — searchable, with ❓ links inside each module. Mirror: [docs/HELP.md](docs/HELP.md).
+In-portal **❓ Help** (dock) covers everything step by step for normal users — getting started, users, pools, partitions, shares/ACLs, File Manager, apps/gatekeeper SSO, KirraCloud/Photos/Vault/Team Vault, backup, network, services, scheduler, logs, shell, Docker, panels, Remote Access, security, updates and troubleshooting — searchable, with ❓ links inside each module. Mirror: [docs/HELP.md](docs/HELP.md).
 
 
 ## Screenshots
@@ -117,7 +117,7 @@ All screenshots use demo/sample data.
 
 ![App Store with single sign-on](docs/screenshot-appstore.svg)
 
-*App Store + zero-config bundles: KirraOffice (Nextcloud + OnlyOffice), KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand — SSO prewired, admin role carried through, no per-app passwords. Plus built-in PikiStudio video editor (by Arib Mahmud): zero setup, no Docker, NAS media import + project/video save behind your KirraNAS login.*
+*App Store + zero-config bundles: KirraCloud (Nextcloud + KirraOffice/OnlyOffice), KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand — SSO prewired, admin role carried through, no per-app passwords. Plus built-in PikiStudio video editor (by Arib Mahmud): zero setup, no Docker, NAS media import + project/video save behind your KirraNAS login.*
 
 ![KirraBackup and Sync](docs/screenshot-backup.svg)
 
@@ -281,10 +281,10 @@ is Debian; on Mint/Ubuntu the script install gives the same dashboard.
 ## 🔐 Single sign-on with KirraNAS
 
 **One login for everything.** KirraNAS is an OpenID Connect provider:
-your KirraNAS/OS account signs you into the built-in apps — KirraOffice
+your KirraNAS/OS account signs you into the built-in apps — KirraCloud
 (Nextcloud + OnlyOffice) today, with the same SSO wiring for other
 OIDC-capable bundles. No separate passwords per app, no subscription
-identity service. Verified SSO bundles: KirraOffice (Nextcloud),
+identity service. Verified SSO bundles: KirraCloud (Nextcloud),
 KirraTeam Vault (Vaultwarden), KirraPhotos (PhotoPrism), Jellyfin
 (SSO-Auth plugin auto-installed + "Sign in with KirraNAS" button) and
 Dockhand (KirraNAS provider seeded + authentication enabled by default).
@@ -312,9 +312,9 @@ Paperless-ngx and Open WebUI (OIDC settings injected / auth source
 registered automatically, KirraNAS CA trusted), plus PhotoPrism and
 Vaultwarden. Dockhand keeps its native "Continue with KirraNAS" button.
 
-## KirraOffice and third-party apps
+## KirraCloud, KirraOffice and third-party apps
 
-KirraOffice is a KirraNAS bundle that installs and auto-configures the
+KirraCloud is a KirraNAS bundle (Nextcloud + KirraOffice/OnlyOffice) that installs and auto-configures the
 upstream open-source **Nextcloud** and **ONLYOFFICE** applications. KirraNAS
 does not copy, fork or rebrand their code; the apps keep their own names,
 licences (Nextcloud and ONLYOFFICE Document Server are AGPL-licensed) and
@@ -322,7 +322,7 @@ trademarks, which belong to their respective owners. The same applies to
 every app in the store (Immich, Jellyfin, Webmin, CasaOS and others):
 KirraNAS installs and manages them, credit and ownership stay upstream.
 
-KirraOffice login: use KirraNAS SSO with your KirraNAS/OS account. The
+KirraCloud login: use KirraNAS SSO with your KirraNAS/OS account. The
 fallback Nextcloud `admin` password is generated at install and stored on
 the server in `/opt/kirranas/config.json` (`nextcloud.admin_password`,
 root-only), or reset it with
