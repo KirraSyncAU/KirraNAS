@@ -1,4 +1,9 @@
 # KirraNAS OS changelog
+## Unreleased
+- KirraPhotos 0.2.0: Continue with KirraNAS now real OIDC SSO straight
+  into the auto-found gallery (home/pools Pictures/Photos) — no own
+  setup/login. Timeline/Albums/Search/Favourites/Folders/Places,
+  scan progress, metadata edit, viewer slideshow/fullscreen.
 
 ## Unreleased — Graphical live installer + ISO console fix + app setup wizards (25 Dec 2026)
 - App Store defaults (Rasel, 26 Dec 2026): the **Default section shows only Kirra apps** — KirraCloud first, then KirraPhotos, KirraPlay Suite, KirraNVR, KirraTeam Vault, PikiStudio and the Kirra built-ins (KirraEncode/KirraBackup/KirraWatch). **KirraOffice is installed by default**: it ships inside KirraCloud, so on an installed 64-bit system the portal installs that one bundle once in the background with task-bar progress (never live/demo/32-bit NAS-only; admin opt-out `kirraoffice_default_install: false`; a failed attempt is not retried on every restart). **All other apps are normal apps** in the Other apps section — Immich (no longer a default), PhotoPrism/Jellyfin alternatives, AdGuard, Dockhand, Duplicati, UrBackup, Cosmos, the catalog and custom Docker apps — credited upstream and installed only if chosen. "Install KirraOffice (default)" replaces "Install default apps"; KirraCloud card carries a ⭐ Default installed badge. Help/README updated.

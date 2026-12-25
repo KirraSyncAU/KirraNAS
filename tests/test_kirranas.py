@@ -470,6 +470,19 @@ class KirraNVRTests(unittest.TestCase):
         shipped=Path(app.__file__).parent/"apps"/"kirraphotos-app"/"app.py"
         self.assertTrue(shipped.exists())
         self.assertIn("32-bit limited mode",shipped.read_text())
+        self.assertEqual(gate["sso_path"],"/oidc/login")
+        self.assertEqual(app.gate_url(gate,"nas","sso"),"https://nas:8481/oidc/login")
+        self.assertEqual(app.gate_url(gate,"nas","app"),"https://nas:8481/login")
+        self.assertEqual(app.OIDC_CALLBACK_PATHS["kirraphotos-app"],"/oidc/callback")
+        self.assertIn("KIRRAPHOTOS_OIDC_ISSUER",compose)
+        self.assertIn("KIRRAPHOTOS_OIDC_REDIRECT_URI",compose)
+        self.assertIn("kirranas-ca.pem",compose)
+        self.assertIn("KIRRAPHOTOS_OIDC_ISSUER",spec["env"])
+        unit=app._generic_native_unit("kirraphotos-app",spec,"/tmp/kp-home","nas")
+        self.assertIn("KIRRAPHOTOS_OIDC_CLIENT_ID=kirranas-kirraphotos-app",unit)
+        for needle in ("auto_provision_sso","Timeline","Albums","/folders","/places","/api/scan"):
+            self.assertIn(needle,shipped.read_text(),needle)
+        self.assertEqual((shipped.parent/"VERSION").read_text().strip(),"0.2.0")
     def test_kirraplaysuite_bundle_default_media(self):
         # Rasel 25 Dec: KirraPlay Suite is the default media bundle,
         # Jellyfin kept as alternative (same id/data).

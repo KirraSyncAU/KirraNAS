@@ -16,14 +16,14 @@ Credit: concept, idea and project management — Rasel Mahmud, founder;
 Ashi and Arizrah developers on his team. Copyright: KirraSyncAU@gmail.com
 MIT licensed. Clean-room implementation; no upstream code or branding.
 """
-import argparse, hashlib, hmac, html, json, mimetypes, os, platform
-import secrets, shutil, struct, sys, threading, time
+import argparse, datetime, hashlib, hmac, html, json, mimetypes, os, platform
+import secrets, shutil, ssl, struct, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
-VERSION = "0.1.1"
-PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}
+VERSION = "0.2.0"
+PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 LOCKED_EXT = ".kplock"
 SESSIONS = {}
@@ -68,7 +68,8 @@ class Config:
         self.home.mkdir(parents=True, exist_ok=True)
         self.path = self.home / "config.json"
         self.data = {"library": str(self.home / "photos"), "admin": None,
-                     "locked": None, "setup_done": False}
+                     "locked": None, "setup_done": False, "roots": [],
+                     "favourites": [], "sso_user": None, "metadata": {}}
         if self.path.exists():
             try:
                 self.data.update(json.loads(self.path.read_text()))
@@ -160,6 +161,314 @@ def scan_photos(root, include_videos=True):
     items.sort(key=lambda x: -x["mtime"])
     return items
 
+# ------------------------------------------------------- KirraNAS SSO ---
+# Continue with KirraNAS (gatekeeper) must land straight in the gallery,
+# never on KirraPhotos' own login/setup (Rasel 26 Dec 2026). KirraNAS
+# provisions OIDC env on Docker + native install; standalone installs
+# without it keep the own-admin setup/login.
+def oidc_cfg():
+    return {"issuer": os.environ.get("KIRRAPHOTOS_OIDC_ISSUER", "").rstrip("/"),
+            "client_id": os.environ.get("KIRRAPHOTOS_OIDC_CLIENT_ID", "kirranas-kirraphotos-app"),
+            "client_secret": os.environ.get("KIRRAPHOTOS_OIDC_CLIENT_SECRET", ""),
+            "ca_file": os.environ.get("KIRRAPHOTOS_OIDC_CA_FILE", ""),
+            "redirect_uri": os.environ.get("KIRRAPHOTOS_OIDC_REDIRECT_URI", "")}
+
+def oidc_exchange(cfg, code, redirect_uri):
+    ctx = ssl.create_default_context(cafile=cfg["ca_file"]) if cfg.get("ca_file") else None
+    data = urlencode({"grant_type": "authorization_code", "code": code,
+        "redirect_uri": redirect_uri, "client_id": cfg["client_id"],
+        "client_secret": cfg.get("client_secret", "")}).encode()
+    req = urllib.request.Request(cfg["issuer"] + "/oidc/token", data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        tok = json.loads(r.read())
+    req = urllib.request.Request(cfg["issuer"] + "/oidc/userinfo",
+        headers={"Authorization": "Bearer " + tok["access_token"]})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        return json.loads(r.read())
+
+def _has_photos(d, limit=4000):
+    try:
+        n = 0
+        for p in Path(d).rglob("*"):
+            n += 1
+            if n > limit:
+                return False
+            if p.is_file() and p.suffix.lower() in PHOTO_EXTS | VIDEO_EXTS \
+                    and not any(x.startswith(".") for x in p.relative_to(d).parts):
+                return True
+    except Exception:
+        pass
+    return False
+
+def discover_roots(user=""):
+    """Auto gallery: folders KirraPhotos finds by itself so SSO users
+    see their photos immediately — no setup, no path typing."""
+    cands = []
+    env = os.environ.get("KIRRAPHOTOS_LIBRARY", "")
+    if env:
+        cands.append(env)
+    if user:
+        # home + pools are the default gallery (Rasel 26 Dec)
+        for sub in ("Pictures", "Photos", "DCIM", ""):
+            cands.append(f"/home/{user}/{sub}" if sub else f"/home/{user}")
+    for base in ("/srv", "/mnt"):
+        try:
+            for child in sorted(Path(base).iterdir()):
+                if child.is_dir():
+                    for sub in ("Photos", "Pictures", "DCIM", ""):
+                        cands.append(str(child / sub) if sub else str(child))
+        except Exception:
+            pass
+    roots, seen = [], set()
+    for c in cands:
+        try:
+            rp = str(Path(c).resolve())
+        except Exception:
+            continue
+        if rp in seen or not Path(rp).is_dir():
+            continue
+        # skip a parent already covered / child of an added root
+        if any(rp == r or rp.startswith(r + "/") for r in roots):
+            continue
+        if _has_photos(rp):
+            roots.append(rp); seen.add(rp)
+        if len(roots) >= 8:
+            break
+    return roots
+
+def gallery_roots(user=""):
+    roots = [str(CFG.library)]
+    for r in CFG.data.get("roots") or []:
+        if r not in roots and Path(r).is_dir():
+            roots.append(r)
+    if len(roots) == 1:
+        for r in discover_roots(user or CFG.data.get("sso_user") or ""):
+            if r not in roots:
+                roots.append(r)
+    return roots
+
+def exif_date(path):
+    """JPEG EXIF DateTimeOriginal (stdlib, bounded) or None."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(262144)
+        if data[:2] != b"\xff\xd8":
+            return None
+        i = 2
+        while i + 4 < len(data):
+            if data[i] != 0xFF:
+                break
+            marker, size = data[i+1], struct.unpack(">H", data[i+2:i+4])[0]
+            seg = data[i+4:i+2+size]
+            if marker == 0xE1 and seg[:6] == b"Exif\x00\x00":
+                t = seg[6:]
+                endian = "<" if t[:2] == b"II" else ">"
+                def u16(o): return struct.unpack(endian+"H", t[o:o+2])[0]
+                def u32(o): return struct.unpack(endian+"I", t[o:o+4])[0]
+                def entries(off):
+                    out = {}
+                    for k in range(u16(off)):
+                        e = off + 2 + k * 12
+                        out[u16(e)] = (u16(e+2), u32(e+4), e + 8)
+                    return out
+                ifd0 = entries(u32(4))
+                exif_off = None
+                if 0x8769 in ifd0:
+                    exif_off = u32(ifd0[0x8769][2])
+                for table in ([entries(exif_off)] if exif_off else []) + [ifd0]:
+                    for tag in (0x9003, 0x0132):
+                        if tag in table:
+                            typ, count, voff = table[tag]
+                            raw = t[voff:voff+count] if count <= 4 else t[u32(voff):u32(voff)+count]
+                            txt = raw.split(b"\x00")[0].decode("ascii", "ignore").strip()
+                            dt = datetime.datetime.strptime(txt, "%Y:%m:%d %H:%M:%S")
+                            return int(dt.timestamp())
+                return None
+            i += 2 + size
+    except Exception:
+        return None
+    return None
+
+def scan_gallery(user=""):
+    """All gallery items across auto-discovered roots, newest first.
+    Date = EXIF DateTimeOriginal for JPEGs, else file mtime."""
+    items = []
+    roots = gallery_roots(user)
+    SCAN_STATE.update(running=True, done=0, total=len(roots), root="")
+    for idx, root in enumerate(roots):
+        SCAN_STATE.update(done=idx, root=root)
+        for it in scan_photos(root):
+            it = dict(it)
+            it["root"] = idx
+            it["root_path"] = root
+            it["album"] = str(Path(it["path"]).parent) if str(Path(it["path"]).parent) != "." else Path(root).name
+            if not it["video"] and Path(it["name"]).suffix.lower() in (".jpg", ".jpeg"):
+                ed = exif_date(Path(root) / it["path"])
+                if ed:
+                    it["mtime"] = ed
+                it["geo"] = exif_geo(Path(root) / it["path"])
+            it["date"] = datetime.datetime.fromtimestamp(it["mtime"]).strftime("%Y-%m-%d")
+            items.append(it)
+    items.sort(key=lambda x: -x["mtime"])
+    SCAN_STATE.update(running=False, done=len(roots), root="", finished=int(time.time()))
+    return apply_metadata(items)
+
+def timeline_groups(items):
+    groups, order = {}, []
+    today = datetime.date.today()
+    for it in items:
+        d = datetime.date.fromisoformat(it["date"])
+        if d == today:
+            label = "Today"
+        elif d == today - datetime.timedelta(days=1):
+            label = "Yesterday"
+        else:
+            label = d.strftime("%a %d %b %Y")
+        if label not in groups:
+            groups[label] = []; order.append(label)
+        groups[label].append(it)
+    return [(label, groups[label]) for label in order]
+
+def albums_of(items):
+    albums = {}
+    for it in items:
+        a = albums.setdefault(it["album"], {"name": it["album"], "items": [], "cover": None})
+        a["items"].append(it)
+        if a["cover"] is None and not it["video"]:
+            a["cover"] = it
+    return sorted(albums.values(), key=lambda a: -max(i["mtime"] for i in a["items"]))
+
+def search_items(items, q):
+    q = (q or "").strip().lower()
+    if not q:
+        return items
+    out = []
+    for it in items:
+        hay = (f"{it['name']} {it['path']} {it['album']} {it['date']} "
+               f"{it.get('title','')} {it.get('description','')} {it.get('tags','')} "
+               f"{'video' if it['video'] else 'photo'} "
+               f"{'geo place location' if it.get('geo') else ''}").lower()
+        if all(word in hay for word in q.split()):
+            out.append(it)
+    return out
+
+def item_src(it, kind="photos"):
+    if kind == "archive":
+        return "/archive-file/" + quote(it["path"])
+    return f"/file-r/{it.get('root', 0)}/" + quote(it["path"])
+
+def auto_provision_sso(user):
+    """First KirraNAS SSO sign-in: no setup wizard, gallery auto-found."""
+    with LOCK:
+        CFG.data["setup_done"] = True
+        CFG.data["sso_user"] = user
+        roots = discover_roots(user)
+        # primary library = first discovered root with photos (archive/
+        # locked live beside it); keep existing library if it has photos
+        if roots and not _has_photos(CFG.library):
+            CFG.data["library"] = roots[0]
+        CFG.data["roots"] = roots
+        CFG.save()
+    return roots
+
+
+# ------------------------------------------------ scan progress / geo ---
+SCAN_STATE = {"running": False, "done": 0, "total": 0, "root": "", "finished": 0}
+_SCAN_CACHE = {"items": None, "at": 0, "user": None}
+
+def _gps_coord(vals, ref):
+    try:
+        d = vals[0] + vals[1] / 60 + vals[2] / 3600
+        return -d if ref in ("S", "W") else d
+    except Exception:
+        return None
+
+def exif_geo(path):
+    """JPEG EXIF GPS (lat, lon) or None. Stdlib, bounded read."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(262144)
+        if data[:2] != b"\xff\xd8":
+            return None
+        i = 2
+        while i + 4 < len(data):
+            if data[i] != 0xFF:
+                break
+            marker, size = data[i+1], struct.unpack(">H", data[i+2:i+4])[0]
+            seg = data[i+4:i+2+size]
+            if marker == 0xE1 and seg[:6] == b"Exif\x00\x00":
+                t = seg[6:]
+                endian = "<" if t[:2] == b"II" else ">"
+                def u16(o): return struct.unpack(endian+"H", t[o:o+2])[0]
+                def u32(o): return struct.unpack(endian+"I", t[o:o+4])[0]
+                def entries(off):
+                    return {u16(off+2+k*12): (u16(off+2+k*12+2), u32(off+2+k*12+4), off+2+k*12+8)
+                            for k in range(u16(off))}
+                def raw(entry):
+                    typ, count, voff = entry
+                    sizes = {1:1,2:1,3:2,4:4,5:8,7:1,9:4,10:8}
+                    n = count * sizes.get(typ, 1)
+                    return t[voff:voff+n] if n <= 4 else t[u32(voff):u32(voff)+n]
+                def rationals(entry):
+                    b = raw(entry); out = []
+                    for k in range(0, len(b) - 7, 8):
+                        num, den = struct.unpack(endian+"II", b[k:k+8])
+                        out.append(num / den if den else 0)
+                    return out
+                ifd0 = entries(u32(4))
+                if 0x8825 not in ifd0:
+                    return None
+                gps = entries(u32(ifd0[0x8825][2]))
+                if not all(k in gps for k in (1, 2, 3, 4)):
+                    return None
+                lat = _gps_coord(rationals(gps[2]), raw(gps[1]).split(b"\x00")[0].decode("ascii","ignore"))
+                lon = _gps_coord(rationals(gps[4]), raw(gps[3]).split(b"\x00")[0].decode("ascii","ignore"))
+                if lat is None or lon is None or (lat == 0 and lon == 0):
+                    return None
+                return (round(lat, 6), round(lon, 6))
+            i += 2 + size
+    except Exception:
+        return None
+    return None
+
+def places_of(items):
+    """Group geo-tagged photos by ~1km place cell."""
+    places = {}
+    for it in items:
+        if it.get("geo"):
+            key = (round(it["geo"][0], 2), round(it["geo"][1], 2))
+            p = places.setdefault(key, {"lat": key[0], "lon": key[1], "items": []})
+            p["items"].append(it)
+    return sorted(places.values(), key=lambda p: -len(p["items"]))
+
+def folder_tree(user=""):
+    """Browse roots (home + pools by default) and their subfolders."""
+    out = []
+    for idx, root in enumerate(gallery_roots(user)):
+        subs = {}
+        for it in scan_photos(root):
+            folder = str(Path(it["path"]).parent)
+            subs[folder] = subs.get(folder, 0) + 1
+        out.append({"root": idx, "path": root,
+                    "label": ("🏠 " if root.startswith("/home/") else
+                              "🗄️ " if root.startswith("/srv") else "📁 ") + root,
+                    "folders": sorted(subs.items())})
+    return out
+
+def metadata_all():
+    return CFG.data.get("metadata") or {}
+
+def apply_metadata(items):
+    meta = metadata_all()
+    for it in items:
+        m = meta.get(item_src(it)) or {}
+        it["title"] = m.get("title", "")
+        it["description"] = m.get("description", "")
+        it["tags"] = m.get("tags", "")
+    return items
+
+
 def safe_join(root, rel):
     """Resolve rel inside root; refuse traversal outside it."""
     root = Path(root).resolve()
@@ -239,6 +548,20 @@ input{padding:9px;border-radius:8px;border:1px solid #444;background:#11142e;col
 .tabs a{color:#cfd3ff;margin-right:14px}.msg{padding:10px 20px;color:#9fe8b1}
 .err{padding:10px 20px;color:#ff9a9a}footer{padding:18px 20px;color:#9aa;font-size:13px}
 .card img{cursor:zoom-in}
+.grid{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
+.card{position:relative}.card img{height:160px;aspect-ratio:1}
+.card .ov{position:absolute;left:0;right:0;bottom:44px;padding:18px 8px 6px;font-size:12px;
+ background:linear-gradient(transparent,rgba(0,0,0,.75));color:#fff;pointer-events:none}
+h2.day{position:sticky;top:0;background:#0f1226;padding:10px 16px;margin:0;z-index:3;font-size:17px}
+.chips{padding:10px 16px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.chips a{color:#cfd3ff;background:#1c2147;padding:6px 12px;border-radius:999px;text-decoration:none}
+.chips a.on{background:#6c5ce7;color:#fff}
+.albumGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px;padding:16px}
+.album{background:#1c2147;border-radius:14px;overflow:hidden;color:#eef;text-decoration:none}
+.album img{width:100%;height:150px;object-fit:cover;display:block;background:#111}
+.album div{padding:10px}
+#kpInfo{position:absolute;bottom:0;left:0;right:0;padding:12px 16px;color:#ddd;
+ background:linear-gradient(transparent,rgba(0,0,0,.8));font-size:13px}
 #kpViewer{position:fixed;inset:0;background:rgba(5,3,14,.96);z-index:50;display:none;place-items:center}
 #kpViewer.open{display:grid}
 #kpViewer img,#kpViewer video{max-width:96vw;max-height:86vh;object-fit:contain}
@@ -255,8 +578,12 @@ VIEWER_HTML = """
  <button id=kpPrevBtn title="Previous (Left arrow)">‹ Prev</button>
  <button id=kpNextBtn title="Next (Right arrow)">Next ›</button>
  <a class=btn id=kpTab target=_blank>↗ Tab</a>
+ <a class=btn id=kpDl download>⬇ Download</a>
+ <button id=kpPlay title="Slideshow">▶ Slideshow</button>
+ <button id=kpFull title="Fullscreen">⛶ Full</button>
  <button id=kpClose title="Close (Esc)">✕ Close</button>
- <span>‹ › arrows · ← → keys · swipe on phone</span></div>
+ <span>‹ › arrows · ← → keys · swipe</span></div>
+ <div id=kpInfo></div>
  <button class=kpArrow id=kpPrev aria-label="Previous photo">‹</button>
  <div id=kpMedia></div>
  <button class=kpArrow id=kpNext aria-label="Next photo">›</button>
@@ -268,6 +595,8 @@ function kpShow(){
  document.getElementById('kpName').textContent=it.name;
  document.getElementById('kpCount').textContent=(kpIdx+1)+' / '+window.KP_ITEMS.length;
  document.getElementById('kpTab').href=it.src;
+ document.getElementById('kpDl').href=it.src;
+ document.getElementById('kpInfo').textContent=(it.title?it.title+' · ':'')+(it.date||'')+' · '+(it.album||'')+(it.tags?' · 🏷 '+it.tags:'')+(it.geo?' · 📍 '+it.geo[0]+', '+it.geo[1]:'')+' · '+Math.round((it.size||0)/1024)+' KB';
  document.getElementById('kpMedia').innerHTML=it.video
   ?'<video src="'+it.src+'" controls autoplay></video>'
   :'<img src="'+it.src+'" alt="">';
@@ -279,11 +608,19 @@ function kpShow(){
 }
 function kpStep(d){const n=window.KP_ITEMS.length;kpIdx=(kpIdx+d+n)%n;kpShow();}
 function openViewer(i){kpIdx=i;document.getElementById('kpViewer').classList.add('open');kpShow();}
-function closeViewer(){document.getElementById('kpViewer').classList.remove('open');
+function closeViewer(){if(window.kpTimer){clearInterval(kpTimer);kpTimer=null;}document.getElementById('kpViewer').classList.remove('open');
  document.getElementById('kpMedia').innerHTML='';}
 document.getElementById('kpPrev').onclick=document.getElementById('kpPrevBtn').onclick=()=>kpStep(-1);
 document.getElementById('kpNext').onclick=document.getElementById('kpNextBtn').onclick=()=>kpStep(1);
 document.getElementById('kpClose').onclick=closeViewer;
+let kpTimer=null;
+document.getElementById('kpPlay').onclick=e=>{
+ if(kpTimer){clearInterval(kpTimer);kpTimer=null;e.target.textContent='▶ Slideshow';}
+ else{kpTimer=setInterval(()=>kpStep(1),3500);e.target.textContent='⏸ Pause';}};
+document.getElementById('kpFull').onclick=()=>{
+ const v=document.getElementById('kpViewer');
+ if(document.fullscreenElement)document.exitFullscreen();
+ else if(v.requestFullscreen)v.requestFullscreen();};
 document.addEventListener('keydown',e=>{
  if(!document.getElementById('kpViewer').classList.contains('open'))return;
  if(e.key==='ArrowLeft')kpStep(-1);else if(e.key==='ArrowRight')kpStep(1);
@@ -305,9 +642,21 @@ def page(title, body):
             f" — KirraPhotos</title><style>{CSS}</style>"
             f"<header><b>📷 KirraPhotos</b><span>{ARCH}-bit"
             f"{'' if IS_64 else ' limited'}</span>"
-            f"<nav class=tabs><a href='/'>Photos</a><a href='/archive'>Archive</a>"
+            f"<nav class=tabs><a href='/'>🕘 Timeline</a><a href='/albums'>🗂 Albums</a>"
+            f"<a href='/folders'>📁 Folders</a><a href='/places'>📍 Places</a>"
+            f"<a href='/search'>🔍 Search</a><a href='/favourites'>⭐ Favourites</a>"
+            f"<a href='/archive'>Archive</a>"
             f"<a href='/locked'>🔒 Locked</a><a href='/logout'>Sign out</a></nav></header>"
-            f"{warn}{body}{VIEWER_HTML}<footer>KirraPhotos {VERSION} · concept, idea and project "
+            f"{warn}<div id=kpScan style='display:none;padding:8px 16px'>"
+            f"🔍 Scanning gallery… <progress id=kpScanBar max=100 value=0 style='width:220px'></progress> "
+            f"<span id=kpScanTxt></span></div>"
+            f"<script>fetch('/api/scan').then(r=>r.json()).then(d=>{{"
+            f"if(d.running){{document.getElementById('kpScan').style.display='block';"
+            f"const t=setInterval(()=>fetch('/api/scan').then(r=>r.json()).then(d=>{{"
+            f"document.getElementById('kpScanBar').value=d.total?100*d.done/d.total:0;"
+            f"document.getElementById('kpScanTxt').textContent=d.root||'';"
+            f"if(!d.running){{clearInterval(t);location.reload();}}}}),800);}}}}).catch(()=>{{}});</script>"
+            f"{body}{VIEWER_HTML}<footer>KirraPhotos {VERSION} · concept, idea and project "
             f"management — Rasel Mahmud, founder · Ashi + Arizrah developers · "
             f"KirraSyncAU@gmail.com · MIT</footer>").encode()
 
@@ -355,21 +704,58 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/health":
                 return self.send_bytes(200, json.dumps(
                     {"app": "KirraPhotos", "version": VERSION, "arch": ARCH,
-                     "features": FEATURES}).encode(), "application/json")
+                     "features": FEATURES, "sso": bool(oidc_cfg()["issuer"]),
+                     "setup_done": bool(CFG.data.get("setup_done"))}).encode(), "application/json")
+            if path == "/oidc/login":
+                return self.oidc_login()
+            if path == "/oidc/callback":
+                return self.oidc_callback(qs)
             if not CFG.data.get("setup_done"):
+                # KirraNAS SSO configured: straight to KirraNAS sign-in,
+                # then auto-provisioned gallery — never own setup/login.
+                if oidc_cfg()["issuer"] and path != "/login":
+                    return self.redirect("/oidc/login")
+                if path == "/login" and oidc_cfg()["issuer"]:
+                    return self.login_page()
                 return self.setup_page()
             if path == "/login":
                 return self.login_page()
             if path == "/logout":
                 return self.redirect("/login", "kpsession=; Max-Age=0; Path=/")
             if not self.session_user():
+                if oidc_cfg()["issuer"] and path == "/":
+                    return self.redirect("/oidc/login")
                 return self.redirect("/login")
             if path == "/":
                 return self.photos_page(qs)
+            if path == "/albums":
+                return self.albums_page()
+            if path == "/album":
+                return self.album_page(qs)
+            if path == "/search":
+                return self.search_page(qs)
+            if path == "/favourites":
+                return self.favourites_page()
+            if path == "/folders":
+                return self.folders_page(qs)
+            if path == "/places":
+                return self.places_page(qs)
+            if path == "/edit":
+                return self.edit_page(qs)
+            if path == "/api/scan":
+                return self.send_bytes(200, json.dumps(SCAN_STATE).encode(),
+                                       "application/json")
             if path == "/archive":
                 return self.archive_page()
             if path == "/locked":
                 return self.locked_page()
+            if path.startswith("/file-r/"):
+                rest = path[8:]
+                idx, _, rel = rest.partition("/")
+                roots = gallery_roots(self.session_user() or "")
+                if not idx.isdigit() or int(idx) >= len(roots):
+                    return self.send_bytes(404, b"not found", "text/plain")
+                return self.serve_file(Path(roots[int(idx)]), rel)
             if path.startswith("/file/"):
                 return self.serve_file(CFG.library, path[6:])
             if path.startswith("/archive-file/"):
@@ -395,28 +781,38 @@ class Handler(BaseHTTPRequestHandler):
         self.send_bytes(200, page("Setup", body))
 
     def login_page(self, err=""):
-        body = f"""<div class=box><h2>Sign in</h2><p class=err>{html.escape(err)}</p>
+        sso = ("<p><a class=btn href='/oidc/login' style='font-size:17px'>"
+               "Continue with KirraNAS</a></p><p>— or KirraPhotos own login —</p>"
+               if oidc_cfg()["issuer"] else "")
+        body = f"""<div class=box><h2>Sign in</h2>{sso}<p class=err>{html.escape(err)}</p>
         <form method=post action=/login>
         <p>Username<br><input name=username required></p>
         <p>Password<br><input type=password name=password required></p>
         <button>Sign in</button></form></div>"""
         self.send_bytes(200, page("Sign in", body))
 
-    def cards(self, items, kind):
+    def cards(self, items, kind, offset=0):
         out = []
-        viewer_items = [{"src": ("/file/" if kind == "photos" else "/archive-file/")
-                         + quote(it["path"]), "name": it["name"],
-                         "video": bool(it["video"])} for it in items]
+        viewer_items = [{"src": item_src(it, kind), "name": it["name"],
+                         "video": bool(it["video"]), "size": it.get("size", 0),
+                         "date": it.get("date", ""), "album": it.get("album", ""), "title": it.get("title", ""), "tags": it.get("tags", ""), "geo": it.get("geo")}
+                        for it in items]
         for idx, it in enumerate(items):
-            p = quote(it["path"])
-            src = ("/file/" if kind == "photos" else "/archive-file/") + p
-            img = (f"<img loading=lazy src='{src}' onclick='openViewer({idx})' "
+            src = item_src(it, kind)
+            img = (f"<img loading=lazy src='{src}' onclick='openViewer({idx + offset})' "
                    f"title='Open in KirraPhotos viewer (‹ › arrows, keyboard, swipe)'>"
                    if not it["video"] else
                    f"<div style='height:150px;display:grid;place-items:center;font-size:44px;cursor:pointer' "
-                   f"onclick='openViewer({idx})' title='Play in KirraPhotos viewer'>🎞️</div>")
+                   f"onclick='openViewer({idx + offset})' title='Play in KirraPhotos viewer'>🎞️</div>")
             actions = ""
             if kind == "photos":
+                fav = item_src(it) in (CFG.data.get("favourites") or [])
+                actions += (f"<a class=btn href='/edit?src={quote(item_src(it))}' "
+                            f"title='Edit title/tags'>✏️</a> ")
+                actions += (f"<form method=post action=/favourite style='display:inline'>"
+                            f"<input type=hidden name=src value='{html.escape(item_src(it))}'>"
+                            f"<button title='Favourite'>{'⭐' if fav else '☆'}</button></form> ")
+            if kind == "photos" and it.get("root", 0) == 0:
                 actions = (f"<form method=post action=/archive-photo>"
                            f"<input type=hidden name=path value='{html.escape(it['path'])}'>"
                            f"<button>📦 Archive</button></form>")
@@ -431,25 +827,201 @@ class Handler(BaseHTTPRequestHandler):
                 actions = (f"<form method=post action=/restore-photo>"
                            f"<input type=hidden name=path value='{html.escape(it['path'])}'>"
                            f"<button>↩ Restore</button></form>")
-            out.append(f"<div class=card>{img}<div class=meta>{html.escape(it['name'])}"
-                       f"<br>{it['size']//1024} KB{actions}</div></div>")
+            ov = (f"<div class=ov>{html.escape(it.get('title') or it.get('date',''))}"
+                  f"{' · 🎞️' if it['video'] else ''}{' · 📍' if it.get('geo') else ''}</div>") if kind == "photos" else ""
+            out.append(f"<div class=card>{img}{ov}<div class=meta>{html.escape(it['name'])}"
+                       f"<br>{it['size']//1024} KB {actions}</div></div>")
         script = ("<script>window.KP_ITEMS=" + json.dumps(viewer_items) + ";</script>"
                   if viewer_items else "")
         return script + ("".join(out) or "<p class=msg>No photos here yet. Add photos to the library folder.</p>")
 
+
+    def _public_base(self):
+        cfg = oidc_cfg()
+        if cfg["redirect_uri"]:
+            return cfg["redirect_uri"].rsplit("/oidc/callback", 1)[0]
+        proto = self.headers.get("X-Forwarded-Proto", "http").split(",")[0].strip()
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host", "localhost")
+        return f"{proto}://{host}"
+
+    def oidc_login(self):
+        cfg = oidc_cfg()
+        if not cfg["issuer"]:
+            return self.redirect("/login")
+        state = secrets.token_urlsafe(16)
+        SESSIONS["oidc:" + state] = "pending"
+        redirect_uri = cfg["redirect_uri"] or self._public_base() + "/oidc/callback"
+        url = (cfg["issuer"] + "/oidc/authorize?response_type=code"
+               f"&client_id={quote(cfg['client_id'])}&scope=openid%20profile"
+               f"&redirect_uri={quote(redirect_uri, safe='')}&state={state}")
+        return self.redirect(url)
+
+    def oidc_callback(self, qs):
+        cfg = oidc_cfg()
+        code = qs.get("code", [""])[0]
+        state = qs.get("state", [""])[0]
+        if not cfg["issuer"] or not code or SESSIONS.pop("oidc:" + state, None) is None:
+            return self.login_page("KirraNAS sign-in failed — try again.")
+        redirect_uri = cfg["redirect_uri"] or self._public_base() + "/oidc/callback"
+        try:
+            info = oidc_exchange(cfg, code, redirect_uri)
+        except Exception:
+            return self.login_page("KirraNAS sign-in failed — check issuer/CA.")
+        user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
+        auto_provision_sso(user)   # auto gallery, no setup wizard
+        return self.redirect("/", self.new_session(user))
+
+    def _chips(self, qs, base="/"):
+        kind = qs.get("kind", ["all"])[0]
+        chips = "".join(
+            f"<a class='{'on' if kind == k else ''}' href='{base}?kind={k}'>{label}</a>"
+            for k, label in (("all", "All"), ("photos", "📷 Photos"), ("videos", "🎞️ Videos")))
+        return kind, f"<div class=chips>{chips}</div>"
+
+    def _filter_kind(self, items, kind):
+        if kind == "photos":
+            return [i for i in items if not i["video"]]
+        if kind == "videos":
+            return [i for i in items if i["video"]]
+        return items
+
     def photos_page(self, qs):
-        items = scan_photos(CFG.library)
+        """Timeline: date-grouped gallery over auto-discovered roots."""
+        items = self._filter_kind(scan_gallery(self.session_user() or ""),
+                                  qs.get("kind", ["all"])[0])
+        kind, chips = self._chips(qs)
         page_no = max(1, int(qs.get("page", ["1"])[0] or 1))
         chunk = items[(page_no - 1) * PAGE_SIZE: page_no * PAGE_SIZE]
         nav = ""
         if page_no > 1:
-            nav += f"<a class=btn href='/?page={page_no-1}'>← Newer</a> "
+            nav += f"<a class=btn href='/?kind={kind}&page={page_no-1}'>← Newer</a> "
         if page_no * PAGE_SIZE < len(items):
-            nav += f"<a class=btn href='/?page={page_no+1}'>Older →</a>"
-        body = (f"<p class=msg>{len(items)} photos · library "
-                f"{html.escape(str(CFG.library))}</p><div class=grid>"
-                f"{self.cards(chunk, 'photos')}</div><p style='padding:0 16px'>{nav}</p>")
-        self.send_bytes(200, page("Photos", body))
+            nav += f"<a class=btn href='/?kind={kind}&page={page_no+1}'>Older →</a>"
+        roots = gallery_roots(self.session_user() or "")
+        body = (f"<p class=msg>🕘 Timeline · {len(items)} photos &amp; videos · "
+                f"gallery folders found automatically: "
+                f"{html.escape(', '.join(roots))}</p>{chips}")
+        if not chunk:
+            body += ("<p class=msg>No photos found yet. Put photos in "
+                     "~/Pictures, ~/Photos or a pool Photos folder — "
+                     "KirraPhotos finds them automatically.</p>")
+        # viewer index must run across the whole page chunk: cards() is
+        # called per day-group, so offset indexes via a shared list
+        offset = 0
+        for label, group in timeline_groups(chunk):
+            body += f"<h2 class=day>{html.escape(label)} · {len(group)}</h2>"
+            body += f"<div class=grid>{self.cards(group, 'photos', offset)}</div>"
+            offset += len(group)
+        # one KP_ITEMS for the whole chunk (cards() emitted per-group
+        # scripts; this final one wins and matches offset indexes)
+        viewer_items = [{"src": item_src(it), "name": it["name"],
+                         "video": bool(it["video"]), "size": it.get("size", 0),
+                         "date": it.get("date", ""), "album": it.get("album", ""), "title": it.get("title", ""), "tags": it.get("tags", ""), "geo": it.get("geo")}
+                        for it in chunk]
+        body += "<script>window.KP_ITEMS=" + json.dumps(viewer_items) + ";</script>"
+        body += f"<p style='padding:0 16px'>{nav}</p>"
+        self.send_bytes(200, page("Timeline", body))
+
+    def albums_page(self):
+        items = scan_gallery(self.session_user() or "")
+        cards = []
+        for a in albums_of(items):
+            cover = item_src(a["cover"]) if a["cover"] else ""
+            img = f"<img loading=lazy src='{cover}'>" if cover else "<div style='height:150px;display:grid;place-items:center;font-size:44px'>🎞️</div>"
+            cards.append(f"<a class=album href='/album?name={quote(a['name'])}'>{img}"
+                         f"<div><b>🗂 {html.escape(a['name'])}</b><br>{len(a['items'])} items</div></a>")
+        body = (f"<p class=msg>🗂 Albums — your folders, automatically.</p>"
+                f"<div class=albumGrid>{''.join(cards) or '<p class=msg>No albums yet.</p>'}</div>")
+        self.send_bytes(200, page("Albums", body))
+
+    def album_page(self, qs):
+        name = qs.get("name", [""])[0]
+        items = [i for i in scan_gallery(self.session_user() or "") if i["album"] == name]
+        body = (f"<p class=msg>🗂 {html.escape(name)} · {len(items)} items · "
+                f"<a href='/albums'>← Albums</a></p><div class=grid>"
+                f"{self.cards(items, 'photos')}</div>")
+        self.send_bytes(200, page(name or "Album", body))
+
+    def search_page(self, qs):
+        q = qs.get("q", [""])[0]
+        items = search_items(scan_gallery(self.session_user() or ""), q)
+        body = (f"<form method=get action=/search class=chips>"
+                f"<input name=q value='{html.escape(q)}' size=36 autofocus "
+                f"placeholder='Search name, folder, date (2026-12), video…'>"
+                f"<button>🔍 Search</button></form>"
+                f"<p class=msg>{len(items)} result(s)"
+                f"{' for ' + html.escape(q) if q else ''}</p>"
+                f"<div class=grid>{self.cards(items[:PAGE_SIZE], 'photos')}</div>")
+        self.send_bytes(200, page("Search", body))
+
+    def favourites_page(self):
+        favs = set(CFG.data.get("favourites") or [])
+        items = [i for i in scan_gallery(self.session_user() or "")
+                 if item_src(i) in favs]
+        body = (f"<p class=msg>⭐ Favourites · {len(items)}</p>"
+                f"<div class=grid>{self.cards(items, 'photos')}</div>")
+        self.send_bytes(200, page("Favourites", body))
+
+
+    def folders_page(self, qs):
+        """Browse home/pools roots and subfolders."""
+        root_q, folder_q = qs.get("root", [""])[0], qs.get("folder", [""])[0]
+        if root_q.isdigit() and folder_q:
+            items = [i for i in scan_gallery(self.session_user() or "")
+                     if i["root"] == int(root_q)
+                     and str(Path(i["path"]).parent) == folder_q]
+            body = (f"<p class=msg>📁 {html.escape(folder_q)} · {len(items)} items · "
+                    f"<a href='/folders'>← Folders</a></p><div class=grid>"
+                    f"{self.cards(items, 'photos')}</div>")
+            return self.send_bytes(200, page("Folder", body))
+        body = "<p class=msg>📁 Folders — home and pools by default.</p>"
+        for r in folder_tree(self.session_user() or ""):
+            rows = "".join(
+                f"<p><a class=btn href='/folders?root={r['root']}&folder={quote(f)}'>"
+                f"📁 {html.escape(f)}</a> {n} items</p>" for f, n in r["folders"])
+            body += (f"<div class=box style='max-width:760px;margin:16px'>"
+                     f"<h3>{html.escape(r['label'])}</h3>{rows or '<p>No photos.</p>'}</div>")
+        self.send_bytes(200, page("Folders", body))
+
+    def places_page(self, qs):
+        items = scan_gallery(self.session_user() or "")
+        places = places_of(items)
+        lat, lon = qs.get("lat", [""])[0], qs.get("lon", [""])[0]
+        if lat and lon:
+            sel = [i for p in places if str(p["lat"]) == lat and str(p["lon"]) == lon
+                   for i in p["items"]]
+            body = (f"<p class=msg>📍 {html.escape(lat)}, {html.escape(lon)} · "
+                    f"{len(sel)} photos · <a href='/places'>← Places</a></p>"
+                    f"<div class=grid>{self.cards(sel, 'photos')}</div>")
+            return self.send_bytes(200, page("Place", body))
+        rows = "".join(
+            f"<p><a class=btn href='/places?lat={p['lat']}&lon={p['lon']}'>"
+            f"📍 {p['lat']}, {p['lon']}</a> {len(p['items'])} photos · "
+            f"<a target=_blank href='https://www.openstreetmap.org/?mlat={p['lat']}&mlon={p['lon']}#map=12/{p['lat']}/{p['lon']}'>map ↗</a></p>"
+            for p in places)
+        body = (f"<p class=msg>📍 Places — from photo GPS (EXIF), grouped nearby. "
+                f"No location leaves your NAS unless you open a map link.</p>"
+                f"<div style='padding:0 16px'>{rows or '<p>No geo-tagged photos found.</p>'}</div>")
+        self.send_bytes(200, page("Places", body))
+
+    def edit_page(self, qs):
+        src = qs.get("src", [""])[0]
+        m = metadata_all().get(src) or {}
+        item = next((i for i in scan_gallery(self.session_user() or "")
+                     if item_src(i) == src), None)
+        name = item["name"] if item else src
+        geo = (f"<p>📍 {item['geo'][0]}, {item['geo'][1]}</p>"
+               if item and item.get("geo") else "")
+        body = f"""<div class=box><h2>✏️ Edit metadata</h2>
+        <p>{html.escape(name)}</p>{geo}
+        <p>Saved in KirraPhotos only — the original photo file is never changed.</p>
+        <form method=post action=/edit>
+        <input type=hidden name=src value="{html.escape(src)}">
+        <p>Title<br><input name=title size=40 value="{html.escape(m.get('title',''))}"></p>
+        <p>Description<br><input name=description size=40 value="{html.escape(m.get('description',''))}"></p>
+        <p>Tags (comma separated)<br><input name=tags size=40 value="{html.escape(m.get('tags',''))}"></p>
+        <button>Save</button> <a class=btn href='/'>Cancel</a></form></div>"""
+        self.send_bytes(200, page("Edit metadata", body))
 
     def archive_page(self):
         items = scan_photos(CFG.archive_dir)
@@ -511,6 +1083,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login_page("Wrong username or password.")
             if not self.session_user():
                 return self.redirect("/login")
+            if path == "/favourite":
+                src = f.get("src", "")
+                with LOCK:
+                    favs = CFG.data.get("favourites") or []
+                    CFG.data["favourites"] = ([x for x in favs if x != src]
+                                              if src in favs else favs + [src])
+                    CFG.save()
+                ref = urlparse(self.headers.get("Referer", "/"))
+                return self.redirect((ref.path or "/") + (("?" + ref.query) if ref.query else ""))
+            if path == "/edit":
+                src = f.get("src", "")
+                if src:
+                    with LOCK:
+                        meta = CFG.data.get("metadata") or {}
+                        meta[src] = {"title": f.get("title", "")[:200],
+                                     "description": f.get("description", "")[:1000],
+                                     "tags": f.get("tags", "")[:300]}
+                        CFG.data["metadata"] = meta
+                        CFG.save()
+                return self.redirect("/")
             if path == "/archive-photo":
                 archive_photo(f["path"]); return self.redirect("/")
             if path == "/restore-photo":
