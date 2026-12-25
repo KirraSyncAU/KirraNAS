@@ -1549,61 +1549,65 @@ def repair_host_change(request_host="", app_id=None, restart=True,
             except Exception: pass
             audit("host.repair",f"{','.join(old_hosts)} -> {new}; "
                   f"files={len(report['changed_files'])}")
-        if restart and old_hosts and shutil.which("docker"):
-            for compose in changed_compose:
-                if app_id and compose.parent.name not in \
-                        _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
-                    continue  # gate click: only the clicked app waits
-                try:
+    if restart and old_hosts and shutil.which("docker"):
+        for compose in changed_compose:
+            if app_id and compose.parent.name not in \
+                    _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
+                continue  # gate click: only the clicked app waits
+            try:
+                with _app_recreate_lock(compose):
                     r=subprocess.run(["docker","compose","-f",str(compose),
-                                      "up","-d"],capture_output=True,
-                                     text=True,timeout=300)
-                    if r.returncode==0:
-                        report["restarted"].append(compose.parent.name)
-                    else:
-                        report["notes"].append(
-                            f"{compose.parent.name} recreate failed: "
-                            f"{(r.stderr or r.stdout).strip()[:200]}")
-                except Exception as ex:
-                    report["notes"].append(f"{compose.parent.name}: {ex}")
-            if jellyfin_xml_changed and not any(
-                    c.parent.name=="jellyfin" for c in changed_compose):
-                jf=base/"jellyfin"/"docker-compose.yml"
-                if jf.exists() and (app_id is None or app_id=="jellyfin"):
-                    try:
+                                      "up","-d","--force-recreate"],
+                                     capture_output=True,text=True,timeout=300)
+                if r.returncode==0:
+                    report["restarted"].append(compose.parent.name)
+                else:
+                    report["notes"].append(
+                        f"{compose.parent.name} recreate failed: "
+                        f"{(r.stderr or r.stdout).strip()[:200]}")
+            except Exception as ex:
+                report["notes"].append(f"{compose.parent.name}: {ex}")
+        if jellyfin_xml_changed and not any(
+                c.parent.name=="jellyfin" for c in changed_compose):
+            jf=base/"jellyfin"/"docker-compose.yml"
+            if jf.exists() and (app_id is None or app_id=="jellyfin"):
+                try:
+                    with _app_recreate_lock(jf):
                         r=subprocess.run(["docker","compose","-f",str(jf),
                                           "up","-d","--force-recreate"],
-                                         capture_output=True,text=True,timeout=300)
-                        if r.returncode==0:
-                            report["restarted"].append("jellyfin")
+                                         capture_output=True,text=True,
+                                         timeout=300)
+                    if r.returncode==0:
+                        report["restarted"].append("jellyfin")
+                except Exception as ex:
+                    report["notes"].append(f"jellyfin recreate: {ex}")
+        if app_id is None:
+            # DB-held OIDC settings (not in compose): re-run the
+            # idempotent configurators so they pick up the new host.
+            for folder,fn in (("nextcloud-onlyoffice",lambda: configure_kirraoffice()),
+                              ("dockhand",lambda: configure_dockhand()),
+                              ("gitea",lambda: configure_gitea())):
+                if (base/folder/"docker-compose.yml").exists():
+                    try:
+                        fn(); report["restarted"].append(folder+"-config")
                     except Exception as ex:
-                        report["notes"].append(f"jellyfin recreate: {ex}")
-            if app_id is None:
-                # DB-held OIDC settings (not in compose): re-run the
-                # idempotent configurators so they pick up the new host.
-                for folder,fn in (("nextcloud-onlyoffice",lambda: configure_kirraoffice()),
-                                  ("dockhand",lambda: configure_dockhand()),
-                                  ("gitea",lambda: configure_gitea())):
-                    if (base/folder/"docker-compose.yml").exists():
-                        try:
-                            fn(); report["restarted"].append(folder+"-config")
-                        except Exception as ex:
-                            report["notes"].append(f"{folder} config: {ex}")
-        if restart and old_hosts and changed_units:
+                        report["notes"].append(f"{folder} config: {ex}")
+    if restart and old_hosts and changed_units:
+        try:
+            subprocess.run(["systemctl","daemon-reload"],
+                           capture_output=True,timeout=30)
+        except Exception: pass
+        for unit in sorted({u.stem for u in changed_units}):
+            if app_id and unit not in _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
+                continue  # gate click: only the clicked app waits
             try:
-                subprocess.run(["systemctl","daemon-reload"],
-                               capture_output=True,timeout=30)
-            except Exception: pass
-            for unit in sorted({u.stem for u in changed_units}):
-                if app_id and unit not in _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
-                    continue  # gate click: only the clicked app waits
-                try:
-                    if _svc_active(unit):
+                if _svc_active(unit):
+                    with _app_recreate_lock(f"native:{unit}"):
                         subprocess.run(["systemctl","restart",unit],
                                        capture_output=True,timeout=60)
-                        report["restarted"].append(unit+"-native")
-                except Exception as ex:
-                    report["notes"].append(f"{unit} native restart: {ex}")
+                    report["restarted"].append(unit+"-native")
+            except Exception as ex:
+                report["notes"].append(f"{unit} native restart: {ex}")
     return report
 
 def repair_host_change_async():
@@ -1620,6 +1624,126 @@ def repair_host_change_async():
         except Exception as ex:
             print(f"KirraNAS host repair failed: {ex}",file=sys.stderr)
     threading.Thread(target=run,daemon=True,name="host-repair").start()
+
+# Recreates of the same app are serialised (startup repair vs a gate
+# click must not run docker compose up on one app concurrently), while
+# different apps never block each other.
+_APP_RECREATE_LOCKS={}
+_APP_RECREATE_LOCKS_GUARD=threading.Lock()
+
+def _app_recreate_lock(key):
+    with _APP_RECREATE_LOCKS_GUARD:
+        return _APP_RECREATE_LOCKS.setdefault(str(key),threading.Lock())
+
+def _stale_nas_hosts(text,new):
+    """NAS addresses in text that are not the current one (URL host on
+    a NAS port; camera/Tailscale/localhost addresses never count)."""
+    ports=_nas_url_ports()
+    return sorted({h for h,port in
+                   re.findall(r"://([A-Za-z0-9._-]+):(\d+)",text or "")
+                   if int(port) in ports and h.lower()!=str(new).lower()
+                   and h.lower() not in ("localhost","127.0.0.1")
+                   and not _is_tailscale_host(h)})
+
+def ensure_app_host_current(app_id,host,apps_dir=None):
+    """Clear stale state repair alone cannot see: the compose/unit
+    file already holds the new address (so no old host is detected)
+    but the RUNNING container/service still carries the old-IP OIDC
+    issuer from before the change — e.g. its recreate was skipped,
+    failed, or was still in flight when the user clicked. Inspect
+    the live env; force-recreate/restart only when it is stale.
+    Called synchronously from the gate before redirecting."""
+    report={"ok":True,"stale_hosts":[],"recreated":[],"notes":[]}
+    new=str(host or "").split(":")[0].strip().strip("[]")
+    if DEMO or not _is_ip(new):
+        return report
+    base=Path(apps_dir) if apps_dir else APPS_DIR
+    folders=sorted(_HOST_REPAIR_ALIASES.get(app_id,{app_id}))
+    for folder in folders:
+        compose=None
+        for name in ("docker-compose.yml","docker-compose.yaml"):
+            if (base/folder/name).exists():
+                compose=base/folder/name; break
+        if compose and shutil.which("docker"):
+            with _app_recreate_lock(compose):
+                try:
+                    ids=subprocess.run(
+                        ["docker","compose","-f",str(compose),"ps","-aq"],
+                        capture_output=True,text=True,timeout=20
+                        ).stdout.split()
+                    stale=set()
+                    for cid in ids:
+                        env=subprocess.run(
+                            ["docker","inspect","-f",
+                             "{{json .Config.Env}}",cid],
+                            capture_output=True,text=True,timeout=20).stdout
+                        stale|=set(_stale_nas_hosts(env,new))
+                    if stale:
+                        report["stale_hosts"]=sorted(
+                            set(report["stale_hosts"])|stale)
+                        # Compose should already be repaired; rewrite
+                        # defensively so the recreate cannot re-bake
+                        # the old address.
+                        try:
+                            text=compose.read_text(); fixed=text
+                            for old in stale:
+                                fixed=_replace_stored_host(fixed,old,new)
+                            if fixed!=text: compose.write_text(fixed)
+                        except Exception: pass
+                        r=subprocess.run(
+                            ["docker","compose","-f",str(compose),
+                             "up","-d","--force-recreate"],
+                            capture_output=True,text=True,timeout=300)
+                        if r.returncode==0:
+                            report["recreated"].append(folder)
+                            audit("host.ensure",
+                                  f"{folder}: stale {','.join(sorted(stale))}"
+                                  f" -> {new}, container recreated")
+                        else:
+                            report["ok"]=False
+                            report["notes"].append(
+                                f"{folder} recreate failed: "
+                                f"{(r.stderr or r.stdout).strip()[:200]}")
+                except Exception as ex:
+                    report["notes"].append(f"{folder}: {ex}")
+        # Native install: running service may still hold old issuer
+        # env even though its unit file was rewritten.
+        units=[]
+        try: units+=sorted((base/folder/"native").glob("*.service"))
+        except Exception: pass
+        sys_unit=Path(f"/etc/systemd/system/{folder}.service")
+        if sys_unit.exists(): units.append(sys_unit)
+        for unit_file in units:
+            unit=unit_file.stem
+            with _app_recreate_lock(f"native:{unit}"):
+                try:
+                    if not _svc_active(unit): continue
+                    env=subprocess.run(
+                        ["systemctl","show",unit,"-p","Environment",
+                         "--value"],capture_output=True,text=True,
+                        timeout=20).stdout
+                    stale=_stale_nas_hosts(env,new)
+                    if not stale: continue
+                    report["stale_hosts"]=sorted(
+                        set(report["stale_hosts"])|set(stale))
+                    subprocess.run(["systemctl","daemon-reload"],
+                                   capture_output=True,timeout=30)
+                    r=subprocess.run(["systemctl","restart",unit],
+                                     capture_output=True,text=True,
+                                     timeout=120)
+                    if r.returncode==0:
+                        report["recreated"].append(unit+"-native")
+                        audit("host.ensure",
+                              f"{unit}: stale {','.join(stale)} -> {new},"
+                              " service restarted")
+                    else:
+                        report["ok"]=False
+                        report["notes"].append(
+                            f"{unit} restart failed: "
+                            f"{(r.stderr or r.stdout).strip()[:200]}")
+                except Exception as ex:
+                    report["notes"].append(f"{unit}: {ex}")
+    return report
 
 # Apps that accept OIDC via environment at install time.
 SSO_ENV_TEMPLATES={
@@ -8752,12 +8876,19 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
         # into this app's compose/native config (OIDC issuer etc.) and
         # recreate it BEFORE redirecting, or login bounces to the old
         # IP (Rasel Mint VM, 25 Dec 2026). No-op when nothing changed.
-        # Non-blocking: if startup repair is already running, don't hold
-        # this redirect (browser timeout, Rasel Mint VM 25 Dec 2026).
-        if _HOST_REPAIR_LOCK.acquire(blocking=False):
-            try: repair_host_change(host, app_id=app_id)
-            except Exception: pass
-            finally: _HOST_REPAIR_LOCK.release()
+        # Synchronous, before any redirect: if startup repair is still
+        # running we WAIT for it, then repair + verify this app's
+        # running container/native service actually carries the new
+        # address. The old non-blocking skip redirected to KirraNVR
+        # while its container still had the old-IP OIDC issuer, so
+        # login bounced to the dead old address (Rasel Mint VM
+        # 192.168.11.174 -> .12, 25 Dec 2026). File rewriting is fast
+        # and container recreates are per-app locked, so waiting here
+        # is bounded by this app's own recreate, not every app's.
+        try:
+            repair_host_change(host, app_id=app_id)
+            ensure_app_host_current(app_id, host)
+        except Exception: pass
         # Self-heal SSO registration for the host in use before the user
         # reaches the app (missing client / changed NAS address used to
         # dead-end at {"error":"invalid_client"}).

@@ -986,6 +986,77 @@ class HostChangeRepairTests(unittest.TestCase):
         self.assertEqual(cfg["custom_apps"][0]["env"],
                          ["CALLBACK=https://192.168.11.99:8768/hook"])
 
+    def test_gate_repair_synchronous_and_ensures_stale_container(self):
+        """Rasel 25 Dec 2026, Mint VM .174 -> .12: gate at the new IP
+        still bounced to the old-IP authorize URL. Two causes: gate
+        repair was non-blocking (skipped while startup repair held
+        the lock) and a container whose compose file was already
+        rewritten but never recreated kept the old issuer forever
+        (no old host left to detect). Gate must repair synchronously
+        and force-recreate a stale running container."""
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        self.assertNotIn("acquire(blocking=False)", src)
+        self.assertIn("repair_host_change(host, app_id=app_id)", src)
+        self.assertIn("ensure_app_host_current(app_id, host)", src)
+        # Simulate: compose already fixed to .99, container env stale.
+        compose = app.APPS_DIR / "kirranvr" / "docker-compose.yml"
+        compose.write_text(
+            "services:\n  kirranvr:\n    environment:\n"
+            "      - KIRRANVR_OIDC_ISSUER=https://192.168.11.99:8768\n")
+        calls = []
+        class R:
+            def __init__(self, stdout="", returncode=0):
+                self.stdout, self.stderr, self.returncode = stdout, "", returncode
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:2] == ["docker", "compose"] and "ps" in cmd:
+                return R("abc123\n")
+            if cmd[:2] == ["docker", "inspect"]:
+                return R(json.dumps([
+                    "KIRRANVR_OIDC_ISSUER=https://192.168.11.174:8768",
+                    "CAMERA=rtsp://192.168.22.6:554/stream1"]))
+            return R()
+        orig_run, orig_which = app.subprocess.run, app.shutil.which
+        app.subprocess.run = fake_run
+        app.shutil.which = lambda name: "/usr/bin/docker"
+        try:
+            rep = app.ensure_app_host_current("kirranvr", "192.168.11.99")
+        finally:
+            app.subprocess.run, app.shutil.which = orig_run, orig_which
+        self.assertEqual(rep["stale_hosts"], ["192.168.11.174"])
+        self.assertEqual(rep["recreated"], ["kirranvr"])
+        ups = [c for c in calls if "up" in c]
+        self.assertEqual(len(ups), 1)
+        self.assertIn("--force-recreate", ups[0])
+
+    def test_ensure_no_recreate_when_container_current(self):
+        compose = app.APPS_DIR / "kirranvr" / "docker-compose.yml"
+        compose.write_text(
+            "      - KIRRANVR_OIDC_ISSUER=https://192.168.11.99:8768\n")
+        calls = []
+        class R:
+            stdout, stderr, returncode = "", "", 0
+            def __init__(self, stdout=""):
+                self.stdout = stdout
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if "ps" in cmd:
+                return R("abc123\n")
+            if cmd[:2] == ["docker", "inspect"]:
+                return R(json.dumps([
+                    "KIRRANVR_OIDC_ISSUER=https://192.168.11.99:8768"]))
+            return R()
+        orig_run, orig_which = app.subprocess.run, app.shutil.which
+        app.subprocess.run = fake_run
+        app.shutil.which = lambda name: "/usr/bin/docker"
+        try:
+            rep = app.ensure_app_host_current("kirranvr", "192.168.11.99")
+        finally:
+            app.subprocess.run, app.shutil.which = orig_run, orig_which
+        self.assertEqual(rep["stale_hosts"], [])
+        self.assertEqual(rep["recreated"], [])
+        self.assertFalse(any("up" in c for c in calls))
+
     def test_pikistudio_has_no_stored_host_to_repair(self):
         # Built-in app: relative URL behind the portal session, so an
         # IP change cannot break it and repair must not rewrite its
@@ -1215,4 +1286,7 @@ class PortalHealthTests(unittest.TestCase):
                        "sudo systemctl restart kirranas"):
             self.assertIn(needle,install)
         src=(Path(__file__).resolve().parent.parent/"app.py").read_text()
-        self.assertIn("acquire(blocking=False)",src)  # gate repair never blocks redirect
+        # Gate repair is synchronous before redirect (25 Dec 2026:
+        # non-blocking skip sent Rasel to KirraNVR with old-IP issuer)
+        self.assertNotIn("acquire(blocking=False)",src)
+        self.assertIn("ensure_app_host_current(app_id, host)",src)
