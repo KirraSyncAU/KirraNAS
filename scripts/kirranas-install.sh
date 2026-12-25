@@ -5,16 +5,28 @@
 # untouched unless the operator deliberately selects one here.
 set -euo pipefail
 
+# Graphical installer (live portal) drives this script non-interactively:
+# KIRRANAS_INSTALL_NONINTERACTIVE=1 + KIRRANAS_DISK/HOSTNAME/ADMIN_USER/
+# CONFIRM/ROOT_BYTES/DATA_BYTES/SWAP_BYTES env, admin password on stdin,
+# "PROGRESS <pct> <stage>" lines on stdout for the portal progress bar.
+# All safety checks below run in both modes.
+progress() { echo "PROGRESS $1 $2"; }
+NONINTERACTIVE="${KIRRANAS_INSTALL_NONINTERACTIVE:-0}"
+
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo kirranas-install" >&2; exit 1; }
 
 echo "=== KirraNAS installer ==="
 echo "This installs KirraNAS (Debian + portal on :8768) to a chosen disk."
 echo "The chosen disk will be COMPLETELY ERASED. Pool/data disks you do"
 echo "not select here are not touched."
-echo
-lsblk -d -o NAME,SIZE,MODEL,SERIAL,TYPE,TRAN | grep -v loop || true
-echo
-read -r -p "Install to disk (e.g. /dev/sda, /dev/nvme0n1): " DISK
+if [ "$NONINTERACTIVE" = "1" ]; then
+  DISK="${KIRRANAS_DISK:-}"
+else
+  echo
+  lsblk -d -o NAME,SIZE,MODEL,SERIAL,TYPE,TRAN | grep -v loop || true
+  echo
+  read -r -p "Install to disk (e.g. /dev/sda, /dev/nvme0n1): " DISK
+fi
 [ -b "$DISK" ] || { echo "Not a block device: $DISK" >&2; exit 1; }
 case "$DISK" in /dev/loop*|/dev/ram*) echo "Refusing live/ram device." >&2; exit 1;; esac
 # Refuse the disk backing the live medium, if identifiable.
@@ -23,25 +35,38 @@ if [ -n "$LIVE_SRC" ]; then
   LIVE_DISK="/dev/$(lsblk -no PKNAME "$LIVE_SRC" 2>/dev/null | head -1)"
   [ "$DISK" = "$LIVE_DISK" ] && { echo "Refusing: $DISK holds the live medium." >&2; exit 1; }
 fi
-echo
-lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS "$DISK"
-echo
-read -r -p "Type exactly: ERASE $DISK   to continue: " CONFIRM
+lsblk -o NAME,SIZE,MODEL,SERIAL,FSTYPE,MOUNTPOINTS "$DISK" || true
+if [ "$NONINTERACTIVE" = "1" ]; then
+  CONFIRM="${KIRRANAS_CONFIRM:-}"
+  HOSTNAME_IN="${KIRRANAS_HOSTNAME:-kirranas}"
+  ADMIN_USER="${KIRRANAS_ADMIN_USER:-admin}"
+  IFS= read -r ADMIN_PW || true
+  [ -n "${ADMIN_PW:-}" ] || { echo "No admin password received." >&2; exit 1; }
+else
+  echo
+  read -r -p "Type exactly: ERASE $DISK   to continue: " CONFIRM
+fi
 [ "$CONFIRM" = "ERASE $DISK" ] || { echo "Confirmation mismatch — aborting, nothing changed."; exit 1; }
-
-read -r -p "Hostname [kirranas]: " HOSTNAME_IN
-HOSTNAME_IN="${HOSTNAME_IN:-kirranas}"
-read -r -p "Admin username to create (sudo, portal + SMB login) [admin]: " ADMIN_USER
-ADMIN_USER="${ADMIN_USER:-admin}"
-while :; do
-  read -r -s -p "Password for $ADMIN_USER: " ADMIN_PW; echo
-  read -r -s -p "Repeat password: " ADMIN_PW2; echo
-  [ -n "$ADMIN_PW" ] && [ "$ADMIN_PW" = "$ADMIN_PW2" ] && break
-  echo "Passwords empty or do not match, try again."
-done
+if [ "$NONINTERACTIVE" != "1" ]; then
+  read -r -p "Hostname [kirranas]: " HOSTNAME_IN
+  HOSTNAME_IN="${HOSTNAME_IN:-kirranas}"
+  read -r -p "Admin username to create (sudo, portal + SMB login) [admin]: " ADMIN_USER
+  ADMIN_USER="${ADMIN_USER:-admin}"
+  while :; do
+    read -r -s -p "Password for $ADMIN_USER: " ADMIN_PW; echo
+    read -r -s -p "Repeat password: " ADMIN_PW2; echo
+    [ -n "$ADMIN_PW" ] && [ "$ADMIN_PW" = "$ADMIN_PW2" ] && break
+    echo "Passwords empty or do not match, try again."
+  done
+fi
+case "$HOSTNAME_IN" in *[!a-z0-9-]*|"") echo "Invalid hostname: $HOSTNAME_IN" >&2; exit 1;; esac
+case "$ADMIN_USER" in *[!a-z0-9_-]*|""|root|user|live) echo "Invalid admin username: $ADMIN_USER" >&2; exit 1;; esac
+ROOT_BYTES="${KIRRANAS_ROOT_BYTES:-0}"
+DATA_BYTES="${KIRRANAS_DATA_BYTES:-0}"
+SWAP_BYTES="${KIRRANAS_SWAP_BYTES:-0}"
+case "$ROOT_BYTES$DATA_BYTES$SWAP_BYTES" in *[!0-9]*) echo "Invalid partition sizes." >&2; exit 1;; esac
 
 part() { case "$DISK" in *nvme*|*mmcblk*) echo "${DISK}p$1";; *) echo "${DISK}$1";; esac; }
-ESP="$(part 1)"; ROOTP="$(part 2)"
 MNT="$(mktemp -d /tmp/kirranas-install.XXXXXX)"
 cleanup() {
   for d in dev/pts dev proc sys run; do mountpoint -q "$MNT/$d" && umount "$MNT/$d" || true; done
@@ -50,20 +75,41 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> Partitioning $DISK (GPT: 512MiB ESP + root)"
+progress 10 "Partitioning $DISK"
+echo "==> Partitioning $DISK (GPT: 512MiB ESP + root + optional data/swap + BIOS boot)"
+DISK_BYTES="$(blockdev --getsize64 "$DISK")"
+if [ "$ROOT_BYTES" -eq 0 ]; then
+  ROOT_BYTES=$((DISK_BYTES - 512*1024*1024 - 2*1024*1024 - DATA_BYTES - SWAP_BYTES - 4*1024*1024))
+fi
+TOTAL_BYTES=$((512*1024*1024 + ROOT_BYTES + DATA_BYTES + SWAP_BYTES + 2*1024*1024))
+[ "$ROOT_BYTES" -ge $((12*1000*1000*1000)) ] || { echo "System partition too small." >&2; exit 1; }
+[ "$TOTAL_BYTES" -le "$DISK_BYTES" ] || { echo "Partition sizes exceed disk size." >&2; exit 1; }
+mib() { echo $(( ($1 + 1048575) / 1048576 )); }
 wipefs -a "$DISK"
 sgdisk --zap-all "$DISK" >/dev/null
-sgdisk -n 1:0:+512M -t 1:ef00 -c 1:"EFI System" \
-       -n 2:0:0     -t 2:8300 -c 2:"KirraNAS root" "$DISK" >/dev/null
+N=1
+sgdisk -n $N:0:+512M -t $N:ef00 -c $N:"EFI System" "$DISK" >/dev/null; ESP="$(part $N)"; N=$((N+1))
+sgdisk -n $N:0:+$(mib "$ROOT_BYTES")M -t $N:8300 -c $N:"KirraNAS root" "$DISK" >/dev/null; ROOTP="$(part $N)"; N=$((N+1))
+DATAP=""; SWAPP=""
+if [ "$DATA_BYTES" -gt 0 ]; then
+  sgdisk -n $N:0:+$(mib "$DATA_BYTES")M -t $N:8300 -c $N:"KirraNAS data" "$DISK" >/dev/null; DATAP="$(part $N)"; N=$((N+1))
+fi
+if [ "$SWAP_BYTES" -gt 0 ]; then
+  sgdisk -n $N:0:+$(mib "$SWAP_BYTES")M -t $N:8200 -c $N:"Swap" "$DISK" >/dev/null; SWAPP="$(part $N)"; N=$((N+1))
+fi
 # BIOS boot partition for legacy GRUB on GPT
-sgdisk -n 3:0:+2M -t 3:ef02 -c 3:"BIOS boot" "$DISK" >/dev/null || true
+sgdisk -n $N:0:+2M -t $N:ef02 -c $N:"BIOS boot" "$DISK" >/dev/null || true
 partprobe "$DISK" || true; sleep 2
+progress 25 "Formatting partitions"
 mkfs.vfat -F 32 -n KIRRAEFI "$ESP"
 mkfs.ext4 -F -L kirranas-root "$ROOTP"
+[ -n "$DATAP" ] && mkfs.ext4 -F -L kirranas-data "$DATAP"
+[ -n "$SWAPP" ] && mkswap -L kirranas-swap "$SWAPP"
 mount "$ROOTP" "$MNT"
 mkdir -p "$MNT/boot/efi"
 mount "$ESP" "$MNT/boot/efi"
 
+progress 40 "Copying KirraNAS system to disk"
 echo "==> Copying system to disk"
 SQUASH=""
 for c in /run/live/medium/live/filesystem.squashfs /lib/live/mount/medium/live/filesystem.squashfs; do
@@ -79,10 +125,20 @@ fi
 
 ROOT_UUID="$(blkid -s UUID -o value "$ROOTP")"
 ESP_UUID="$(blkid -s UUID -o value "$ESP")"
+progress 70 "Configuring installed system"
 cat > "$MNT/etc/fstab" <<EOF
 UUID=$ROOT_UUID / ext4 defaults,noatime 0 1
 UUID=$ESP_UUID /boot/efi vfat umask=0077 0 1
 EOF
+if [ -n "$DATAP" ]; then
+  DATA_UUID="$(blkid -s UUID -o value "$DATAP")"
+  mkdir -p "$MNT/srv/data"
+  echo "UUID=$DATA_UUID /srv/data ext4 defaults,noatime,nofail 0 2" >> "$MNT/etc/fstab"
+fi
+if [ -n "$SWAPP" ]; then
+  SWAP_UUID="$(blkid -s UUID -o value "$SWAPP")"
+  echo "UUID=$SWAP_UUID none swap sw 0 0" >> "$MNT/etc/fstab"
+fi
 echo "$HOSTNAME_IN" > "$MNT/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$HOSTNAME_IN" > "$MNT/etc/hosts"
 # First-boot wizard: portal /setup creates the portal admin; flag for banner.
@@ -94,6 +150,7 @@ rm -f "$MNT/opt/kirranas/config.json" "$MNT/opt/kirranas/cert.pem" \
       "$MNT/opt/kirranas/leaf.csr" "$MNT/opt/kirranas/leaf.ext" \
       "$MNT/opt/kirranas/ca.srl"
 
+progress 85 "Installing bootloader (UEFI + BIOS)"
 echo "==> Installing bootloader (UEFI + BIOS)"
 for d in dev dev/pts proc sys run; do
   mkdir -p "$MNT/$d"; mount --bind "/$d" "$MNT/$d"
@@ -112,7 +169,9 @@ chroot "$MNT" /bin/sh -c "
   grub-install --target=i386-pc '$DISK' || true
   update-grub
 "
+progress 95 "Finishing up"
 sync
+progress 100 "Done"
 echo
 echo "=== Done. Remove the install media and reboot. ==="
 echo "Portal: https://<this-machine-ip>:8768  (first-boot wizard creates"

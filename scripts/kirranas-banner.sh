@@ -45,11 +45,11 @@ ART
   echo ""
   if [ "$LIVE" = 1 ]; then
     echo "  *** LIVE MODE — nothing is installed yet, changes are lost on reboot. ***"
-    echo "  To install to disk (choose disk + create admin user):"
-    echo "      sudo kirranas-install"
-    echo "  Or reboot and choose 'Install KirraNAS to disk' in the boot menu."
+    echo "  To install: open the Web Portal above, sign in (user / live),"
+    echo "  and click 'Install KirraNAS to disk' — graphical step-by-step"
+    echo "  installer with visual disk/partition layout and progress."
+    echo "  Console alternative: sudo kirranas-install"
     echo "  Live console login: user / live  (temporary, not your NAS admin)"
-    echo "  Then run: sudo kirranas-install"
   else
     echo "  Sign in with the admin user created during installation"
     echo "  (portal + SMB login), or root/sudo OS user. No default password."

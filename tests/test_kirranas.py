@@ -1415,3 +1415,131 @@ class IsoConsoleTests(unittest.TestCase):
         self.assertIn("systemctl set-default multi-user.target",iso)
         banner=(root/"scripts/kirranas-banner.sh").read_text()
         self.assertIn("Live console login: user / live",banner)
+
+
+class LiveInstallTests(unittest.TestCase):
+    """Rasel 25 Dec 2026: graphical step-by-step installer in the live
+    portal — visual disk/partition layout, guided whole-disk/manual
+    sizes, summary, progress bar. Simulated only; no real disk touched."""
+    def setUp(self):
+        self._demo, self._live = app.DEMO, app.os.environ.get("KIRRANAS_LIVE")
+        app.DEMO = True
+        app.os.environ["KIRRANAS_LIVE"] = "1"
+
+    def tearDown(self):
+        app.DEMO = self._demo
+        if self._live is None:
+            app.os.environ.pop("KIRRANAS_LIVE", None)
+        else:
+            app.os.environ["KIRRANAS_LIVE"] = self._live
+
+    def test_live_detection_override(self):
+        self.assertTrue(app.is_live_mode())
+        app.os.environ["KIRRANAS_LIVE"] = "0"
+        self.assertFalse(app.is_live_mode())
+
+    def test_whole_disk_plan(self):
+        segs, err = app.live_partition_plan(500_000_000_000, "whole")
+        self.assertEqual(err, "")
+        self.assertEqual([s["key"] for s in segs], ["esp", "root", "bios"])
+        self.assertAlmostEqual(sum(s["size_bytes"] for s in segs),
+                               500_000_000_000, delta=1024)
+
+    def test_manual_plan_data_rest_and_swap(self):
+        segs, err = app.live_partition_plan(500_000_000_000, "manual", 60,
+                                            "rest", 0, 4)
+        self.assertEqual(err, "")
+        self.assertEqual([s["key"] for s in segs],
+                         ["esp", "root", "data", "swap", "bios"])
+        data = next(s for s in segs if s["key"] == "data")
+        self.assertEqual(data["mount"], "/srv/data")
+
+    def test_manual_plan_unallocated(self):
+        segs, err = app.live_partition_plan(500_000_000_000, "manual", 60,
+                                            "none", 0, 0)
+        self.assertEqual(err, "")
+        self.assertIn("free", [s["key"] for s in segs])
+
+    def test_plan_rejections(self):
+        self.assertTrue(app.live_partition_plan(8_000_000_000, "whole")[1])
+        self.assertTrue(app.live_partition_plan(500_000_000_000, "manual", 5)[1])
+        self.assertTrue(app.live_partition_plan(
+            500_000_000_000, "manual", 400, "size", 200)[1])
+        self.assertTrue(app.live_partition_plan(500_000_000_000, "bogus")[1])
+
+    def test_wizard_validation(self):
+        ok, err = app.live_install_plan(form(disk="sdb", mode="whole"))
+        self.assertEqual(err, "")
+        self.assertEqual(ok["confirm_text"], "ERASE /dev/sdb")
+        self.assertTrue(app.live_install_plan(form(disk="../sdb"))[1])
+        self.assertTrue(app.live_install_plan(
+            form(disk="sdb", hostname="Bad Host!"))[1])
+        self.assertTrue(app.live_install_plan(
+            form(disk="sdb", admin_user="root"))[1])
+        # password + typed ERASE required to start
+        self.assertTrue(app.live_install_plan(
+            form(disk="sdb", password="short", password2="short",
+                 confirm="ERASE /dev/sdb"), require_password=True)[1])
+        self.assertTrue(app.live_install_plan(
+            form(disk="sdb", password="longenough1", password2="longenough1",
+                 confirm="ERASE"), require_password=True)[1])
+
+    def test_live_medium_disk_refused(self):
+        orig = app._live_medium_disk
+        app._live_medium_disk = lambda: "sdb"
+        try:
+            plan, err = app.live_install_plan(form(disk="sdb"))
+            self.assertIn("live install media", err)
+            disks = {d["name"]: d for d in app.live_install_disks()}
+            self.assertFalse(disks["sdb"]["selectable"])
+            self.assertTrue(disks["sdc"]["selectable"])
+            self.assertTrue(disks["sdc"]["partitions"])  # visual layout data
+        finally:
+            app._live_medium_disk = orig
+
+    def test_simulated_install_job(self):
+        import time as _t
+        r = app.start_live_install(form(
+            disk="sdb", mode="manual", root_gb="60", data_mode="rest",
+            hostname="kirranas", admin_user="admin",
+            password="longenough1", password2="longenough1",
+            confirm="ERASE /dev/sdb"), role="admin")
+        self.assertTrue(r["ok"], r)
+        for _ in range(50):
+            job = app.JOBS[r["job"]]
+            if job["done"]:
+                break
+            _t.sleep(0.2)
+        self.assertTrue(job["done"] and job["ok"])
+        self.assertEqual(job["pct"], 100)
+        self.assertIn("DEMO simulated", job["message"])
+        self.assertNotIn("longenough1", str(job))  # password never stored
+
+    def test_non_admin_and_not_live_refused(self):
+        app.DEMO = False
+        r = app.start_live_install(form(disk="sdb"), role="user")
+        self.assertIn("admin only", r["error"])
+        app.os.environ["KIRRANAS_LIVE"] = "0"
+        r = app.start_live_install(form(disk="sdb"), role="admin")
+        self.assertIn("already installed", r["error"])
+
+    def test_banner_and_wizard_in_page(self):
+        html = app.page("admin")
+        self.assertIn("LIVE MODE — KirraNAS is not installed yet", html)
+        self.assertIn("Install KirraNAS to disk", html)
+        self.assertIn("function openLiveInstall", html)
+        self.assertIn("Guided — use whole disk (recommended)", html)
+        self.assertIn("Manual sizes", html)
+        app.os.environ["KIRRANAS_LIVE"] = "0"
+        self.assertNotIn("LIVE MODE — KirraNAS is not installed yet",
+                         app.page("admin"))
+
+    def test_install_script_noninteractive(self):
+        root = Path(__file__).resolve().parent.parent
+        sh = (root / "scripts/kirranas-install.sh").read_text()
+        self.assertIn("KIRRANAS_INSTALL_NONINTERACTIVE", sh)
+        self.assertIn('progress 100 "Done"', sh)
+        self.assertIn("KIRRANAS_ROOT_BYTES", sh)
+        self.assertIn("Refusing: $DISK holds the live medium", sh)
+        self.assertIn("sudo kirranas-install",
+                      (root / "scripts/kirranas-banner.sh").read_text())

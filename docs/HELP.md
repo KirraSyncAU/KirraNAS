@@ -22,6 +22,17 @@ Welcome! KirraNAS is your home for files, photos, documents and apps — one log
 **Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.
 
 
+
+### Install KirraNAS from the live portal
+
+Booted the KirraNAS ISO? You are in **LIVE MODE** — nothing is installed yet and changes are lost on reboot. The portal shows a gold **Install KirraNAS to disk** banner; click it for the graphical step-by-step installer:
+1. **Choose disk** — every disk shows model, serial, size and its current partition layout as a visual bar. The live install media cannot be chosen; your other (data pool) disks are not touched.
+2. **Partitioning** — Guided whole disk (recommended: EFI boot + KirraNAS system fills the disk) or Manual sizes (system GB, optional data partition rest/fixed/none at `/srv/data`, optional swap). The bar previews the exact new layout.
+3. **Hostname & admin** — name the NAS and create its admin account (portal + SMB + sudo login after reboot).
+4. **Summary** — check disk model/serial, layout table and warnings, then type `ERASE /dev/<disk>` to enable Install. **Everything on that disk is permanently erased** — backup first.
+5. **Install** — progress bar, stage and live log; then remove the install media and reboot. Portal: `https://<machine-ip>:8768`, sign in with the new admin.
+- Console alternative still works: `sudo kirranas-install` (whole-disk guided). Installed systems never show the banner/installer.
+
 ### Desktop, widgets and windows
 
 ![KirraNAS desktop with widgets, Installed Apps and the dock](screenshot-desktop.svg)
