@@ -3,8 +3,9 @@
 ## Done
 - [x] Web desktop, windows, dock, taskbar, widgets/graphs
 - [x] Host PAM login + portal admin, OIDC SSO provider
-- [x] Storage wizard drag/drop, pools btrfs/ZFS/ext4, RAID, progress
-- [x] Disk Manager: partitions, format, wipe, SMART, destroy pool, scrub/balance
+- [x] Storage wizard drag/drop, pools btrfs/ZFS/ext4/xfs/ntfs/exfat, Mirror/RAIDZ1/RAIDZ2/RAID10, progress
+- [x] Disk Manager: partition table/partitions, format all filesystems, wipe, SMART attributes/tests/schedule, destroy pool, scrub/balance, rescan, spin-down
+- [x] Filesystem Manager: every filesystem listed with capacity/inodes/warnings; label, read-only offline check, TRIM, grow-only resize, defrag; RAID/LVM/LUKS/swap discovery + format protection; storage admin-only (docs/STORAGE.md audit)
 - [x] Shares SMB/NFS create
 - [x] File Manager browse/upload/download/mkdir/rename/delete
 - [x] App Store 35 apps, bundles Nextcloud+OnlyOffice/Immich/AdGuard, custom Docker, installed apps, open tab/window
@@ -32,4 +33,4 @@
 
 ## Disk management (WebZFS-inspired, clean-room)
 Adopted: ZFS Manager in Storage — pool health/errors/capacity/frag/last scrub, scrub scheduling (weekly/monthly), dataset create + properties (compression/quota/recordsize/atime), snapshot create/clone/rollback/destroy (typed confirmation), snapshot scheduling with keep-count retention. Reference only; no WebZFS code/branding (MIT upstream).
-Roadmap: replication send/receive (local + SSH remote), snapshot diff, vdev add/attach/replace wizard, ARC/IO stats, SMART test scheduling, pool import/export, encryption key management, fleet view.
+Roadmap: replication send/receive (local + SSH remote), snapshot diff, vdev add/attach/replace wizard, ARC/IO stats, pool import/export, encryption key management, fleet view. Full storage matrix + deferred reasons: docs/STORAGE.md.

@@ -165,6 +165,16 @@ parted
 dosfstools
 ntfs-3g
 xfsprogs
+e2fsprogs
+exfatprogs
+f2fs-tools
+hdparm
+mdadm
+lvm2
+cryptsetup-bin
+nvme-cli
+quota
+util-linux
 keepassxc
 squashfs-tools
 grub-common

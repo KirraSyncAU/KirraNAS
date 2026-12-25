@@ -24,8 +24,10 @@ itself, not bolted on per app:
   signing/encryption, encrypted ZFS pools.
 - 🔑 **KirraVault + KirraTeam Vault** — built-in KeePass personal vault and
   team password manager with organizations and admin recovery.
-- 🗄️ **Full storage management** — guided pool wizard, Disk Manager
-  (partitions, SMART, format, wipe), btrfs/ZFS with compression, shares
+- 🗄️ **Full storage management** — guided pool wizard (btrfs/ZFS/ext4/xfs/ntfs/exfat,
+  Mirror/RAIDZ1/RAIDZ2/RAID10), Disk Manager (partitions, SMART tests,
+  format, wipe), Filesystem Manager for every filesystem (label, read-only
+  check, TRIM, grow, defrag), RAID/LVM/LUKS discovery, shares
   and ACLs, host-user sync (portal = OS = SMB users).
 - ☁️ **KirraOffice ready out of the box** — Nextcloud + OnlyOffice
   auto-configured with SSO, PDF viewer, external storage and home folders.
@@ -107,7 +109,7 @@ All screenshots use demo/sample data.
 
 ![Storage wizard and Disk Manager](docs/screenshot-storage.svg)
 
-*Guided storage: drag disks into a pool, btrfs/ZFS/RAID with compression, Disk Manager with SMART, partitions and formatting in one place.*
+*Guided storage: drag disks into a pool, btrfs/ZFS/RAID with compression, Disk + Filesystem Manager with SMART, partitions, label/check/TRIM/grow for every filesystem. Full audit: docs/STORAGE.md.*
 
 ![File Manager](docs/screenshot-files.svg)
 

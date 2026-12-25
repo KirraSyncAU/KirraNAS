@@ -2746,10 +2746,10 @@ def disk_detail(name):
             {"name": name + "1", "size": "512M", "size_bytes": 536_870_912, "fstype": "vfat", "mountpoint": "/boot/efi", "label": "EFI", "used_bytes": 120_000_000, "free_bytes": 416_870_912},
             {"name": name + "2", "size": "120G", "size_bytes": 120_000_000_000, "fstype": "ext4", "mountpoint": "/", "label": "system", "used_bytes": 68_000_000_000, "free_bytes": 52_000_000_000},
             {"name": name + "3", "size": "200G", "size_bytes": 200_000_000_000, "fstype": "btrfs", "mountpoint": "/srv/tank", "label": "tank", "used_bytes": 45_000_000_000, "free_bytes": 155_000_000_000}],
-            "smart": {"health": demo.get("health", "PASSED"), "temp_c": demo.get("temp_c", 34), "power_on_hours": demo.get("power_on_hours", 1234)}}
+            "smart": smart_detail(name)}
     if not _DISK_RE.match(name or ""):
         return {"ok": False, "error": "invalid disk name"}
-    r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,LABEL",
+    r = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS,LABEL,UUID,RO,RM,TRAN",
                         "/dev/" + name], capture_output=True, text=True, timeout=20)
     try:
         dev = json.loads(r.stdout)["blockdevices"][0]
@@ -2766,11 +2766,10 @@ def disk_detail(name):
                 pass
         parts.append({"name": child.get("name"), "size": fmt_bytes(child.get("size") or 0),
                       "size_bytes": child.get("size") or 0, "fstype": child.get("fstype") or "",
-                      "label": child.get("label") or "", "mountpoint": mp,
+                      "label": child.get("label") or "", "uuid": child.get("uuid") or "", "mountpoint": mp,
                       "used_bytes": used, "free_bytes": free})
     sm = _smart_info(name)
-    smart = {"health": sm.get("health", ""), "temp_c": sm.get("temp_c"),
-             "power_on_hours": sm.get("power_on_hours")}
+    smart = smart_detail(name)
     return {"name": name, "size": fmt_bytes(dev.get("size") or 0), "size_bytes": dev.get("size") or 0,
             "brand": sm.get("brand", ""), "model": sm.get("model", ""), "serial": sm.get("serial", ""),
             "firmware": sm.get("firmware", ""), "fstype": dev.get("fstype") or "",
@@ -2793,71 +2792,535 @@ def _run_steps(steps, audit_action, audit_detail):
             r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
         except FileNotFoundError:
             pkg = {"zpool": "zfsutils-linux", "zfs": "zfsutils-linux",
-                   "mkfs.btrfs": "btrfs-progs", "sgdisk": "gdisk"}.get(step[0], step[0])
+                   "mkfs.btrfs": "btrfs-progs", "btrfs": "btrfs-progs",
+                   "sgdisk": "gdisk", "mkfs.exfat": "exfatprogs",
+                   "exfatlabel": "exfatprogs", "fsck.exfat": "exfatprogs",
+                   "mkfs.f2fs": "f2fs-tools", "fsck.f2fs": "f2fs-tools",
+                   "fatlabel": "dosfstools", "fsck.fat": "dosfstools",
+                   "mkfs.ntfs": "ntfs-3g", "ntfslabel": "ntfs-3g",
+                   "ntfsfix": "ntfs-3g", "ntfsresize": "ntfs-3g",
+                   "xfs_admin": "xfsprogs", "xfs_repair": "xfsprogs",
+                   "xfs_growfs": "xfsprogs", "smartctl": "smartmontools",
+                   "hdparm": "hdparm", "mdadm": "mdadm", "pvs": "lvm2",
+                   "vgs": "lvm2", "lvs": "lvm2",
+                   "cryptsetup": "cryptsetup-bin"}.get(step[0], step[0])
             return {"ok": False, "error": f"'{step[0]}' is not installed. Install '{pkg}' first."}
         out.append((r.stdout + r.stderr).strip())
         if r.returncode != 0:
-            return {"ok": False, "message": ("\n".join(x for x in out if x))[:2000]}
+            msg = ("\n".join(x for x in out if x) or
+                   f"{step[0]} failed with exit code {r.returncode}")[:4000]
+            return {"ok": False, "error": msg, "message": msg}
     subprocess.run(["partprobe"], capture_output=True, timeout=30)
     return {"ok": True, "message": ("\n".join(x for x in out if x) or "Done")[:2000]}
 
+# --- storage parity: every filesystem / block layer, safe operations ---
+# Capability map is the single source the UI and docs/STORAGE.md describe.
+# "check" always means a read-only check; repair, shrink, secure-erase and
+# other destructive/irreversible operations are deliberately not offered
+# from the portal (see docs/STORAGE.md deferred list with reasons).
+_FS_CAPS = {
+    "zfs": ["pool", "datasets", "snapshots", "scrub", "compression", "quota", "encryption"],
+    "btrfs": ["pool", "subvolumes", "snapshots", "scrub", "balance", "compression", "quota", "label", "check", "trim", "resize-grow", "defrag"],
+    "ext2": ["label", "check", "resize-grow"], "ext3": ["label", "check", "resize-grow"],
+    "ext4": ["label", "check", "trim", "resize-grow", "defrag", "quota"],
+    "xfs": ["label", "check", "trim", "resize-grow", "defrag", "quota"],
+    "ntfs": ["label", "check", "resize-grow"], "exfat": ["label", "check", "trim"],
+    "vfat": ["label", "check", "trim"], "f2fs": ["label", "check", "trim"],
+    "swap": ["label", "swap-on-off"], "crypto_LUKS": ["encryption", "discovery"],
+    "LVM2_member": ["lvm", "discovery"], "linux_raid_member": ["raid", "discovery"],
+    "zfs_member": ["pool-member"], "": ["format", "partition"],
+}
+_FS_TOOLS = {"zpool": "zfsutils-linux", "btrfs": "btrfs-progs",
+             "mkfs.ext4": "e2fsprogs", "e2fsck": "e2fsprogs",
+             "xfs_repair": "xfsprogs", "mkfs.ntfs": "ntfs-3g",
+             "mkfs.exfat": "exfatprogs", "mkfs.vfat": "dosfstools",
+             "mkfs.f2fs": "f2fs-tools", "smartctl": "smartmontools",
+             "mdadm": "mdadm", "pvs": "lvm2", "cryptsetup": "cryptsetup-bin",
+             "hdparm": "hdparm", "nvme": "nvme-cli", "sgdisk": "gdisk",
+             "fstrim": "util-linux", "lsblk": "util-linux"}
+_SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/usr", "/etc", "/var", "/proc",
+                  "/sys", "/dev", "/run"}
+_MEMBER_FSTYPES = {"btrfs", "zfs_member", "crypto_LUKS", "LVM2_member",
+                   "linux_raid_member"}
+
+def _parent_name(name):
+    m = re.match(r"^(nvme\d+n\d+|mmcblk\d+)p\d+$", name or "")
+    if m: return m.group(1)
+    m = re.match(r"^((?:sd|hd|vd|xvd)[a-z]+)\d+$", name or "")
+    return m.group(1) if m else (name or "")
+
+def _flatten_block(devices, parent=""):
+    out = []
+    for d in devices or []:
+        row = dict(d); row["parent"] = parent
+        out.append(row)
+        out += _flatten_block(d.get("children") or [], d.get("name") or parent)
+    return out
+
+def _block_rows():
+    if DEMO:
+        return [
+            {"name": "sda", "type": "disk", "size": 500_000_000_000, "fstype": "", "label": "", "uuid": "", "mountpoints": [], "tran": "sata", "rm": False},
+            {"name": "sda1", "parent": "sda", "type": "part", "size": 536_870_912, "fstype": "vfat", "label": "EFI", "uuid": "DEMO-EFI", "mountpoints": ["/boot/efi"]},
+            {"name": "sda2", "parent": "sda", "type": "part", "size": 120_000_000_000, "fstype": "ext4", "label": "system", "uuid": "demo-root", "mountpoints": ["/"]},
+            {"name": "sdb", "type": "disk", "size": 4_000_000_000_000, "fstype": "btrfs", "label": "tank", "uuid": "demo-tank", "mountpoints": ["/srv/tank"], "tran": "sata", "rm": False},
+            {"name": "sdc", "type": "disk", "size": 4_000_000_000_000, "fstype": "btrfs", "label": "tank", "uuid": "demo-tank", "mountpoints": ["/srv/tank"], "tran": "sata", "rm": False},
+            {"name": "sdd1", "parent": "sdd", "type": "part", "size": 2_000_000_000_000, "fstype": "exfat", "label": "BACKUP", "uuid": "DEMO-EXFAT", "mountpoints": []},
+            {"name": "md0", "type": "raid1", "size": 1_000_000_000_000, "fstype": "xfs", "label": "archive", "uuid": "demo-xfs", "mountpoints": ["/srv/archive"]},
+            {"name": "sde1", "parent": "sde", "type": "part", "size": 1_000_000_000_000, "fstype": "crypto_LUKS", "label": "", "uuid": "demo-luks", "mountpoints": []},
+            {"name": "sdf1", "parent": "sdf", "type": "part", "size": 1_000_000_000_000, "fstype": "LVM2_member", "label": "", "uuid": "demo-lvm", "mountpoints": []}]
+    try:
+        r = subprocess.run(["lsblk", "-J", "-b", "-o",
+                            "NAME,PKNAME,TYPE,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS,RO,RM,TRAN,WWN"],
+                           capture_output=True, text=True, timeout=20)
+        return _flatten_block(json.loads(r.stdout).get("blockdevices") or [])
+    except Exception:
+        return []
+
+def _block_info(target):
+    return next((d for d in _block_rows() if d.get("name") == target), None)
+
+def _mounts_of(info):
+    return [m for m in ((info or {}).get("mountpoints") or []) if m]
+
+def _target_problem(target, destructive=False):
+    """Refusal reason for a disk/partition target, or '' when safe."""
+    info = _block_info(target)
+    if not DEMO and info is None:
+        return f"/dev/{target} was not found — Refresh and check the disk name"
+    mounts = _mounts_of(info)
+    if set(mounts) & _SYSTEM_MOUNTS:
+        return f"/dev/{target} holds the running system ({', '.join(mounts)}) — refusing"
+    parent = _parent_name(target)
+    if parent != target and _system_disk(parent) and destructive:
+        return f"/dev/{target} is on the system disk /dev/{parent} — refusing"
+    if destructive and mounts:
+        return f"/dev/{target} is mounted at {', '.join(mounts)} — unmount it first"
+    return ""
+
+def _mountpoint_safe(mount):
+    if not _MOUNT_RE.match(mount or "") or ".." in mount.split("/"):
+        return False
+    return mount not in _SYSTEM_MOUNTS and not mount.startswith(
+        ("/proc/", "/sys/", "/dev/", "/run/", "/etc/", "/usr/"))
+
+def _fstab_persist(uuid, mount, fstype, options):
+    """Persist a KirraNAS mount in /etc/fstab by UUID (nofail, marked)."""
+    if DEMO or not uuid:
+        return
+    try:
+        path = Path("/etc/fstab")
+        lines = path.read_text().splitlines() if path.exists() else []
+        lines = [l for l in lines if not (l.rstrip().endswith("# kirranas-mount")
+                                          and f" {mount} " in f" {l} ")]
+        lines.append(f"UUID={uuid} {mount} {fstype} {options} 0 0 # kirranas-mount")
+        path.write_text("\n".join(lines) + "\n")
+    except Exception:
+        pass
+
+def _fstab_remove(mount):
+    if DEMO:
+        return
+    try:
+        path = Path("/etc/fstab")
+        if path.exists():
+            lines = [l for l in path.read_text().splitlines()
+                     if not (l.rstrip().endswith("# kirranas-mount")
+                             and f" {mount} " in f" {l} ")]
+            path.write_text("\n".join(lines) + "\n")
+    except Exception:
+        pass
+
+def _label_error(fs, label):
+    limits = {"ext2": 16, "ext3": 16, "ext4": 16, "xfs": 12, "btrfs": 255,
+              "ntfs": 32, "exfat": 15, "vfat": 11, "f2fs": 512, "swap": 16}
+    if fs not in limits:
+        return f"labelling is not supported for {fs or 'this filesystem'}"
+    if not label or len(label) > limits[fs]:
+        return f"label must be 1–{limits[fs]} characters for {fs}"
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]*$", label):
+        return "label: letters, numbers, space, - _ . only"
+    return ""
+
+def storage_overview():
+    """Every filesystem/block layer KirraNAS can see, with capabilities,
+    capacity/inode use, RAID/LVM/LUKS/swap discovery and warnings."""
+    filesystems, warnings = [], []
+    for d in _block_rows():
+        if d.get("type") in ("loop", "ram", "rom"):
+            continue
+        fs = d.get("fstype") or ""
+        mounts = _mounts_of(d)
+        row = {"name": d.get("name"), "parent": d.get("parent") or _parent_name(d.get("name") or ""),
+               "type": d.get("type") or "", "size_bytes": d.get("size") or 0,
+               "size": fmt_bytes(d.get("size") or 0), "fstype": fs,
+               "label": d.get("label") or "", "uuid": d.get("uuid") or "",
+               "mountpoint": mounts[0] if mounts else "",
+               "removable": bool(d.get("rm")), "readonly": bool(d.get("ro")),
+               "capabilities": _FS_CAPS.get(fs, ["discovery"])}
+        if mounts and not DEMO:
+            try:
+                u = shutil.disk_usage(mounts[0])
+                row.update(used_bytes=u.used, free_bytes=u.free,
+                           pct=round(u.used / u.total * 100, 1) if u.total else 0)
+                st = os.statvfs(mounts[0])
+                if st.f_files:
+                    row["inode_pct"] = round((st.f_files - st.f_ffree) / st.f_files * 100, 1)
+            except Exception:
+                pass
+        elif DEMO and mounts:
+            row.update(used_bytes=int(row["size_bytes"] * 0.42),
+                       free_bytes=int(row["size_bytes"] * 0.58), pct=42.0, inode_pct=7.0)
+        if row.get("pct", 0) >= 90:
+            warnings.append({"level": "critical", "text": f"{mounts[0]} is {row['pct']}% full — free space or expand the pool now"})
+        elif row.get("pct", 0) >= 80:
+            warnings.append({"level": "warning", "text": f"{mounts[0]} is {row['pct']}% full — plan more capacity"})
+        if row.get("inode_pct", 0) >= 90:
+            warnings.append({"level": "critical", "text": f"{mounts[0]} inodes are {row['inode_pct']}% used — many small files may fail to create"})
+        filesystems.append(row)
+    for disk in detect_disks():
+        if disk.get("health") == "FAILED":
+            warnings.append({"level": "critical",
+                             "text": f"SMART FAILED on /dev/{disk['name']} ({disk.get('model','')}) — back up and replace this disk"})
+        if (disk.get("temp_c") or 0) >= 55:
+            warnings.append({"level": "warning",
+                             "text": f"/dev/{disk['name']} is hot ({disk['temp_c']}°C) — check airflow"})
+    raid = {"arrays": [], "mdstat": ""}
+    lvm = {"pvs": [], "vgs": [], "lvs": []}
+    if DEMO:
+        raid = {"arrays": [{"name": "md0", "level": "raid1", "state": "clean"}], "mdstat": "md0 : active raid1 (demo)"}
+        lvm = {"pvs": [{"pv_name": "/dev/sdf1", "vg_name": "vgdata"}],
+               "vgs": [{"vg_name": "vgdata"}], "lvs": [{"lv_name": "media", "vg_name": "vgdata"}]}
+    else:
+        try:
+            raid["mdstat"] = Path("/proc/mdstat").read_text()[:2000]
+            raid["arrays"] = [{"name": m.group(1), "level": m.group(2)}
+                              for m in re.finditer(r"^(md\d+)\s*:\s*active\s+(\w+)",
+                                                   raid["mdstat"], re.M)]
+        except Exception:
+            pass
+        for key, cmd in (("pvs", "pvs"), ("vgs", "vgs"), ("lvs", "lvs")):
+            if shutil.which(cmd):
+                try:
+                    r = subprocess.run([cmd, "--reportformat", "json"],
+                                       capture_output=True, text=True, timeout=15)
+                    report = json.loads(r.stdout)["report"][0]
+                    lvm[key] = report.get(key[:-1]) or report.get(key) or []
+                except Exception:
+                    pass
+    swap = []
+    if DEMO:
+        swap = [{"name": "/dev/sda3", "size": "4G", "used": "0B"}]
+    else:
+        try:
+            for line in Path("/proc/swaps").read_text().splitlines()[1:]:
+                f = line.split()
+                if len(f) >= 4:
+                    swap.append({"name": f[0], "size": fmt_bytes(int(f[2]) * 1024),
+                                 "used": fmt_bytes(int(f[3]) * 1024)})
+        except Exception:
+            pass
+    return {"filesystems": filesystems, "warnings": warnings, "raid": raid,
+            "lvm": lvm, "luks": [f for f in filesystems if f["fstype"] == "crypto_LUKS"],
+            "swap": swap,
+            "tools": {t: bool(DEMO or shutil.which(t)) for t in _FS_TOOLS},
+            "tool_packages": _FS_TOOLS}
+
+def smart_detail(name):
+    """SMART attributes / NVMe wear / self-test state (best effort)."""
+    if DEMO:
+        return {"health": "PASSED", "temp_c": 34, "power_on_hours": 1234,
+                "attributes": [{"name": "Reallocated_Sector_Ct", "value": 100, "raw": "0"},
+                               {"name": "Current_Pending_Sector", "value": 100, "raw": "0"},
+                               {"name": "UDMA_CRC_Error_Count", "value": 200, "raw": "0"}],
+                "selftest": "Last short test: completed without error (demo)",
+                "wear_pct": None, "media_errors": None}
+    base = _smart_info(name)
+    detail = {**base, "attributes": [], "selftest": "", "wear_pct": None,
+              "media_errors": None}
+    if not shutil.which("smartctl"):
+        detail["selftest"] = "smartmontools is not installed"
+        return detail
+    try:
+        r = subprocess.run(["smartctl", "-A", "-l", "selftest", "-j", "/dev/" + name],
+                           capture_output=True, text=True, timeout=25)
+        sj = json.loads(r.stdout)
+        for a in (sj.get("ata_smart_attributes") or {}).get("table") or []:
+            detail["attributes"].append(
+                {"name": a.get("name", ""), "value": a.get("value"),
+                 "raw": str((a.get("raw") or {}).get("string") or
+                            (a.get("raw") or {}).get("value") or "")})
+        nvme = sj.get("nvme_smart_health_information_log") or {}
+        if nvme:
+            detail["wear_pct"] = nvme.get("percentage_used")
+            detail["media_errors"] = nvme.get("media_errors")
+            detail["attributes"] += [
+                {"name": "NVMe wear used", "value": nvme.get("percentage_used"), "raw": "%"},
+                {"name": "NVMe media errors", "value": nvme.get("media_errors"), "raw": ""},
+                {"name": "NVMe unsafe shutdowns", "value": nvme.get("unsafe_shutdowns"), "raw": ""}]
+        log = sj.get("ata_smart_self_test_log") or {}
+        entries = (log.get("standard") or {}).get("table") or []
+        if entries:
+            e = entries[0]
+            detail["selftest"] = (f"Last test: {(e.get('type') or {}).get('string','')} — "
+                                  f"{(e.get('status') or {}).get('string','')} "
+                                  f"at {e.get('lifetime_hours','?')} power-on hours")
+        status = sj.get("smart_status") or {}
+        if status.get("passed") is False:
+            detail["health"] = "FAILED"
+    except Exception as ex:
+        detail["selftest"] = f"SMART detail unavailable: {ex}"
+    return detail
+
 def disk_action(form):
-    """Partition/format/wipe/mount operations on disks and partitions."""
+    """Disk/partition/filesystem operations. Destructive actions need a
+    typed confirmation and refuse system, mounted and pool-member targets.
+    Check is read-only; resize is grow-only; repair/shrink/secure-erase
+    are deliberately not portal operations (docs/STORAGE.md)."""
     action = form.get("action", [""])[0]
-    disk = form.get("disk", [""])[0].strip()
-    part = form.get("partition", [""])[0].strip()
+    disk = form.get("disk", [""])[0].strip().replace("/dev/", "")
+    part = form.get("partition", [""])[0].strip().replace("/dev/", "")
+    target = part or disk
     if disk and not _DISK_RE.match(disk):
         return {"ok": False, "error": "invalid disk name"}
     if part and not _PART_RE.match(part):
         return {"ok": False, "error": "invalid partition name"}
-    if disk and _system_disk(disk) and action in ("wipe", "partition-create", "partition-delete"):
-        return {"ok": False, "error": f"/dev/{disk} is the system disk — refusing."}
+    if action == "rescan":
+        if DEMO:
+            return {"ok": True, "message": "DEMO simulated: rescan disks (partprobe + SCSI/NVMe rescan)"}
+        if os.geteuid() != 0:
+            return {"ok": False, "error": "KirraNAS service is not running as root."}
+        audit("disk.rescan", "")
+        for host in Path("/sys/class/scsi_host").glob("host*/scan"):
+            try: host.write_text("- - -\n")
+            except Exception: pass
+        for ctl in Path("/sys/class/nvme").glob("nvme*/rescan_controller"):
+            try: ctl.write_text("1\n")
+            except Exception: pass
+        subprocess.run(["partprobe"], capture_output=True, timeout=30)
+        return {"ok": True, "message": "Disk rescan done — Refresh to see new disks/partitions."}
+    if action in ("smart-test", "smart-schedule"):
+        if not disk:
+            return {"ok": False, "error": "choose a disk first"}
+        if action == "smart-test":
+            kind = form.get("kind", ["short"])[0]
+            if kind not in ("short", "long", "abort"):
+                return {"ok": False, "error": "SMART test must be short, long or abort"}
+            flag = {"short": "-t short", "long": "-t long", "abort": "-X"}[kind].split()
+            return _run_steps([["smartctl"] + flag + ["/dev/" + disk]],
+                              "disk.smart.test", f"{disk} {kind}")
+        when = form.get("schedule", [""])[0]
+        cron = {"weekly": "0 4 * * 0", "monthly": "0 4 1 * *", "off": None}.get(when, "bad")
+        if cron == "bad":
+            return {"ok": False, "error": "schedule weekly/monthly/off"}
+        if DEMO:
+            return {"ok": True, "message": f"DEMO: SMART short test {disk} {when}"}
+        kind = "short" if when == "weekly" else "long"
+        r = _cron_set(f"# kirranas-smart-{disk}",
+                      f"{cron} /usr/sbin/smartctl -t {kind} /dev/{disk} # kirranas-smart-{disk}" if cron else None)
+        audit("disk.smart.schedule", f"{disk} {when}")
+        return {"ok": r.returncode == 0,
+                "message": f"SMART {kind} test schedule for /dev/{disk}: {when}" if r.returncode == 0 else r.stderr}
+    if action == "standby":
+        if not disk:
+            return {"ok": False, "error": "choose a disk first"}
+        problem = _target_problem(disk, destructive=True)
+        if problem:
+            return {"ok": False, "error": problem + " — spin-down is only for idle, unmounted disks"}
+        return _run_steps([["hdparm", "-y", "/dev/" + disk]], "disk.standby", disk)
+    if action == "partition-table":
+        table = form.get("table", ["gpt"])[0].lower()
+        if table not in ("gpt", "mbr"):
+            return {"ok": False, "error": "partition table must be gpt or mbr"}
+        if form.get("confirm", [""])[0].strip() != disk:
+            return {"ok": False, "error": f"Type {disk} to confirm a new {table.upper()} partition table (erases all partitions)"}
+        problem = _target_problem(disk, destructive=True)
+        if problem:
+            return {"ok": False, "error": problem}
+        steps = [["wipefs", "-a", "/dev/" + disk]]
+        steps.append(["sgdisk", "--clear", "/dev/" + disk] if table == "gpt"
+                     else ["parted", "-s", "/dev/" + disk, "mklabel", "msdos"])
+        return _run_steps(steps, "disk.partition-table", f"{disk} {table}")
     if action == "partition-create":
-        # size_gb 0 = use all remaining space; label optional
+        problem = _target_problem(disk, destructive=True)
+        if problem:
+            return {"ok": False, "error": problem}
         try:
             size_gb = float(form.get("size_gb", ["0"])[0] or 0)
         except ValueError:
             return {"ok": False, "error": "size must be a number of GB"}
+        if size_gb < 0:
+            return {"ok": False, "error": "size cannot be negative"}
         end = f"+{size_gb}G" if size_gb > 0 else "0"
-        return _run_steps([["sgdisk", "-n", f"0:0:{end}", "/dev/" + disk]],
-                          "disk.partition.create", disk)
+        label = form.get("label", [""])[0].strip()
+        steps = [["sgdisk", "-n", f"0:0:{end}", "/dev/" + disk]]
+        if label:
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,35}$", label):
+                return {"ok": False, "error": "partition name: letters/numbers/space/-_. (max 36)"}
+            steps = [["sgdisk", "-n", f"0:0:{end}", "-c", f"0:{label}", "/dev/" + disk]]
+        return _run_steps(steps, "disk.partition.create", disk)
     if action == "partition-delete":
+        if form.get("confirm", [""])[0].strip() != part:
+            return {"ok": False, "error": f"Type {part} to confirm deleting this partition"}
+        problem = _target_problem(part, destructive=True)
+        if problem:
+            return {"ok": False, "error": problem}
         num = re.search(r"(\d+)$", part)
-        if not num:
-            return {"ok": False, "error": "partition number not found"}
+        if not num or not disk:
+            return {"ok": False, "error": "partition number/disk not found"}
         return _run_steps([["sgdisk", "-d", num.group(1), "/dev/" + disk]],
                           "disk.partition.delete", part)
     if action == "format":
-        target = part or disk
         fs = form.get("fs", ["ext4"])[0].strip().lower()
         label = form.get("label", [""])[0].strip()
-        if label and not _POOL_NAME_RE.match(label):
-            return {"ok": False, "error": "label: letter first, then letters/digits/-/_"}
+        if form.get("confirm", [""])[0].strip() != target:
+            return {"ok": False, "error": f"Type {target} to confirm formatting (all data on it is lost)"}
+        problem = _target_problem(target, destructive=True)
+        if problem:
+            return {"ok": False, "error": problem}
+        info = _block_info(target) or {}
+        if (info.get("fstype") or "") in _MEMBER_FSTYPES:
+            return {"ok": False, "error": f"/dev/{target} is a {info['fstype']} member — remove it from its pool/array first, then format"}
+        if label and _label_error(fs, label):
+            return {"ok": False, "error": _label_error(fs, label)}
         cmds = {"ext4": ["mkfs.ext4", "-F"] + (["-L", label] if label else []),
+                "ext3": ["mkfs.ext3", "-F"] + (["-L", label] if label else []),
+                "ext2": ["mkfs.ext2", "-F"] + (["-L", label] if label else []),
                 "btrfs": ["mkfs.btrfs", "-f"] + (["-L", label] if label else []),
                 "xfs": ["mkfs.xfs", "-f"] + (["-L", label] if label else []),
                 "ntfs": ["mkfs.ntfs", "-f"] + (["-L", label] if label else []),
-                "vfat": ["mkfs.vfat"] + (["-n", label.upper()] if label else [])}
+                "exfat": ["mkfs.exfat"] + (["-L", label] if label else []),
+                "vfat": ["mkfs.vfat"] + (["-n", label.upper()] if label else []),
+                "f2fs": ["mkfs.f2fs", "-f"] + (["-l", label] if label else []),
+                "swap": ["mkswap"] + (["-L", label] if label else [])}
         if fs not in cmds:
-            return {"ok": False, "error": "filesystem must be ext4, btrfs, xfs, ntfs or vfat"}
+            return {"ok": False, "error": "filesystem must be ext4, ext3, ext2, btrfs, xfs, ntfs, exfat, vfat, f2fs or swap"}
         return _run_steps([cmds[fs] + ["/dev/" + target]], "disk.format", f"{target} {fs}")
     if action == "wipe":
         if form.get("confirm", [""])[0].strip() != disk:
             return {"ok": False, "error": f"Type {disk} to confirm wiping the whole disk"}
+        problem = _target_problem(disk, destructive=True)
+        if problem:
+            return {"ok": False, "error": problem}
         return _run_steps([["wipefs", "-a", "/dev/" + disk],
                            ["sgdisk", "--zap-all", "/dev/" + disk]],
                           "disk.wipe", disk)
     if action in ("mount", "unmount"):
-        target = part or disk
+        info = _block_info(target) or {}
+        fs = (info.get("fstype") or "").lower()
         mount = form.get("mountpoint", [""])[0].strip() or ("/mnt/" + target)
-        if action == "mount" and (not _MOUNT_RE.match(mount) or ".." in mount.split("/")):
-            return {"ok": False, "error": "mountpoint must be an absolute path"}
-        steps = ([["mkdir", "-p", mount], ["mount", "/dev/" + target, mount]]
-                 if action == "mount" else [["umount", "/dev/" + target]])
-        return _run_steps(steps, f"disk.{action}", target)
+        if fs == "swap":
+            steps = [["swapon", "/dev/" + target]] if action == "mount" else [["swapoff", "/dev/" + target]]
+            result = _run_steps(steps, f"disk.swap.{action}", target)
+            if result.get("ok") and action == "mount":
+                _fstab_persist(info.get("uuid") or "", "none", "swap", "sw,nofail")
+            return result
+        if action == "mount":
+            if not _mountpoint_safe(mount):
+                return {"ok": False, "error": "mountpoint must be a safe absolute path like /mnt/backup or /srv/data"}
+            if _mounts_of(info):
+                return {"ok": False, "error": f"/dev/{target} is already mounted at {', '.join(_mounts_of(info))}"}
+            if fs in ("zfs_member", "crypto_LUKS", "LVM2_member", "linux_raid_member"):
+                return {"ok": False, "error": f"/dev/{target} is a {fs} member — use its pool/array manager, not a direct mount"}
+            opts = []
+            for opt in ("ro", "noexec", "nosuid", "nodev", "noatime"):
+                if form.get(opt, [""])[0] == "1":
+                    opts.append(opt)
+            mount_opts = ",".join(opts + ["nofail"])
+            steps = [["mkdir", "-p", mount],
+                     ["mount"] + (["-o", ",".join(opts)] if opts else []) +
+                     ["/dev/" + target, mount]]
+            result = _run_steps(steps, "disk.mount", f"{target} {mount}")
+            if result.get("ok"):
+                _fstab_persist(info.get("uuid") or "", mount, fs or "auto", mount_opts)
+                result["message"] = (result.get("message") or "") + \
+                    f"\nMounted at {mount} and saved in /etc/fstab by UUID (returns after reboot, nofail)."
+            return result
+        mounts = _mounts_of(info)
+        if set(mounts) & _SYSTEM_MOUNTS:
+            return {"ok": False, "error": "that is a system mount — refusing to unmount"}
+        result = _run_steps([["umount", "/dev/" + target]], "disk.unmount", target)
+        if result.get("ok"):
+            for m in mounts:
+                _fstab_remove(m)
+        return result
+    if action == "label":
+        info = _block_info(target) or {}
+        fs = (info.get("fstype") or "").lower()
+        label = form.get("label", [""])[0].strip()
+        err = _label_error(fs, label)
+        if err:
+            return {"ok": False, "error": err}
+        if fs in ("xfs", "ntfs", "exfat", "vfat", "swap") and _mounts_of(info):
+            return {"ok": False, "error": f"unmount /dev/{target} before relabelling {fs}"}
+        cmds = {"ext2": ["e2label", "/dev/" + target, label],
+                "ext3": ["e2label", "/dev/" + target, label],
+                "ext4": ["e2label", "/dev/" + target, label],
+                "xfs": ["xfs_admin", "-L", label, "/dev/" + target],
+                "btrfs": ["btrfs", "filesystem", "label", "/dev/" + target, label],
+                "ntfs": ["ntfslabel", "/dev/" + target, label],
+                "exfat": ["exfatlabel", "/dev/" + target, label],
+                "vfat": ["fatlabel", "/dev/" + target, label.upper()],
+                "f2fs": ["f2fslabel", "/dev/" + target, label],
+                "swap": ["swaplabel", "-L", label, "/dev/" + target]}
+        return _run_steps([cmds[fs]], "disk.label", f"{target} {label}")
     if action == "check":
-        target = part or disk
-        return _run_steps([["fsck", "-n", "/dev/" + target]], "disk.check", target)
+        info = _block_info(target) or {}
+        fs = (info.get("fstype") or form.get("fs", [""])[0]).lower()
+        if _mounts_of(info):
+            return {"ok": False, "error": f"unmount /dev/{target} first — filesystem checks must run offline (read-only check, no repair)"}
+        cmds = {"ext2": ["e2fsck", "-n", "/dev/" + target],
+                "ext3": ["e2fsck", "-n", "/dev/" + target],
+                "ext4": ["e2fsck", "-n", "/dev/" + target],
+                "xfs": ["xfs_repair", "-n", "/dev/" + target],
+                "btrfs": ["btrfs", "check", "--readonly", "/dev/" + target],
+                "ntfs": ["ntfsfix", "-n", "/dev/" + target],
+                "exfat": ["fsck.exfat", "-n", "/dev/" + target],
+                "vfat": ["fsck.fat", "-n", "/dev/" + target],
+                "f2fs": ["fsck.f2fs", "-t", "/dev/" + target]}
+        if fs == "zfs_member":
+            return {"ok": False, "error": "ZFS member: use Storage → ZFS Manager → Scrub/Status for this pool"}
+        if fs not in cmds:
+            return {"ok": False, "error": f"read-only check is not available for {fs or 'an unformatted device'}"}
+        return _run_steps([cmds[fs]], "disk.check", f"{target} {fs}")
+    if action == "trim":
+        info = _block_info(target) or {}
+        mounts = _mounts_of(info)
+        if not mounts:
+            return {"ok": False, "error": "TRIM needs the filesystem mounted first"}
+        return _run_steps([["fstrim", "-v", mounts[0]]], "disk.trim", target)
+    if action == "defrag":
+        info = _block_info(target) or {}
+        fs = (info.get("fstype") or "").lower()
+        mounts = _mounts_of(info)
+        if not mounts:
+            return {"ok": False, "error": "defrag needs the filesystem mounted first"}
+        cmds = {"ext4": ["e4defrag", mounts[0]], "xfs": ["xfs_fsr", mounts[0]],
+                "btrfs": ["btrfs", "filesystem", "defragment", "-r", "-czstd:3", mounts[0]]}
+        if fs not in cmds:
+            return {"ok": False, "error": f"defrag is not offered for {fs} (not needed or not safe online)"}
+        return _run_steps([cmds[fs]], "disk.defrag", target)
+    if action == "resize-grow":
+        if form.get("confirm", [""])[0].strip() != target:
+            return {"ok": False, "error": f"Type {target} to confirm growing the filesystem to fill its partition (grow-only, no shrink)"}
+        info = _block_info(target) or {}
+        fs = (info.get("fstype") or "").lower()
+        mounts = _mounts_of(info)
+        if fs == "btrfs" and mounts:
+            cmd = ["btrfs", "filesystem", "resize", "max", mounts[0]]
+        elif fs == "xfs" and mounts:
+            cmd = ["xfs_growfs", mounts[0]]
+        elif fs in ("ext2", "ext3", "ext4"):
+            cmd = ["resize2fs", "/dev/" + target]
+        elif fs == "ntfs" and not mounts:
+            cmd = ["ntfsresize", "/dev/" + target]
+        elif fs in ("btrfs", "xfs"):
+            return {"ok": False, "error": f"mount the {fs} filesystem first, then grow it"}
+        elif fs == "ntfs":
+            return {"ok": False, "error": "unmount the NTFS volume first, then grow it"}
+        else:
+            return {"ok": False, "error": f"grow is not offered for {fs or 'this device'} from the portal"}
+        return _run_steps([cmd], "disk.resize-grow", f"{target} {fs}")
     return {"ok": False, "error": "unknown disk action"}
 
 def destroy_pool(form):
@@ -2873,7 +3336,9 @@ def destroy_pool(form):
     if pool.get("fs") == "zfs":
         steps.append(["zpool", "destroy", "-f", name])
     for d in pool.get("disks") or []:
-        if _DISK_RE.match(d):
+        if _DISK_RE.match(d) or _PART_RE.match(d):
+            if _target_problem(d, destructive=True) and pool.get("mounted"):
+                pass  # unmount step above runs first
             steps.append(["wipefs", "-a", "/dev/" + d])
     result = _run_steps(steps, "pool.destroy", name)
     if result.get("ok") and not DEMO:
@@ -2939,15 +3404,16 @@ def zfs_action(form):
     if action=="dataset-props":
         if not _ZFS_NAME_RE.match(ds): return {"ok":False,"error":"invalid dataset"}
         steps=[]
-        for prop,allowed in (("compression",{"on","off","lz4","zstd","gzip","zle"}),("atime",{"on","off"}),("recordsize",{"4K","8K","16K","32K","64K","128K","256K","512K","1M"})):
+        for prop,allowed in (("compression",{"on","off","lz4","zstd","gzip","zle"}),("atime",{"on","off"}),("readonly",{"on","off"}),("sync",{"standard","always","disabled"}),("copies",{"1","2","3"}),("checksum",{"on","off","fletcher4","sha256","sha512","skein"}),("dedup",{"on","off","verify"}),("recordsize",{"4K","8K","16K","32K","64K","128K","256K","512K","1M"})):
             v=form.get(prop,[""])[0].strip().lower() if prop!="recordsize" else form.get(prop,[""])[0].strip().upper()
             if v:
                 if v not in allowed: return {"ok":False,"error":f"invalid {prop}"}
                 steps.append(["zfs","set",f"{prop}={v}",ds])
-        quota=form.get("quota",[""])[0].strip()
-        if quota:
-            if not re.match(r"^(none|[0-9]+[KMGT]?)$",quota): return {"ok":False,"error":"quota like none, 500G, 2T"}
-            steps.append(["zfs","set",f"quota={quota}",ds])
+        for prop in ("quota","refquota","reservation","refreservation"):
+            quota=form.get(prop,[""])[0].strip()
+            if quota:
+                if not re.match(r"^(none|[0-9]+[KMGT]?)$",quota): return {"ok":False,"error":f"{prop} like none, 500G, 2T"}
+                steps.append(["zfs","set",f"{prop}={quota}",ds])
         return _run_steps(steps,"zfs.dataset.props",ds) if steps else {"ok":False,"error":"no properties given"}
     if action=="scrub-schedule":
         pool=form.get("pool",[""])[0].strip(); when=form.get("schedule",[""])[0]
@@ -2980,6 +3446,33 @@ def zfs_action(form):
         r=subprocess.run(["crontab","-"],input="\n".join(lines)+"\n",capture_output=True,text=True,timeout=10)
         audit("zfs.snapshot.schedule",f"{ds} {when} keep={keep}")
         return {"ok":r.returncode==0,"message":f"Snapshot schedule {ds}: {when}" + (f", keep {keep}" if keep else "") if r.returncode==0 else r.stderr}
+    if action=="dataset-destroy":
+        if not _ZFS_NAME_RE.match(ds) or "/" not in ds: return {"ok":False,"error":"dataset must be pool/name (pool itself uses Destroy pool)"}
+        if form.get("confirm",[""])[0].strip()!=ds: return {"ok":False,"error":f"Type {ds} to confirm destroying this dataset and its snapshots"}
+        return _run_steps([["zfs","destroy","-r",ds]],"zfs.dataset.destroy",ds)
+    if action=="dataset-rename":
+        target=form.get("target",[""])[0].strip()
+        if not _ZFS_NAME_RE.match(ds) or not _ZFS_NAME_RE.match(target) or "/" not in target:
+            return {"ok":False,"error":"rename needs dataset and new pool/name"}
+        return _run_steps([["zfs","rename",ds,target]],"zfs.dataset.rename",f"{ds} -> {target}")
+    if action=="zvol-create":
+        size=form.get("size",[""])[0].strip()
+        if not _ZFS_NAME_RE.match(ds) or "/" not in ds: return {"ok":False,"error":"zvol must be pool/name"}
+        if not re.match(r"^[0-9]+[KMGT]$",size): return {"ok":False,"error":"zvol size like 100G or 2T"}
+        return _run_steps([["zfs","create","-V",size,ds]],"zfs.zvol.create",f"{ds} {size}")
+    if action in ("pool-props","clear-errors"):
+        pool=form.get("pool",[""])[0].strip()
+        if not _POOL_NAME_RE.match(pool): return {"ok":False,"error":"invalid pool"}
+        if action=="clear-errors":
+            if form.get("confirm",[""])[0].strip()!=pool: return {"ok":False,"error":f"Type {pool} to confirm clearing pool error counts"}
+            return _run_steps([["zpool","clear",pool]],"zfs.pool.clear",pool)
+        steps=[]
+        for prop in ("autotrim","autoexpand"):
+            v=form.get(prop,[""])[0].strip().lower()
+            if v:
+                if v not in ("on","off"): return {"ok":False,"error":f"{prop} must be on or off"}
+                steps.append(["zpool","set",f"{prop}={v}",pool])
+        return _run_steps(steps,"zfs.pool.props",pool) if steps else {"ok":False,"error":"no pool properties given"}
     return {"ok":False,"error":"unknown zfs action"}
 
 # --- btrfs Manager: subvolumes/snapshots/props/quota/replication (parity with ZFS Manager) ---
@@ -3186,17 +3679,45 @@ def btrfs_action(form):
         send.wait(timeout=60)
         ok = recv.returncode == 0 and send.returncode == 0
         return {"ok": ok, "message": f"Replicated {snap[2]} -> {dest}" if ok else (recv.stderr or "send/receive failed")[:2000]}
+    if action in ("balance-convert", "resize-max", "scrub-cancel", "scrub-resume",
+                  "device-stats-reset"):
+        pool = next((p for p in _btrfs_pools() if p["name"] == form.get("pool", [""])[0].strip()), None)
+        if not pool and not DEMO:
+            return {"ok": False, "error": "unknown btrfs pool"}
+        mp = pool["mountpoint"] if pool else "/srv/demo"
+        if action == "balance-convert":
+            profile = form.get("profile", [""])[0].strip().lower()
+            if profile not in ("single", "raid1", "raid10", "raid5", "raid6"):
+                return {"ok": False, "error": "profile must be single, raid1, raid10, raid5 or raid6"}
+            if form.get("confirm", [""])[0].strip() != form.get("pool", [""])[0].strip():
+                return {"ok": False, "error": "type the pool name to confirm converting its RAID profile (balance rewrites data)"}
+            return _run_steps([["btrfs", "balance", "start",
+                                f"-dconvert={profile}", f"-mconvert={profile}", mp]],
+                              "btrfs.balance.convert", f"{mp} {profile}")
+        cmds = {"resize-max": ["btrfs", "filesystem", "resize", "max", mp],
+                "scrub-cancel": ["btrfs", "scrub", "cancel", mp],
+                "scrub-resume": ["btrfs", "scrub", "resume", mp],
+                "device-stats-reset": ["btrfs", "device", "stats", "--reset", mp]}
+        return _run_steps([cmds[action]], f"btrfs.{action}", mp)
+    if action == "readonly":
+        if not target or not target[1]:
+            return {"ok": False, "error": "invalid subvolume path"}
+        value = form.get("value", [""])[0].strip().lower()
+        if value not in ("true", "false"):
+            return {"ok": False, "error": "readonly value must be true or false"}
+        return _run_steps([["btrfs", "property", "set", target[2], "ro", value]],
+                          "btrfs.readonly", f"{target[2]} {value}")
     return {"ok": False, "error": "unknown btrfs action"}
 
 
 def pool_maintenance(form):
-    """btrfs scrub/balance, zfs scrub/status."""
+    """Pool maintenance per filesystem: scrub/balance/status/trim."""
     name = form.get("pool", [""])[0].strip()
     action = form.get("action", [""])[0]
     pool = next((x for x in list_pools() if x.get("name") == name), None)
     if not pool:
         return {"ok": False, "error": f"unknown pool {name!r}"}
-    if pool.get("fs") == "btrfs" and not pool.get("mounted"):
+    if pool.get("fs") != "zfs" and not pool.get("mounted"):
         return {"ok": False, "error": f"Pool {name} is not mounted — mount it first, then run {action}."}
     if pool.get("fs") == "btrfs":
         cmds = {"scrub": ["btrfs", "scrub", "start", pool["mountpoint"]],
@@ -3205,8 +3726,14 @@ def pool_maintenance(form):
     elif pool.get("fs") == "zfs":
         cmds = {"scrub": ["zpool", "scrub", name],
                 "status": ["zpool", "status", name]}
+    elif pool.get("fs") in ("ext4", "ext3", "ext2", "xfs", "ntfs", "exfat", "vfat", "f2fs"):
+        cmds = {"status": ["df", "-h", pool["mountpoint"]],
+                "trim": ["fstrim", "-v", pool["mountpoint"]],
+                "scrub": ["df", "-h", pool["mountpoint"]]}
+        if action == "scrub":
+            return {"ok": True, "message": f"{pool['fs']} has no online scrub — unmount and use Disk Manager → Check (read-only) for an offline check."}
     else:
-        return {"ok": False, "error": "maintenance applies to btrfs/ZFS pools"}
+        return {"ok": False, "error": "maintenance applies to btrfs/ZFS/ext4/xfs/ntfs/exfat pools"}
     if action not in cmds:
         return {"ok": False, "error": f"{action} not available for {pool.get('fs')}"}
     return _run_steps([cmds[action]], f"pool.{action}", name)
@@ -3254,7 +3781,7 @@ def start_pool_job(form):
         if os.geteuid() != 0:
             return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot create filesystems. Reinstall/update with install.sh."}
     job_id = secrets.token_hex(6)
-    labels = {"mkfs.btrfs": "Formatting disks (btrfs)", "mkfs.ext4": "Formatting disk (ext4)",
+    labels = {"mkfs.btrfs": "Formatting disks (btrfs)", "mkfs.ext4": "Formatting disk (ext4)", "mkfs.xfs": "Formatting disk (xfs)", "mkfs.ntfs": "Formatting disk (ntfs)", "mkfs.exfat": "Formatting disk (exfat)",
               "zpool": "Creating ZFS pool", "zfs": "Setting ZFS mountpoint",
               "mkdir": "Creating mount point", "mount": "Mounting pool"}
     JOBS[job_id] = {"id": job_id, "kind": "pool.create", "name": name, "pct": 0,
@@ -3277,8 +3804,7 @@ def start_pool_job(form):
             try:
                 r = subprocess.run(step, capture_output=True, text=True, timeout=1800)
             except FileNotFoundError:
-                pkg = {"zpool": "zfsutils-linux", "zfs": "zfsutils-linux",
-                       "mkfs.btrfs": "btrfs-progs", "sgdisk": "gdisk"}.get(step[0], step[0])
+                pkg = _FS_TOOLS.get(step[0], step[0])
                 _job_update(job_id, done=True, ok=False, stage="Failed",
                             message=f"'{step[0]}' is not installed on this system. "
                                     f"Install the '{pkg}' package (KirraNAS installer "
@@ -3298,12 +3824,12 @@ def start_pool_job(form):
         cfg = config(); pools = [x for x in cfg.get("pools", []) if x.get("name") != name]
         pools.append({"name": name, "fs": fs, "raid": raid, "disks": disks, "mountpoint": mount})
         cfg["pools"] = pools; save_json(CONFIG_PATH, cfg)
-        if fs in ("btrfs", "ext4"):
+        if fs in ("btrfs", "ext4", "xfs", "ntfs", "exfat"):
             try:
                 fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
                 if mount not in text:
                     with fstab.open("a") as fh:
-                        fh.write(f"LABEL={name} {mount} {fs} " + ("compress=zstd:3,noatime,nofail" if fs=="btrfs" else "defaults,nofail") + " 0 0\n")
+                        fh.write(f"LABEL={name[:12] if fs=='xfs' else name[:15] if fs=='exfat' else name} {mount} {fs} " + ("compress=zstd:3,noatime,nofail" if fs=="btrfs" else "defaults,nofail") + " 0 0\n")
             except Exception:
                 pass
         _job_update(job_id, pct=100, stage="Done", done=True, ok=True,
@@ -6329,19 +6855,24 @@ def apply_all_shares():
 
 # --- storage disk setup ---
 def _disk_in_use(d):
-    """Why a disk cannot be used for a new pool (mounted/system/pool)."""
-    reasons = []
-    mounts = [m for m in (d.get("mountpoints") or []) if m]
-    for child in d.get("children") or []:
-        mounts += [m for m in (child.get("mountpoints") or []) if m]
-        if child.get("fstype") in ("btrfs", "zfs_member"):
-            reasons.append(f"part of an existing {child['fstype']} pool")
+    """Why a disk cannot be used for a new pool (mounted/system/member).
+    Walks the whole device tree: partitions, LUKS, LVM and RAID layers."""
+    reasons, mounts = [], []
+    for node in _flatten_block([d]):
+        mounts += [m for m in (node.get("mountpoints") or []) if m]
+        fs = node.get("fstype") or ""
+        if fs in _MEMBER_FSTYPES:
+            kind = {"btrfs": "btrfs pool", "zfs_member": "ZFS pool",
+                    "crypto_LUKS": "LUKS encrypted volume",
+                    "LVM2_member": "LVM volume group",
+                    "linux_raid_member": "md RAID array"}[fs]
+            reasons.append(f"part of an existing {kind}")
+        if node.get("type") in ("lvm", "crypt", "raid0", "raid1", "raid5", "raid6", "raid10"):
+            reasons.append(f"holds a {node['type']} device")
     if "/" in mounts:
-        reasons.append("system disk (mounted at /)")
+        reasons.insert(0, "system disk (mounted at /)")
     elif mounts:
         reasons.append("mounted at " + ", ".join(sorted(set(mounts))))
-    if d.get("fstype") in ("btrfs", "zfs_member"):
-        reasons.append(f"part of an existing {d['fstype']} pool")
     return "; ".join(dict.fromkeys(reasons))
 
 def _smart_info(name):
@@ -6370,7 +6901,7 @@ def detect_disks():
                 {"name":"sdc","brand":"Seagate","model":"Seagate IronWolf ST4000VN006","size":"4T","size_bytes":4_000_000_000_000,"serial":"ZDEMO003","firmware":"SC60","tran":"sata","rota":True,"type":"disk","health":"PASSED","temp_c":37,"power_on_hours":8412,"fstype":"","mountpoint":"","in_use":""},
                 {"name":"sdd","brand":"Western Digital","model":"WDC WD40EFRX-68N32N0","size":"4T","size_bytes":4_000_000_000_000,"serial":"WD-DEMO004","firmware":"82.00A82","tran":"sata","rota":True,"type":"disk","health":"PASSED","temp_c":35,"power_on_hours":12040,"fstype":"","mountpoint":"","in_use":""}]
     try:
-        r=subprocess.run(["lsblk","-J","-b","-o","NAME,VENDOR,MODEL,SIZE,SERIAL,REV,TRAN,ROTA,TYPE,FSTYPE,MOUNTPOINTS"],
+        r=subprocess.run(["lsblk","-J","-b","-o","NAME,VENDOR,MODEL,SIZE,SERIAL,REV,TRAN,ROTA,TYPE,FSTYPE,MOUNTPOINTS,RM,RO,WWN,DISC-GRAN"],
                          capture_output=True,text=True,timeout=20)
         data=json.loads(r.stdout); out=[]
         for d in data.get("blockdevices",[]):
@@ -6387,6 +6918,9 @@ def detect_disks():
                             "health":sm.get("health") or "unknown",
                             "temp_c":sm.get("temp_c"),"power_on_hours":sm.get("power_on_hours"),
                             "fstype":d.get("fstype") or "",
+                            "removable":bool(d.get("rm")),"readonly":bool(d.get("ro")),
+                            "wwn":d.get("wwn") or "",
+                            "trim":bool(d.get("disc-gran") and str(d.get("disc-gran")) not in ("0","0B")),
                             "mountpoint":next((m for m in (d.get("mountpoints") or []) if m),""),
                             "in_use":_disk_in_use(d)})
         return out
@@ -6394,8 +6928,9 @@ def detect_disks():
         return [{"name":"error","model":str(ex),"size":"","serial":"","health":"","in_use":""}]
 
 def list_pools():
-    """Pools KirraNAS created (config) plus discovered mounted btrfs/ZFS
-    filesystems, each with live mount state."""
+    """Pools KirraNAS created (config) plus discovered mounted data
+    filesystems under /srv or /mnt (btrfs/ZFS/ext4/xfs/ntfs/exfat/vfat),
+    each with live mount state and capacity."""
     out = []
     seen = set()
     for pool in config().get("pools", []):
@@ -6416,12 +6951,14 @@ def list_pools():
         seen.add(pool.get("name"))
     if not DEMO:
         try:
-            r = subprocess.run(["findmnt", "-J", "-t", "btrfs,zfs", "-o", "SOURCE,TARGET,FSTYPE"],
+            r = subprocess.run(["findmnt", "-J", "-t", "btrfs,zfs,ext4,ext3,xfs,ntfs,ntfs3,exfat,vfat,f2fs", "-o", "SOURCE,TARGET,FSTYPE"],
                                capture_output=True, text=True, timeout=15)
             for fs in json.loads(r.stdout).get("filesystems", []):
                 target = fs.get("target", "")
                 name = target.rstrip("/").rsplit("/", 1)[-1] or fs.get("source", "")
                 if name in seen or target in ("/", "/boot", "/boot/efi"):
+                    continue
+                if fs.get("fstype") not in ("btrfs", "zfs") and not target.startswith(("/srv/", "/mnt/")):
                     continue
                 seen.add(name)
                 disks = []
@@ -6433,7 +6970,15 @@ def list_pools():
                 # Remember it so mount/unmount still works after unmounting.
                 cfg = config(); cfg.setdefault("pools", []).append(entry)
                 save_json(CONFIG_PATH, cfg)
-                out.append({**entry, "mounted": True, "discovered": True})
+                discovered = {**entry, "mounted": True, "discovered": True}
+                try:
+                    u = shutil.disk_usage(target)
+                    discovered.update(total_bytes=u.total, used_bytes=u.used,
+                                      free_bytes=u.free,
+                                      pct=round(u.used / u.total * 100, 1) if u.total else 0)
+                except Exception:
+                    pass
+                out.append(discovered)
         except Exception:
             pass
     return out
@@ -6660,25 +7205,38 @@ def pool_plan(form):
         return None, None, "pool name and disks required"
     if not _POOL_NAME_RE.match(name):
         return None, None, "pool name must start with a letter and contain only letters, digits, '-' or '_' (max 32 chars)"
-    if fs not in ("zfs", "btrfs", "ext4"):
-        return None, None, "filesystem must be zfs, btrfs or ext4"
-    if raid not in ("single", "mirror", "raidz1", "raid5", "raid10"):
-        return None, None, "raid level must be single, mirror, raidz1, raid5 or raid10"
+    if fs not in ("zfs", "btrfs", "ext4", "xfs", "ntfs", "exfat"):
+        return None, None, "filesystem must be zfs, btrfs, ext4, xfs, ntfs or exfat"
+    if raid not in ("single", "mirror", "raidz1", "raid5", "raidz2", "raid6", "raid10"):
+        return None, None, "raid level must be single, mirror, raidz1/raid5, raidz2/raid6 or raid10"
+    if fs in ("ext4", "xfs", "ntfs", "exfat") and (raid != "single" or len(disks) != 1):
+        return None, None, f"{fs} pools are single-disk here — choose exactly 1 disk and Single, or use btrfs/ZFS for RAID"
     for d in disks:
         if not _DISK_RE.match(d):
             return None, None, f"invalid disk name: {d!r} (expected e.g. sdb, nvme0n1)"
     if len(set(disks)) != len(disks):
         return None, None, "duplicate disks listed"
-    if raid in ("mirror", "raid10") and len(disks) < 2:
-        return None, None, f"{raid} needs at least 2 disks"
+    if raid == "mirror" and len(disks) < 2:
+        return None, None, "mirror needs at least 2 disks"
+    if raid == "raid10" and (len(disks) < 4 or len(disks) % 2):
+        return None, None, "raid10 needs an even number of disks, at least 4"
     if raid in ("raidz1", "raid5") and len(disks) < 3:
         return None, None, f"{raid} needs at least 3 disks"
-    if not _MOUNT_RE.match(mount) or ".." in mount.split("/"):
-        return None, None, "mountpoint must be an absolute path like /srv/poolname"
+    if raid in ("raidz2", "raid6") and len(disks) < 4:
+        return None, None, f"{raid} needs at least 4 disks (survives 2 failures)"
+    if not _mountpoint_safe(mount):
+        return None, None, "mountpoint must be a safe absolute path like /srv/poolname"
     devs = ["/dev/" + d for d in disks]
     if fs == "zfs":
-        mode = {"single": [], "mirror": ["mirror"], "raidz1": ["raidz1"],
-                "raid5": ["raidz1"], "raid10": ["mirror"]}[raid]
+        if raid == "raid10":
+            mode = []
+            for i in range(0, len(devs), 2):
+                mode += ["mirror", devs[i], devs[i + 1]]
+            devs = []
+        else:
+            mode = {"single": [], "mirror": ["mirror"], "raidz1": ["raidz1"],
+                    "raid5": ["raidz1"], "raidz2": ["raidz2"],
+                    "raid6": ["raidz2"]}[raid]
         enc = form.get("encrypt", [""])[0] == "1"
         steps = [["zpool", "create", "-f", "-O", "compression=lz4"] +
                  (["-O", "encryption=aes-256-gcm", "-O", "keyformat=passphrase",
@@ -6686,13 +7244,17 @@ def pool_plan(form):
                    "-O", "atime=off", "-O", f"mountpoint={mount}", name] + mode + devs]
     elif fs == "btrfs":
         prof = {"single": "single", "mirror": "raid1", "raid5": "raid5",
-                "raidz1": "raid5", "raid10": "raid10"}[raid]
+                "raidz1": "raid5", "raid6": "raid6", "raidz2": "raid6",
+                "raid10": "raid10"}[raid]
         steps = [["mkfs.btrfs", "-f", "-L", name, "-d", prof, "-m", prof] + devs,
                  ["mkdir", "-p", mount],
                  ["mount", "-o", "compress=zstd:3,noatime", devs[0], mount]]
     else:
-        steps = [["mkfs.ext4", "-F", "-L", name, devs[0]],
-                 ["mkdir", "-p", mount],
+        mkfs = {"ext4": ["mkfs.ext4", "-F", "-L", name],
+                "xfs": ["mkfs.xfs", "-f", "-L", name[:12]],
+                "ntfs": ["mkfs.ntfs", "-f", "-L", name],
+                "exfat": ["mkfs.exfat", "-L", name[:15]]}[fs]
+        steps = [mkfs + [devs[0]], ["mkdir", "-p", mount],
                  ["mount", devs[0], mount]]
     display = " && ".join(" ".join(shlex.quote(a) for a in step) for step in steps)
     return steps, display, None
@@ -6739,12 +7301,12 @@ def create_pool(form):
     cfg = config(); pools = [x for x in cfg.get("pools", []) if x.get("name") != name]
     pools.append({"name": name, "fs": fs, "raid": raid, "disks": disks, "mountpoint": mount})
     cfg["pools"] = pools; save_json(CONFIG_PATH, cfg)
-    if fs in ("btrfs", "ext4"):
+    if fs in ("btrfs", "ext4", "xfs", "ntfs", "exfat"):
         try:
             fstab = Path("/etc/fstab"); text = fstab.read_text() if fstab.exists() else ""
             if mount not in text:
                 with fstab.open("a") as fh:
-                    fh.write(f"LABEL={name} {mount} {fs} " + ("compress=zstd:3,noatime,nofail" if fs=="btrfs" else "defaults,nofail") + " 0 0\n")
+                    fh.write(f"LABEL={name[:12] if fs=='xfs' else name[:15] if fs=='exfat' else name} {mount} {fs} " + ("compress=zstd:3,noatime,nofail" if fs=="btrfs" else "defaults,nofail") + " 0 0\n")
         except Exception:
             pass
     return {"ok": True, "message": ("\n".join(x for x in out if x) or cmd)[:2000]}
@@ -7424,6 +7986,14 @@ def nvr_action(form, role="admin"):
 
 
 HELP_TOPICS = [('getting-started', 'Start here', 'Getting started with KirraNAS', 'first setup login portal address install', 'Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.\n1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).\n2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.\n3. The Desktop shows system widgets and Installed Apps. The dock on the left opens every module.\n4. New NAS? Follow this order: create users → create a storage pool → add shares → install apps → set up backup.\n**Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.'), ('live-install', 'Start here', 'Install KirraNAS — all ways (live portal graphical, boot menu, or existing Debian)', 'live iso install disk partition guided whole disk manual erase wizard progress boot menu console debian ubuntu mint curl shell way c', 'Three ways — Way A/B from the ISO (same installer, same safety checks, only the disk you choose + confirm is erased), Way C on existing Debian/Ubuntu/Mint. Full illustrated guide: docs/INSTALL.md in the repo.\n**Way A — Graphical installer in the live portal (recommended):** booted Live you are in **LIVE MODE** — nothing installed yet, changes lost on reboot. Click the gold **Install KirraNAS to disk** banner for the 5-step wizard:\n1. **Choose disk** — model, serial, size and current partition layout as a visual bar. Live install media cannot be chosen; pool/data disks are not touched.\n2. **Partitioning** — Guided whole disk (recommended) or Manual sizes (system GB, optional data at `/srv/data`, optional swap), with proposed-layout preview bar.\n3. **Hostname & admin** — name the NAS, create its admin (portal + SMB + sudo after reboot).\n4. **Summary** — check model/serial + layout, type `ERASE /dev/<disk>` to enable Install. **Everything on that disk is permanently erased** — backup first.\n5. **Install** — progress bar, stage and live log; remove USB, reboot, sign in at `https://<machine-ip>:8768` with the new admin.\n**Way B — Direct install from the boot menu:** reboot, choose **Install KirraNAS to disk (erases chosen disk only)** (menu waits 10 seconds then auto-boots Live), answer console prompts: disk (`sda` or `/dev/sda`) → type exactly `ERASE /dev/<disk>` → hostname → admin. Wrong entries re-prompt; Ctrl+C cancels safely. Already booted Live? `sudo kirranas-install` in Shell/console is the same installer. Console stuck at boot messages? Ctrl+Alt+F2. Installed systems never show the banner/installer.\n**Way C — Existing Debian/Ubuntu/Mint (no ISO):** in a terminal run `curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash`. Shell success looks like: stages print `==> …`, then `Portal answering on https://127.0.0.1:8768/`, ending `KirraNAS installed.` with your Dashboard address (shell-output screenshot in docs/INSTALL.md). Sign in with your Linux account; re-running repairs/upgrades in place.'), ('desktop', 'Start here', 'Desktop, widgets and windows', 'dashboard widgets theme minimise maximise', '- **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.\n- **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.\n- **Task bar (bottom):** every job (app start, service, pool, backup) appears with time and status — running/done/error; click a row to expand its output, like a task log.\n- **Installed Apps:** green dot = running, red dot = stopped (click ▶ Start). Clicking a running app opens the KirraNAS sign-in choice page (gatekeeper).\n- **Themes:** pick an accent in My Profile; the portal remembers it.\n- **Phone:** open the portal in your phone browser and choose **Add to Home Screen** — KirraNAS installs as a full-screen app (PWA).'), ('users', 'People', 'Users and roles', 'create user admin password host smb ssh', 'KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.\n1. Open **Users** (admin only).\n2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.\n3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).\n- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.\n- Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.'), ('security', 'People', 'Security: 2FA, passkeys, lockout', 'totp authenticator passkey essential eight audit', 'KirraNAS is Essential Eight aligned. Protect your login:\n1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.\n2. **Passkey:** My Profile → Register passkey, then use **Sign in with passkey** (fingerprint/face/PIN). Needs HTTPS on this NAS address.\n3. **Lockout:** 5 failed logins = 5-minute lock for that user/address. Sessions expire after 12 hours.\n4. **Audit Log** (dock) records logins and changes; admins can export it.\n- SSO apps inherit this protection: one strong KirraNAS login guards everything.\n- Keep automatic security updates on (System Tools) and check the Audit Log weekly if the portal is reachable remotely.'), ('pools', 'Storage', 'Creating a storage pool', 'btrfs zfs raid mirror raidz format wizard', 'A pool combines disks into one storage space with protection if a disk dies.\n1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.\n2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).\n3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).\n4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.\n- Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.\n- Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.'), ('zfs-manager', 'Storage', 'ZFS Manager: datasets, snapshots, scrub', 'zfs snapshot rollback clone dataset compression quota scrub schedule health', 'Storage module, ZFS Manager section (inspired by modern ZFS web managers, clean-room KirraNAS implementation):\n- **Pool health:** ONLINE/errors, capacity, fragmentation, last scrub result; schedule scrubs weekly/monthly.\n- **Datasets:** create pool/name datasets; set compression (lz4 default, zstd), quota, recordsize (1M for media), atime.\n- **Snapshots:** Snapshot now with a label; schedule hourly/daily/weekly with keep-count retention; clone to a new dataset; rollback/destroy need typed confirmation. Snapshots are instant and space-efficient — but they live on the same pool, so keep KirraBackup off-site too.\n- **Rollback warning:** returns dataset to snapshot time; newer data and snapshots are lost.'), ('btrfs-manager', 'Storage', 'Btrfs Manager: subvolumes, snapshots, compression', 'btrfs subvolume snapshot rollback compression zstd quota scrub balance replicate send receive', 'Storage module, Btrfs Manager section (parity with ZFS Manager):\n- **Subvolumes:** create per-folder subvolumes (photos, documents) so each snapshots separately. Delete needs typed path confirmation.\n- **Snapshots:** Snapshot now (readonly, stored in `.kirra-snapshots`), schedule hourly/daily/weekly with keep-count retention, rollback (previous version kept as `.pre-rollback`), delete. Snapshots are instant/space-efficient but live on the same pool — keep KirraBackup off-site too.\n- **Compression:** zstd:3 default on KirraNAS pools; set per subvolume up to zstd:15 (more CPU), lzo (fast), or none. Defrag recompresses existing files.\n- **Quota:** enable quotas and set per-subvolume limits (500G, 2T).\n- **Scrub/balance:** status shown; schedule scrub weekly and balance monthly (balance reclaims space after adding/removing disks).\n- **Disks:** Add disk (formats it into pool, then Balance), Remove disk, Replace disk — typed confirmation, never the system disk.\n- **Replication:** send/receive a snapshot to another pool or mounted NAS folder under `/srv` or `/mnt` for a second copy.'), ('disk-manager', 'Storage', 'Disk Manager: partitions and health', 'partition format wipe smart mount fsck label', "Disk Manager is the one place for individual disks (Storage module, lower half).\n1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.\n2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.\n3. **Mount/unmount** partitions; mounts persist across reboots.\n4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.\n- SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.\n- New disk not visible? Check cables/power, then Refresh. USB disks appear here too."), ('shares', 'Storage', 'Shares: SMB and NFS', 'samba windows mac linux share readonly', 'Shares make a folder available to other computers on your network.\n1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.\n2. **Edit permissions:** click **🔐 Edit permissions** on Photos/Media/any share — set each user/group to read/write, read only or deny, toggle guest access, list NFS clients (address + rw/ro), then **Save & apply**. KirraNAS reloads Samba + NFS and mirrors the rules into folder ACLs (recursive optional). Delete share keeps the folder.\n3. Connect from Windows: `\\<nas-address>\\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.\n- SMB uses mandatory signing and encryption where supported.\n- Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.'), ('acl', 'Storage', 'Folder permissions (ACLs)', 'permissions access rwx family group', 'ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.\n1. Open **Users → ACL setup**. Browse to the folder.\n2. Who: `u:username` or `g:groupname`. Permissions: `rwx` full, `r-x` read+enter, `rw-` read/write files, `---` no access.\n3. Tick **recursive** to apply to existing contents, **default** so new files inherit it → **Set ACL**.\n4. **View ACL** shows current entries; **Remove entry** deletes one.\n- Tip: share the folder (Shares) + ACL per user = private family folders on one share.'), ('files', 'Files & apps', 'File Manager', 'upload download drag drop viewer editor rename', "Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).\n- **Upload:** drag & drop files or whole folders anywhere in the grid (folder structure kept, progress window shows each file), or use Upload files / Upload folder. **Download/rename/delete** from each file tile.\n- **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.\n- **New folder** and inline rename — windows stay open, nothing reloads.\n- Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user."), ('app-store', 'Files & apps', 'App Store and bundles', 'install apps catalog docker bundle zero config', '- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.\n- **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.\n- Installs can take a few minutes (image downloads). Green dot on the Desktop = running.\n- Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.\n- 32-bit NAS-only mode has no App Store/Docker (see that topic).'), ('gatekeeper', 'Files & apps', 'KirraNAS sign-in choice (gatekeeper)', 'continue with kirranas sso login app account mounts', "Clicking an installed app opens a choice page with the app icon:\n- **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.\n- **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.\nThis gives flexibility: family uses KirraNAS login, guests can use app accounts.\n- **First time / no KirraNAS login?** Kirra apps (KirraNVR, KirraDisk, KirraBackup, KirraWatch, KirraMedia) have a **setup wizard** at `/setup`, linked from their login screen and shown right after installation: create your own app admin account there. Choosing Continue with KirraNAS skips the wizard. On an existing KirraNVR/KirraDisk install, sign in with KirraNAS/Linux first, then open `/setup` — so a stranger on the LAN cannot claim admin.\n- Every app opens over HTTPS (KirraNAS certificate): apps that only serve HTTP, like KirraNVR (HTTPS 8448), are fronted by a KirraNAS HTTPS proxy — plain HTTP ports are LAN fallback only, never port-forward them. Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience."), ('kirraoffice', 'Files & apps', 'KirraOffice (documents & files)', 'nextcloud onlyoffice documents pdf home folder', "KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.\n1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.\n2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.\n3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.\n4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.\n- Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps."), ('photos-media', 'Files & apps', 'KirraPhotos and Jellyfin', 'photoprism photos jellyfin movies music', '- **KirraPhotos** (own app, Phase 1): install Docker or native, open via gate (HTTPS 8481). First open runs its `/setup` wizard — own admin + library folder (pool/share/home). Viewer, archive, encrypted locked folder. **64-bit full; ⚠️ 32-bit limited** viewer + archive only with in-app warning — locked folder and later features are 64-bit only.\n- **PhotoPrism** (alternative photos, upstream credited): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other PhotoPrism users; keep private photos out of `~/Photos` or restrict PhotoPrism accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.\n- **No images / how to add folders?** There is no add-folder step inside PhotoPrism — KirraNAS already mounts pools and homes as its library. Put photos in a pool folder (`/srv/<pool>/…`) or `~/Photos` (`~/Pictures` also works), PhotoPrism indexes automatically on install and every 3 hours; to index right now, click **🔍 Scan / Index photos** on the App Store PhotoPrism card (progress in a window + task bar), then open PhotoPrism and photos appear in Search/Library. Inside PhotoPrism, Library → Index does the same scan.\n- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).\n- New media not showing? Jellyfin → Dashboard → Scan library; KirraPhotos indexes every 3 hours automatically; for immediate indexing use **🔍 Scan / Index photos** on the App Store KirraPhotos card (or PhotoPrism Library → Index).'), ('vault', 'Files & apps', 'KirraVault (personal passwords)', 'keepass kdbx master password entries', 'Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.\n1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.\n2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.\n3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).\n- Back up the .kdbx file with KirraBackup like any important file.'), ('team-vault', 'Files & apps', 'KirraTeam Vault (shared passwords)', 'vaultwarden organisations collections emergency', 'KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.\n1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).\n2. First time: create your **master password** — SSO proves who you are; the master password encrypts your vault. Never share it.\n3. Create an **Organisation** + collections, invite members, assign who sees what. Admins can manage members and recovery.\n4. Browser/mobile Bitwarden-compatible apps connect to `https://<nas>:8445`.\n- Stuck on login page? See Troubleshooting: login & SSO (cache/redirect).'), ('backup', 'Backup', 'KirraBackup & Sync', 'rclone duplicati urbackup windows encrypted versioned essential eight restore', 'One backup centre combining three upstream engines (credited, never forked): rclone sync/mount to 70+ clouds, Duplicati encrypted deduplicated versioned backup, UrBackup PC file+whole-disk image backup.\n1. Unified job: name, source and destination via 📁 Browse (floating window: pools, mounted shares, home folders and cloud-remote folders — click through, Select this folder; optional new sub-folder name for destination), engine, encryption (rclone crypt remote), retention, schedule - Add, Run, Verify (restore test).\n2. Bundles: install Duplicati/UrBackup from App Store; open via gate front door (HTTPS: Duplicati 8453, UrBackup 8454; HTTP ports are LAN fallback only).\n3. Windows agent: PowerShell download installs rclone, versioned copy + daily Scheduled Task; optional mount K: (WinFsp).\n- Essential Eight: regular scheduled, versioned/encrypted, offline/immutable copy, test restores. 3-2-1: 3 copies, 2 media, 1 off-site.'), ('connect-share', 'Backup', 'Connect another NAS / network share', 'smb nfs sftp webdav mount wizard remote', 'Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).\n1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.\n2. Enter server IP/hostname, username, password → **1️⃣ Test connection** (status shows while testing) → available shares are listed in a window → pick one → **2️⃣ Connect / Mount**. Success shows the /mnt path. No shares listed? Check credentials and that SMB is enabled on that server.\n3. Mount persists across reboots; credentials are stored root-only.\n- Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.'), ('network', 'System', 'Network settings', 'hostname static ip dhcp dns gateway', 'Open **Network** to see interfaces, IP, MAC, DNS and gateway.\n- **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.\n- **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.\n- **After an IP change** KirraNAS repairs itself: on startup and when you open an app it rewrites the old address in app sign-in URLs, recreates those apps, updates SSO redirects and re-issues its certificate for the new IP. No reinstall — open the app from Installed Apps, Continue with KirraNAS (first open may take a few seconds).\n- Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.'), ('services', 'System', 'Services', 'systemd start stop restart enable smbd', "Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).\n- Enable = starts at boot. Restart after config changes if an app asks.\n- Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.\n- Status icons: 🟢 running, 🟠 starting/degraded, 🔴 stopped/failed. Start/Stop/Restart opens a progress window with process status (PID, boot state, memory) or the error + journal. Every task also appears in the bottom task bar — click a row to expand its output. Service keeps failing? Check Logs for that unit."), ('scheduler', 'System', 'Scheduler (tasks & cron)', 'cron schedule script run command', 'Open **Scheduler** to automate jobs.\n1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.\n2. **Run script/command now** tests a command immediately and shows output.\n- Backup jobs scheduled in KirraBackup appear here too.\n- Commands run as root — double-check paths; test manually first.'), ('logs-audit', 'System', 'Logs and Audit Log', 'journalctl search errors audit history', '- **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.\n- **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.\n- Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.'), ('shell', 'System', 'Web Shell', 'terminal command line ssh admin', 'Admin-only terminal in the browser (real shell on the NAS).\n- Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.\n- Use for advanced tasks only — the portal covers normal work safely. Destructive commands (`rm`, `mkfs`, `dd`) have no undo.\n- Prefer SSH from your computer for long jobs; the shell is for quick fixes.'), ('docker', 'System', 'Docker Manager & custom apps', 'containers images logs compose yaml custom', "- **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.\n- **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.\n- SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.\n- Container won't start? Docker logs first — usually port clash or missing volume folder."), ('panels', 'System', 'Alternative panels', 'casaos webmin cosmos dockhand recommended', 'KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):\n- **CasaOS ★ Recommended** (HTTPS port 8447 via KirraNAS proxy; CasaOS itself is HTTP 3868, kept as LAN fallback — never port-forward either): friendly app store for most users.\n- **Webmin** (10000): deep system administration.\n- **Dockhand** (HTTPS 8451 via KirraNAS proxy; HTTP 3000 LAN fallback): Docker management with native **Continue with KirraNAS** login.\n- **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.\nWebmin and CasaOS are systemd services (not Docker) and are enabled to start at boot; their green/red dot reflects the real service + port, and ▶ Start runs systemctl with a progress window showing status or the error. Panels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.'), ('remote-access', 'System', 'Remote Access (from anywhere)', 'tailscale cloudflare tunnel ssl domain ddns vpn', "Settings → 🌐 Remote Access wizard. Safest first:\n1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.\n2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.\n3. **Real SSL:** Let's Encrypt DNS-01 or bring-your-own certificate — removes browser warnings.\n4. **DDNS + port forward:** last resort only, with real SSL + 2FA/passkeys + updates.\nStatus is readable by all users; changes are admin only. Full guide: docs/REMOTE-ACCESS.md in the repo."), ('settings-updates', 'System', 'Settings, updates and about', 'portal port theme version upgrade install', '- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.\n- **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.\n- Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.\n- About shows version, GitHub/releases links and KirraSyncAU credit.'), ('nas-only', 'System', '32-bit NAS-only mode', 'i386 old pc no docker limitations', "On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:\n- **Available:** users, Directory & Domain (Active Directory — Samba AD DC runs natively on 32-bit, no Docker needed), disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.\n- **Hidden:** App Store, bundles, Docker, alternative panels.\nEverything else — including SSO identity for other machines — works the same. Perfect second life for an old PC."), ('trouble-login', 'Troubleshooting', 'Troubleshooting: login problems', 'password locked cache certificate 2fa passkey', "- **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.\n- **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.\n- **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.\n- **Certificate warning:** expected with self-signed on LAN — accept once, or install real SSL (Remote Access).\n- **Page stuck/old:** hard-refresh (Ctrl+Shift+R). KirraNAS login now clears its own cache; one manual clear may be needed after very old versions.\n- **Can't reach portal:** NAS powered? Same network/VPN? Correct IP:8768? Try the IP from the boot banner/console."), ('trouble-sso', 'Troubleshooting', 'Troubleshooting: app sign-in / SSO', 'gate continue kirranas redirect vaultwarden nextcloud 504', "- **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.\n- **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).\n- **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.\n- **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.\n- **SSO broke after IP/domain/port change / invalid_client:** open the app from Installed Apps and choose **Continue with KirraNAS** — KirraNAS re-registers the app login and updates its redirect address automatically. If it persists, reinstall the bundle from the App Store (data kept). Keep the NAS address stable (DHCP reservation) where possible."), ('trouble-storage', 'Troubleshooting', 'Troubleshooting: disks, pools, shares', 'smart failing mount share not visible permission full', "- **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.\n- **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.\n- **Pool not mounted:** Storage → mount; if it refuses, check Logs (disk errors) before forcing anything.\n- **Share not visible/connect fails:** same network, `\\\\\\\\<nas>\\<share>` spelling, KirraNAS username/password (SMB password set at user create/reset), service `smbd` running.\n- **Permission denied:** ACL/share read-only setting; check Users → View ACL on the folder.\n- **Pool full:** File Manager largest folders, empty app trash (Nextcloud), expand pool with larger disks per filesystem rules — backup first."), ('kirranvr', 'Files & apps', 'KirraNVR cameras', 'camera nvr onvif rtsp discover record motion ai frigate', 'KirraNVR finds and records your cameras — no RTSP path hunting, no YAML.\n1. Open **KirraNVR** in the dock → **Discover cameras**. It searches ONVIF, mDNS and your network.\n2. Pick a suggestion (brand + confidence shown), enter the camera username/password, **Test**, then **Add this camera**.\n3. Recording: **Record to** folder via 📁 Browse (a `kirranvr` folder is added under the folder you pick), per camera always/schedule (tap hours)/motion/off and **Quality** — Original copy (~15–25 GB/day), H.265 compressed (~6–14 GB/day) or Web 720p (~3–7 GB/day). Cameras added in the bundle appear here automatically, and saving here syncs to the bundle recording engine (that camera restarts at the new quality within a minute). The top **Default keep days** is only for new cameras — the per-camera **Keep days** overrides it; use **Apply keep-days to all cameras** to set them all at once. Install/open the KirraNVR bundle for live view grid and the recording engine; it opens through the gate with **Continue with KirraNAS** over HTTPS (8448; HTTP 8770 is LAN fallback only).\n4. Playback: in the KirraNVR module or bundle Playback tab, pick camera + date, click a gold timeline bar or a recording to play it in the preview window (prev/next, speed, download). **▶ Play full day** plays continuously across every segment (gaps skipped, moving playhead + day clock, coverage shown). **⚡ Quick summary** makes a timelapse of the whole recorded day — 60× (~24 min), 300× (~5 min) or 900× (~1½ min) — with progress, then plays it and offers ⬇ Export summary (MP4). Motion-only highlights arrive with AI detection (phase 2). Empty failed segments are cleaned up automatically; a recording problem shows on the camera tile with the reason.\n- Motion/person/vehicle AI detection is phase 2 (local, Frigate-style).\n- Safety: only record cameras you own; put cameras on a separate VLAN with no internet where possible; change default camera passwords; never port-forward cameras — use Remote Access.'), ('directory', 'People', 'Directory & Domain (Active Directory)', 'active directory ad domain samba kerberos ldap gpo rsat join windows zentyal', 'KirraNAS can be your Active Directory domain controller (Samba AD DC: DNS, Kerberos, LDAP, Group Policy), managed in the portal — no Windows Server needed. RSAT also works.\n1. Open **Directory** (admin only). Read the warnings: domain/realm and hostname cannot be renamed later; use a subdomain you control (ad.example.com, not .local), static/reserved IP, client DNS pointing to this NAS.\n2. Wizard: domain, NetBIOS name, DNS forwarder, strong Administrator password, type the domain to confirm. Progress shows in the task bar. Existing smb.conf is backed up; local SMB users/shares do not become AD objects automatically.\n3. Manage domain users (create/enable/disable/reset/delete), groups + members, OUs, computers, password policy and DNS records in the portal.\n4. Join Windows: DNS = NAS IP, then join domain ad.example.com as Administrator. Linux workstations: realmd/SSSD; Samba file servers: Winbind.\n5. Group Policy: author in RSAT GPMC on a joined Windows PC; Samba delivers via SYSVOL.\n- Larger sites: run the DC on its own VM/host and join the NAS as member file server (recommended). Keep a local break-glass admin. Back up the domain (samba-tool domain backup) and test restores. Full guide: docs/DIRECTORY.md.'), ('trouble-apps', 'Troubleshooting', 'Troubleshooting: apps and Docker', 'container stopped port logs install failed update', '- **Red dot / stopped:** click ▶ Start on Desktop — a progress window shows each step, live container status, and the exact error + logs with Retry if it fails.\n- **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.\n- **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.\n- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.\n- **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.'), ('pikistudio', 'Files & apps', 'PikiStudio (video editor)', 'video editor pikistudio export import media timeline captions', 'PikiStudio is a free open-source video editor (concept and creation: Arib Mahmud) built into KirraNAS — no Docker, no setup, no separate account, works in NAS-only mode.\n1. Installed Apps → **PikiStudio** → **Continue with KirraNAS** (or open `https://<nas>:8768/apps/pikistudio/` — direct access asks for your KirraNAS login first).\n2. **Import from NAS** (Media tab / NAS button): browse your home, pools, mounts and shares you can access; tap media to add it to the timeline.\n3. **Save project to NAS** and **Export → KirraNAS** save the project file / rendered video to a folder you pick, with progress and the exact saved path shown. Rendering is in your browser by default; in Export you can also pick **KirraNAS engine** (Python/FFmpeg on the NAS, built in, up to 2160p): preflight lists any approximations for you to confirm, then progress/ETA/cancel show while the NAS renders in the background and saves to your chosen folder. Jobs are private to you; browser export always stays available.\n- Normal users see only their own home; share read-only rules are honoured; saved files are owned by you and visible in File Manager/shares.')]
+HELP_TOPICS += [('storage-filesystems', 'Storage', 'Storage & filesystems — every filesystem, safe actions', 'storage filesystem ext4 xfs ntfs exfat vfat f2fs zfs btrfs raid lvm luks smart trim label check resize quota scrub snapshot', '''Storage shows every disk, partition, pool, RAID array, LVM volume, LUKS volume and swap KirraNAS can see.
+**Pools:** btrfs/ZFS with Single, Mirror, RAIDZ1/RAID5, RAIDZ2/RAID6 or RAID10; ext4/xfs/ntfs/exfat are single-disk pools. Creating a pool formats the chosen disks — type the pool name to confirm. Existing ZFS/Btrfs pools can be imported/exported from the pools list (never formats).
+**Filesystem Manager:** capacity + inode use, warnings at 80%/90% full, SMART failures and hot disks. Safe actions per filesystem: **Label**, **Check** (read-only, offline — unmount first), **TRIM** (SSD), **Grow** (grow-only resize to fill the partition), **Defrag** (ext4/xfs/btrfs).
+**Disk Manager:** partition table (GPT/MBR), create/delete partitions, format ext4/ext3/ext2/btrfs/xfs/ntfs/exfat/vfat/f2fs/swap, mount/unmount saved in fstab by UUID, wipe, SMART attributes + short/long tests + schedule, rescan for new disks, spin down idle disks. System, mounted and pool-member targets are refused; destructive actions need typed confirmation. Storage changes are admin only.
+**ZFS Manager:** datasets, zvols, snapshots/clone/rollback, compression/quota/reservation/recordsize/readonly/sync/copies/checksum/dedup, scrub + schedules, autotrim/autoexpand, clear error counts.
+**Btrfs Manager:** subvolumes, snapshots/rollback/replication, compression, quota, scrub/balance + schedules, add/remove/replace disks, convert RAID profile, grow to fill disks.
+**RAID/LVM/LUKS:** discovered and protected from formatting. Creating md RAID/LVM or unlocking LUKS from the portal is roadmap — KirraNAS will not guess at encrypted/array layouts.
+**Not portal buttons on purpose:** filesystem repair, shrink, secure-erase/sanitize and bad-block destructive tests. These can destroy data if interrupted; use a backup + Shell/console with the exact device name. Full matrix: docs/STORAGE.md in the repo.''')]
 HELP_IMAGES = {'getting-started': ('login', 'KirraNAS login page — sign in with your NAS username and password'), 'desktop': ('desktop', 'KirraNAS desktop with widgets, Installed Apps and the dock'), 'users': ('users', 'Users module — accounts, roles and ACL setup'), 'security': ('settings', 'Settings and profile — 2FA, passkeys and security options'), 'pools': ('storage', 'Storage wizard — drag disks into a new pool'), 'zfs-manager': ('storage', 'ZFS Manager — pool health, datasets and snapshots'), 'btrfs-manager': ('storage', 'Btrfs Manager — subvolumes, snapshots and compression'), 'disk-manager': ('storage', 'Disk Manager — partitions, formatting and SMART health'), 'shares': ('shares', 'Shares module — add SMB/NFS shares for Windows, Mac and Linux'), 'acl': ('users', 'ACL setup in Users — per-folder permissions'), 'files': ('files', 'File Manager — drag-and-drop upload, viewer and editor'), 'app-store': ('appstore', 'App Store — zero-config bundles with KirraNAS SSO'), 'gatekeeper': ('gatekeeper', "Sign-in choice — Continue with KirraNAS or the app's own login"), 'kirraoffice': ('kirraoffice', 'Opening KirraOffice — Continue with KirraNAS for SSO'), 'photos-media': ('dashboard', 'Installed Apps on the dashboard — KirraPhotos and Jellyfin'), 'vault': ('vault', 'KirraVault — personal KeePass vault'), 'team-vault': ('gatekeeper', 'KirraTeam Vault sign-in via Continue with KirraNAS'), 'backup': ('backup', 'KirraBackup & Sync — rclone jobs and visual scheduling'), 'connect-share': ('backup', 'Connect a network share wizard in KirraBackup & Sync'), 'network': ('network', 'Network module — interfaces, hostname, static IP/DHCP'), 'services': ('dashboard', 'Dashboard — system status at a glance'), 'scheduler': ('scheduler', 'Scheduler — cron tasks and run-now commands'), 'logs-audit': ('dashboard', 'Dashboard and Audit Log — who did what'), 'shell': ('desktop', 'Web Shell opens from the dock (admin only)'), 'docker': ('appstore', 'App Store and Docker apps'), 'panels': ('dashboard', 'Installed Apps — CasaOS, Webmin, Dockhand, Cosmos'), 'remote-access': ('remote-access', 'Remote Access wizard — Tailscale, Cloudflare, SSL'), 'settings-updates': ('settings', 'Settings — portal port, panels, Remote Access, About'), 'nas-only': ('desktop', 'NAS-only mode desktop — no Docker/App Store on 32-bit'), 'trouble-login': ('login', 'Login page — check username, 2FA code and lockout'), 'trouble-sso': ('gatekeeper', 'Gatekeeper — choose Continue with KirraNAS for SSO'), 'trouble-storage': ('storage', 'Storage — check disks, pools and SMART health'), 'kirranvr': ('dashboard', 'KirraNVR — discover cameras and one-click add'), 'directory': ('users', 'Directory & Domain — Active Directory users, groups and join'), 'trouble-apps': ('help', 'Help guide — searchable troubleshooting topics')}
 def _md_lite(text):
     import re as _re, html as _html
@@ -7830,7 +8400,11 @@ __STORE_BTN__
 <div id=toast></div>
 
 <template id=tpl-storage>
-<h2>Storage Pools <button class=ghost title='Help: how this works' onclick="openHelp('pools')">❓</button></h2><div id=poolList><p class=muted>Loading pools…</p></div><div id=importPools></div><div id=zfsMgr></div><div id=btrfsMgr></div>
+<h2>Storage & Filesystems <button class=ghost title='Help: how this works' onclick="openHelp('pools')">❓</button></h2><div id=storageWarn></div><div id=poolList><p class=muted>Loading pools…</p></div><div id=importPools></div><div id=zfsMgr></div><div id=btrfsMgr></div>
+<h2>Filesystem Manager — every filesystem</h2>
+<p class=muted>All disks, partitions, RAID, LVM, LUKS and swap KirraNAS can see, with capacity, inodes and safe actions per filesystem: label, read-only check (offline), TRIM, grow-only resize and defrag where supported. Repair, shrink and secure-erase are deliberately not portal buttons — see Help → Storage.</p>
+<p><button class=ghost id=storageRefresh>↻ Refresh filesystems</button> <button class=ghost id=diskRescan>🔎 Rescan disks (new disk not showing?)</button></p>
+<div id=fsMgr><p class=muted>Loading filesystems…</p></div><div id=blockLayers></div>
 <h2>Create a Pool — guided</h2>
 <p class=muted>Step 1: drag disks into the pool (or tap to select). Disks already in use are marked and cannot be selected. Step 2: choose filesystem + protection. Step 3: name it and confirm. <b>Creating a pool formats the selected disks.</b></p>
 <div class=wizgrid>
@@ -7840,12 +8414,13 @@ __STORE_BTN__
 </div>
 <form class=inline id=poolForm>
 <input name=pool placeholder="Pool name e.g. tank" required>
-<select name=fs id=fsSel><option value=btrfs>btrfs — snapshots, flexible RAID</option><option value=zfs>ZFS — checksums, raidz</option><option value=ext4>ext4 — simple single disk</option></select>
+<select name=fs id=fsSel><option value=btrfs>btrfs — snapshots, flexible RAID</option><option value=zfs>ZFS — checksums, raidz</option><option value=ext4>ext4 — simple single disk</option><option value=xfs>xfs — large files, single disk</option><option value=ntfs>ntfs — Windows compatible, single disk</option><option value=exfat>exfat — removable/Windows, single disk</option></select>
 <select name=raid id=raidSel>
 <option value=single>Single — no protection</option>
 <option value=mirror>Mirror (RAID1) — 2+ disks, survives 1 failure</option>
 <option value=raidz1>RAIDZ1/RAID5 — 3+ disks, survives 1 failure</option>
-<option value=raid10>RAID10 — 4+ disks, survives 1 per pair</option></select>
+<option value=raidz2>RAIDZ2/RAID6 — 4+ disks, survives 2 failures</option>
+<option value=raid10>RAID10 — even disks, 4+, survives 1 per pair</option></select>
 <input name=mountpoint placeholder="Mount point (default /srv/poolname)">
 <input name=confirm placeholder="Type pool name to confirm format" required>
 <button>Create pool (formats selected disks)</button></form>
@@ -7853,15 +8428,20 @@ __STORE_BTN__
 <div class=bar style="height:18px"><div id=poolBar style="width:0%;height:100%"></div></div>
 <p class=muted id=poolStage>Starting…</p></div>
 <div id=poolMsg></div>
-<p class=muted>Guide: Mirror = safest for 2 disks (usable = smallest disk). RAIDZ1/RAID5 = usable ≈ (disks−1) × smallest. RAID10 = usable ≈ half. Single = full size, no protection if the disk dies.</p>
+<p class=muted>Guide: Mirror = safest for 2 disks (usable = smallest disk). RAIDZ1/RAID5 = usable ≈ (disks−1) × smallest. RAIDZ2/RAID6 = usable ≈ (disks−2) × smallest. RAID10 = usable ≈ half. Single = full size, no protection if the disk dies. ext4/xfs/ntfs/exfat pools are single-disk only — use btrfs/ZFS for RAID.</p>
 <h2>Disk Manager</h2>
-<p class=muted>Partitions, formatting, wiping, mount/unmount and health — everything in one place. System disk is protected.</p>
+<p class=muted>Partitions, formatting, wiping, mount/unmount, SMART tests and health — everything in one place. System disk and mounted/pool-member targets are protected; destructive actions need typed confirmation.</p>
 <p><select id=dmDisk></select> <button class=ghost id=dmRefresh>Refresh</button></p>
 <div id=dmHead></div><div id=dmBar></div>
 <table><tr><th>Partition</th><th>Size</th><th>Filesystem</th><th>Label</th><th>Mount</th><th>Actions</th></tr>
 <tbody id=dmParts></tbody></table>
 <div class=btnrow>
 <button class=ghost id=dmPartCreate>➕ Create partition</button>
+<button class=ghost id=dmPartTable>🗂️ New partition table (GPT/MBR)</button>
+<button class=ghost id=dmSmartShort>🩺 SMART short test</button>
+<button class=ghost id=dmSmartLong>🩺 SMART long test</button>
+<button class=ghost id=dmSmartSched>⏰ SMART test schedule</button>
+<button class=ghost id=dmStandby>💤 Spin down (idle disk)</button>
 <button class=ghost id=dmWipe>🧹 Wipe whole disk</button>
 </div>
 <div id=dmMsg></div>
@@ -8956,6 +9536,49 @@ async function initStorage(root){
  q('#diskCards').ondragover=e=>e.preventDefault();
  q('#diskCards').ondrop=e=>{e.preventDefault();selected.delete(e.dataTransfer.getData('text/plain'));render();};
  q('#raidSel').onchange=summary; q('#fsSel').onchange=summary;
+ async function loadStorageOverview(){
+  const el=q('#fsMgr'); if(!el)return;
+  const z=await(await fetch('/api/storage')).json();
+  q('#storageWarn').innerHTML=(z.warnings||[]).map(w=>`<div class=vcard style="border-color:${w.level==='critical'?'#ff8fa3':'#e8b64c'}"><b>${w.level==='critical'?'🔴':'🟠'} ${esc(w.text)}</b></div>`).join('');
+  const actBtn=(f,a,label)=>f.capabilities.includes(a)?`<button class=ghost onclick="fsAct('${esc(f.name)}','${a}')">${label}</button> `:'';
+  el.innerHTML='<table><tr><th>Device</th><th>Type</th><th>Filesystem</th><th>Label</th><th>Size</th><th>Used</th><th>Mount</th><th>Safe actions</th></tr>'+
+   (z.filesystems||[]).map(f=>`<tr><td>/dev/${esc(f.name)}${f.removable?' 🔌':''}</td><td>${esc(f.type)}</td><td>${esc(f.fstype||'—')}</td><td>${esc(f.label||'')}</td><td>${esc(f.size)}</td><td>${f.pct!=null?f.pct+'%'+(f.inode_pct!=null?' · inodes '+f.inode_pct+'%':''):'—'}</td><td>${esc(f.mountpoint||'—')}</td><td>`+
+    actBtn(f,'label','Label')+actBtn(f,'check','Check')+actBtn(f,'trim','TRIM')+actBtn(f,'resize-grow','Grow')+actBtn(f,'defrag','Defrag')+
+    (f.capabilities.includes('discovery')?'<span class=muted>discovery only</span>':'')+'</td></tr>').join('')+'</table>';
+  const missing=Object.entries(z.tools||{}).filter(([t,ok])=>!ok);
+  q('#blockLayers').innerHTML=
+   `<div class=vcard><b>🧩 RAID / LVM / LUKS / Swap</b>${kv([
+     ['md RAID arrays',esc((z.raid.arrays||[]).map(a=>a.name+' '+a.level).join(', ')||'none detected')],
+     ['LVM',esc(((z.lvm.vgs||[]).length)+' volume group(s), '+((z.lvm.lvs||[]).length)+' logical volume(s)')],
+     ['LUKS encrypted',esc((z.luks||[]).map(x=>'/dev/'+x.name).join(', ')||'none detected')],
+     ['Swap',esc((z.swap||[]).map(x=>x.name+' '+x.size).join(', ')||'none active')],
+     ['Missing tools',esc(missing.length?missing.map(([t])=>t+' ('+z.tool_packages[t]+')').join(', '):'none — all storage tools installed')]])}
+    <p class=muted>RAID/LVM/LUKS are discovered and protected from formatting here. Creating or unlocking them is not a portal button yet — see Help → Storage for the safe roadmap.</p></div>`;
+ }
+ window.fsAct=async(name,a)=>{
+  let data={action:a,partition:name};
+  if(a==='label'){
+   const v=await kirraDialog({title:'Label /dev/'+name,icon:'🏷️',okLabel:'Set label',
+    explain:'Sets the filesystem label shown in Disk Manager and used by fstab LABEL= mounts. Some filesystems must be unmounted first — KirraNAS will tell you.',
+    fields:[{name:'label',label:'New label',required:true,help:'Short name, e.g. backup. Length limits depend on the filesystem.'}]});
+   if(!v)return; data.label=v.label;
+  }else if(a==='resize-grow'){
+   const v=await kirraDialog({title:'Grow filesystem /dev/'+name,icon:'📈',danger:true,okLabel:'Grow filesystem',
+    explain:'Grows the filesystem to fill its partition (after enlarging the partition or replacing with a bigger disk). Grow-only — KirraNAS never shrinks. Type the device name to confirm.',
+    fields:[{name:'confirm',label:'Type the device name to confirm',match:name,placeholder:name}]});
+   if(!v)return; data.confirm=v.confirm;
+  }else if(a==='check'){
+   if(!await kirraConfirm('Read-only check /dev/'+name+'?','The filesystem must be unmounted. This checks only — it never repairs or changes anything.','Check (read-only)',false,'🩺'))return;
+  }
+  const r=await post('/api/disks/action',data);
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+  loadStorageOverview(); loadPools();
+ };
+ q('#storageRefresh').onclick=loadStorageOverview;
+ q('#diskRescan').onclick=async()=>{const r=await post('/api/disks/action',{action:'rescan'});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';
+  disks=await(await fetch('/api/disks')).json();render();dmLoad();loadStorageOverview();};
+ loadStorageOverview();
  async function loadPools(){
   const pools=await(await fetch('/api/pools')).json();
   q('#poolList').innerHTML=pools.length?pools.map(p=>
@@ -8967,6 +9590,7 @@ async function initStorage(root){
    ` <button class=ghost onclick="poolMaint('${esc(p.name)}','status')">Status</button>`+
    ` <button class=ghost onclick="poolMaint('${esc(p.name)}','scrub')">Scrub</button>`+
    (p.fs==='btrfs'?` <button class=ghost onclick="poolMaint('${esc(p.name)}','balance')">Balance</button>`:'')+
+   (['ext4','xfs','ntfs','exfat','vfat','f2fs'].includes(p.fs)?` <button class=ghost onclick="poolMaint('${esc(p.name)}','trim')">TRIM</button>`:'')+
    ((p.fs==='zfs'||p.fs==='btrfs')?` <button class=ghost onclick="poolExport('${esc(p.name)}','${esc(p.fs)}')">📤 Export pool</button>`:'')+
    ` <button class=ghost style="color:#ff8fa3" onclick="poolDestroy('${esc(p.name)}')">Destroy pool</button></div>`).join('')
    :'<p class=muted>No pools created yet.</p>';
@@ -8976,9 +9600,9 @@ async function initStorage(root){
   const z=await(await fetch('/api/zfs')).json(); const el=q('#zfsMgr'); if(!el)return;
   if(!z.pools.length){el.innerHTML='';return;}
   el.innerHTML='<h3>🗄️ ZFS Manager — health, datasets & snapshots</h3>'+
-   z.pools.map(p=>`<div class=vcard><div class=donutwrap>${donutSvg(parseFloat(p.cap)||0)}<div style="flex:1;min-width:220px"><div class=vhead><b>🗄️ ${esc(p.name)}</b>${healthBadge(p.health)}${badge('frag '+esc(p.frag),'info')}</div>${capBar(parseFloat(p.alloc)*({K:1e3,M:1e6,G:1e9,T:1e12}[p.alloc.slice(-1)]||1),parseFloat(p.size)*({K:1e3,M:1e6,G:1e9,T:1e12}[p.size.slice(-1)]||1))}<div class=muted>${esc(p.scan)}<br>${esc(p.errors)}</div></div></div>Scrub schedule: <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button></div>`).join('')+
-   '<h4>Datasets</h4>'+z.datasets.map(d=>`<div class=vcard><div class=vhead><b>📂 ${esc(d.name)}</b>${badge(esc(d.compression),'info')}</div>${kv([['Used',esc(d.used)],['Available',esc(d.avail)],['Mount',esc(d.mountpoint)],['Quota',esc(d.quota)],['Recordsize',esc(d.recordsize)],['atime',esc(d.atime)]])}<button class=ghost onclick="zfsSnap('${esc(d.name)}')">📸 Snapshot now</button> <button class=ghost onclick="zfsProps('${esc(d.name)}')">Properties</button> <button class=ghost onclick="zfsSnapSched('${esc(d.name)}')">Snapshot schedule</button></div>`).join('')+
-   `<p><input id=newDs placeholder="tank/photos" size=24> <button class=ghost onclick="zfsAct({action:'dataset-create',dataset:document.getElementById('newDs').value})">Create dataset</button></p>`+
+   z.pools.map(p=>`<div class=vcard><div class=donutwrap>${donutSvg(parseFloat(p.cap)||0)}<div style="flex:1;min-width:220px"><div class=vhead><b>🗄️ ${esc(p.name)}</b>${healthBadge(p.health)}${badge('frag '+esc(p.frag),'info')}</div>${capBar(parseFloat(p.alloc)*({K:1e3,M:1e6,G:1e9,T:1e12}[p.alloc.slice(-1)]||1),parseFloat(p.size)*({K:1e3,M:1e6,G:1e9,T:1e12}[p.size.slice(-1)]||1))}<div class=muted>${esc(p.scan)}<br>${esc(p.errors)}</div></div></div><button class=ghost onclick="zfsAct({action:'pool-props',pool:'${esc(p.name)}',autotrim:'on',autoexpand:'on'})">Enable autotrim + autoexpand</button> <button class=ghost onclick="zfsClear('${esc(p.name)}')">Clear error counts</button><br>Scrub schedule: <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="zfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button></div>`).join('')+
+   '<h4>Datasets</h4>'+z.datasets.map(d=>`<div class=vcard><div class=vhead><b>📂 ${esc(d.name)}</b>${badge(esc(d.compression),'info')}</div>${kv([['Used',esc(d.used)],['Available',esc(d.avail)],['Mount',esc(d.mountpoint)],['Quota',esc(d.quota)],['Recordsize',esc(d.recordsize)],['atime',esc(d.atime)]])}<button class=ghost onclick="zfsSnap('${esc(d.name)}')">📸 Snapshot now</button> <button class=ghost onclick="zfsProps('${esc(d.name)}')">Properties</button> <button class=ghost onclick="zfsSnapSched('${esc(d.name)}')">Snapshot schedule</button> <button class=ghost onclick="zfsRename('${esc(d.name)}')">Rename</button> <button class=ghost style="color:#ff8fa3" onclick="zfsDestroyDs('${esc(d.name)}')">Destroy dataset</button></div>`).join('')+
+   `<p><input id=newDs placeholder="tank/photos" size=24> <button class=ghost onclick="zfsAct({action:'dataset-create',dataset:document.getElementById('newDs').value})">Create dataset</button> <button class=ghost onclick="zfsZvol()">Create zvol (block device)</button></p>`+
    '<h4>Snapshots</h4>'+(z.snapshots.length?z.snapshots.map(sn=>`<div class=poolcard><b>${esc(sn.name)}</b> · used ${esc(sn.used)} · ${esc(sn.creation)}<br><button class=ghost onclick="zfsClone('${esc(sn.name)}')">Clone</button> <button class=ghost onclick="zfsConfirm('snapshot-rollback','${esc(sn.name)}')">Rollback</button> <button class=ghost style="color:#ff8fa3" onclick="zfsConfirm('snapshot-destroy','${esc(sn.name)}')">Destroy</button></div>`).join(''):'<p class=muted>No snapshots yet.</p>');
  }
  window.zfsAct=async data=>{const r=await post('/api/zfs/action',data);q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';loadZfs();};
@@ -9015,6 +9639,10 @@ async function initStorage(root){
             :('Permanently deletes snapshot '+sn+'. The live dataset is not touched, but you lose this restore point. Type the full snapshot name to confirm.'),
   fields:[{name:'confirm',label:'Type the full snapshot name to confirm',match:sn,placeholder:sn}]});
  if(v)zfsAct({action:a,snapshot:sn,confirm:v.confirm});};
+ window.zfsClear=async pool=>{const v=await kirraDialog({title:'Clear error counts — '+pool,icon:'🗄️',danger:true,okLabel:'Clear errors',explain:'Resets ZFS error counters after you have fixed the cause (replaced disk, cable). It does not repair data — run a scrub after. Type the pool name to confirm.',fields:[{name:'confirm',label:'Type the pool name to confirm',match:pool,placeholder:pool}]});if(v)zfsAct({action:'clear-errors',pool:pool,confirm:v.confirm});};
+ window.zfsRename=async ds=>{const v=await kirraDialog({title:'Rename dataset '+ds,icon:'📂',okLabel:'Rename',explain:'Renames the dataset (mountpoint follows). Shares/apps using the old path need updating.',fields:[{name:'target',label:'New dataset name',required:true,placeholder:'tank/photos-2026'}]});if(v)zfsAct({action:'dataset-rename',dataset:ds,target:v.target});};
+ window.zfsDestroyDs=async ds=>{const v=await kirraDialog({title:'Destroy dataset '+ds,icon:'📂',danger:true,okLabel:'Destroy dataset',explain:'Permanently destroys this dataset and all its snapshots. Type the full dataset name to confirm.',fields:[{name:'confirm',label:'Type the dataset name to confirm',match:ds,placeholder:ds}]});if(v)zfsAct({action:'dataset-destroy',dataset:ds,confirm:v.confirm});};
+ window.zfsZvol=async()=>{const v=await kirraDialog({title:'Create zvol',icon:'💽',okLabel:'Create zvol',explain:'A zvol is a block device inside the pool (for VMs/iSCSI). It reserves space as it fills.',fields:[{name:'dataset',label:'Zvol name',required:true,placeholder:'tank/vm-disk1'},{name:'size',label:'Size',required:true,placeholder:'100G',help:'e.g. 100G or 2T.'}]});if(v)zfsAct({action:'zvol-create',dataset:v.dataset,size:v.size});};
  loadZfs();
 
  async function loadImportable(){
@@ -9048,7 +9676,7 @@ async function initStorage(root){
   const z=await(await fetch('/api/btrfs')).json(); const el=q('#btrfsMgr'); if(!el)return;
   if(!z.pools.length){el.innerHTML='';return;}
   el.innerHTML='<h3>🌿 Btrfs Manager — subvolumes, snapshots & compression</h3>'+
-   z.pools.map(p=>`<div class=vcard><div class=donutwrap>${p.total_bytes?donutSvg(p.pct):''}<div style="flex:1;min-width:240px"><div class=vhead><b>🌿 ${esc(p.name)}</b>${badge('btrfs','ok')}${badge(esc(p.compression),'info')}${(p.scrub_state||'').includes('no errors')?badge('🟢 scrub clean','ok'):badge('🟠 scrub','warn')}</div><div class=muted>${esc(p.mountpoint)}${p.device_list&&p.device_list.length?' · '+p.device_list.map(esc).join(', '):''}</div>${p.total_bytes?capBar(p.used_bytes,p.total_bytes):''}</div></div>${kv([['Scrub',esc(p.scrub_state||'—')],['Balance',esc(p.balance_state||'—')],['Compression',esc(p.compression)],['Devices',esc((p.device_list||[]).join(', ')||'—')]])}<details class=raw><summary>Technical details</summary><pre>${esc(p.usage)}\nScrub: ${esc(p.scrub)}\nBalance: ${esc(p.balance)}\nQuota: ${esc(p.quota)}\n${esc(p.dedup)}</pre></details>Scrub schedule: <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button> Balance schedule: <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button><br><button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-add')">Add disk</button> <button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-remove')">Remove disk</button> <button class=ghost onclick="btrfsReplace('${esc(p.name)}')">Replace disk</button></div>`).join('')+
+   z.pools.map(p=>`<div class=vcard><div class=donutwrap>${p.total_bytes?donutSvg(p.pct):''}<div style="flex:1;min-width:240px"><div class=vhead><b>🌿 ${esc(p.name)}</b>${badge('btrfs','ok')}${badge(esc(p.compression),'info')}${(p.scrub_state||'').includes('no errors')?badge('🟢 scrub clean','ok'):badge('🟠 scrub','warn')}</div><div class=muted>${esc(p.mountpoint)}${p.device_list&&p.device_list.length?' · '+p.device_list.map(esc).join(', '):''}</div>${p.total_bytes?capBar(p.used_bytes,p.total_bytes):''}</div></div>${kv([['Scrub',esc(p.scrub_state||'—')],['Balance',esc(p.balance_state||'—')],['Compression',esc(p.compression)],['Devices',esc((p.device_list||[]).join(', ')||'—')]])}<details class=raw><summary>Technical details</summary><pre>${esc(p.usage)}\nScrub: ${esc(p.scrub)}\nBalance: ${esc(p.balance)}\nQuota: ${esc(p.quota)}\n${esc(p.dedup)}</pre></details>Scrub schedule: <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'weekly'})">Weekly</button> <button class=ghost onclick="btrfsAct({action:'scrub-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button> Balance schedule: <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'monthly'})">Monthly</button> <button class=ghost onclick="btrfsAct({action:'balance-schedule',pool:'${esc(p.name)}',schedule:'off'})">Off</button><br><button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-add')">Add disk</button> <button class=ghost onclick="btrfsDevice('${esc(p.name)}','device-remove')">Remove disk</button> <button class=ghost onclick="btrfsReplace('${esc(p.name)}')">Replace disk</button> <button class=ghost onclick="btrfsConvert('${esc(p.name)}')">Convert RAID profile</button> <button class=ghost onclick="btrfsAct({action:'resize-max',pool:'${esc(p.name)}'})">Grow to fill disks</button> <button class=ghost onclick="btrfsAct({action:'scrub-cancel',pool:'${esc(p.name)}'})">Cancel scrub</button></div>`).join('')+
    '<h4>Subvolumes & snapshots</h4>'+(z.subvolumes.length?z.subvolumes.map(s=>`<div class=poolcard><b>${esc(s.path)}</b> ${s.readonly?'📸 snapshot (readonly)':'subvolume'}<br>`+(s.readonly?`<button class=ghost onclick="btrfsRollback('${esc(s.path)}')">Rollback</button> <button class=ghost onclick="btrfsSend('${esc(s.path)}')">Replicate (send/receive)</button>`:`<button class=ghost onclick="btrfsSnap('${esc(s.path)}')">📸 Snapshot now</button> <button class=ghost onclick="btrfsProps('${esc(s.path)}')">Compression</button> <button class=ghost onclick="btrfsQuota('${esc(s.path)}')">Quota</button> <button class=ghost onclick="btrfsSnapSched('${esc(s.path)}')">Snapshot schedule</button>`)+` <button class=ghost style="color:#ff8fa3" onclick="btrfsDelete('${esc(s.path)}')">Delete</button></div>`).join(''):'<p class=muted>No subvolumes yet — create one below (e.g. photos, documents) to snapshot them separately.</p>')+
    `<p><input id=newSub placeholder="/srv/tank/photos" size=28> <button class=ghost onclick="btrfsAct({action:'subvolume-create',path:document.getElementById('newSub').value})">Create subvolume</button></p>`;
  }
@@ -9099,6 +9727,7 @@ async function initStorage(root){
  if(!v)return;
  if(v.confirm!==v.disk){await kirraAlert('Disk name does not match','The confirmation does not match the new disk name, so nothing was changed.','⚠️');return;}
  btrfsAct({action:'device-replace',pool:pool,old:v.old,disk:v.disk,confirm:v.confirm});};
+ window.btrfsConvert=async pool=>{const v=await kirraDialog({title:'Convert RAID profile — '+pool,icon:'🌿',danger:true,okLabel:'Convert (balance)',explain:'Rewrites data/metadata to the new profile with a balance. The pool stays online but slower during conversion. Type the pool name to confirm.',fields:[{name:'profile',label:'New profile',type:'select',value:'raid1',options:[['raid1','RAID1 mirror','Survives 1 disk failure.'],['raid10','RAID10','Speed + mirror, 4+ disks.'],['single','Single','No protection, full space.'],['raid5','RAID5','Parity, survives 1 failure (btrfs RAID5/6 write-hole caution).'],['raid6','RAID6','Parity, survives 2 failures (same caution).']]},{name:'confirm',label:'Type the pool name to confirm',match:pool,placeholder:pool}]});if(v)btrfsAct({action:'balance-convert',pool:pool,profile:v.profile,confirm:v.confirm});};
  loadBtrfs();
  window.poolAction=async(name,action)=>{const un=action==='unmount';if(await kirraConfirm((un?'Unmount':'Mount')+' pool '+name+'?',un?'Files on this pool become unavailable to shares and apps until you mount it again. Data is not touched.':'Makes the pool available again under /srv/'+name+'.',un?'Unmount':'Mount',un,'🗄️')){await post('/api/pools/'+name+'/'+action,{});loadPools();}};
  window.poolMaint=async(name,action)=>{const r=await post('/api/pools/maintenance',{pool:name,action});
@@ -9135,7 +9764,7 @@ async function initStorage(root){
   const name=sel.value; if(!name)return;
   const det=await(await fetch('/api/disks/'+name)).json();
   const diskMeta=disks.find(d=>d.name===name)||{};
-  q('#dmHead').innerHTML=`<div class=vcard><div class=vhead><b>${(det.rota??diskMeta.rota)?'💽':'⚡'} ${esc(det.model||diskMeta.model||'/dev/'+name)}</b>${badge(esc(det.size||diskMeta.size||''),'info')}${healthBadge(det.smart&&det.smart.health)}${det.smart&&det.smart.temp_c?badge(det.smart.temp_c+'°C','info'):''}</div>${kv([['Brand',esc(det.brand||diskMeta.brand||'—')],['Serial',esc(det.serial||diskMeta.serial||'—')],['Firmware',esc(det.firmware||diskMeta.firmware||'—')],['Interface',esc(((det.tran||diskMeta.tran||'')+'').toUpperCase()||'—')],['Type',(det.rota??diskMeta.rota)?'HDD':'SSD'],['Powered on',det.smart&&det.smart.power_on_hours?det.smart.power_on_hours+' hours':'—']])}</div>`;
+  q('#dmHead').innerHTML=`<div class=vcard><div class=vhead><b>${(det.rota??diskMeta.rota)?'💽':'⚡'} ${esc(det.model||diskMeta.model||'/dev/'+name)}</b>${badge(esc(det.size||diskMeta.size||''),'info')}${healthBadge(det.smart&&det.smart.health)}${det.smart&&det.smart.temp_c?badge(det.smart.temp_c+'°C','info'):''}</div>${kv([['Brand',esc(det.brand||diskMeta.brand||'—')],['Serial',esc(det.serial||diskMeta.serial||'—')],['Firmware',esc(det.firmware||diskMeta.firmware||'—')],['Interface',esc(((det.tran||diskMeta.tran||'')+'').toUpperCase()||'—')],['Type',(det.rota??diskMeta.rota)?'HDD':'SSD'],['Powered on',det.smart&&det.smart.power_on_hours?det.smart.power_on_hours+' hours':'—'],['SMART test',esc((det.smart&&det.smart.selftest)||'—')],['NVMe wear',det.smart&&det.smart.wear_pct!=null?det.smart.wear_pct+'% used':'—']])}${det.smart&&det.smart.attributes&&det.smart.attributes.length?`<details class=raw><summary>SMART attributes</summary><pre>${det.smart.attributes.map(a=>esc(a.name)+'  value='+esc(a.value)+'  raw='+esc(a.raw)).join('\n')}</pre></details>`:''}</div>`;
   const cols=['#7c5cff','#e8b64c','#2ec4b6','#ef476f','#4cc9f0','#90be6d','#f9844a'];
   const total=det.size_bytes||diskMeta.size_bytes||(det.partitions||[]).reduce((a,x)=>a+(x.size_bytes||0),0);
   const usedParts=(det.partitions||[]).reduce((a,x)=>a+(x.size_bytes||0),0);
@@ -9145,31 +9774,44 @@ async function initStorage(root){
    `<button class=ghost data-fmt="${esc(pt.name)}">Format</button> `+
    (pt.mountpoint?`<button class=ghost data-um="${esc(pt.name)}">Unmount</button>`
                  :`<button class=ghost data-m="${esc(pt.name)}">Mount</button>`)+
+   ` <button class=ghost data-lbl="${esc(pt.name)}">Label</button>`+
    ` <button class=ghost data-chk="${esc(pt.name)}">Check</button>`+
    ` <button class=ghost style="color:#ff8fa3" data-del="${esc(pt.name)}">Delete</button></td></tr>`).join('')
    :'<tr><td colspan=6 class=muted>No partitions — whole-disk filesystem or empty. Create a partition or use it in a pool above.</td></tr>';
   const act=async(data)=>{const r=await post('/api/disks/action',data);
    q('#dmMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
-   disks=await(await fetch('/api/disks')).json();render();dmLoad();loadPools();};
+   disks=await(await fetch('/api/disks')).json();render();dmLoad();loadPools();loadStorageOverview();};
   root.querySelectorAll('[data-fmt]').forEach(b=>b.onclick=async()=>{
    const v=await kirraDialog({title:'Format /dev/'+b.dataset.fmt,icon:'💽',danger:true,okLabel:'Format partition',
-    explain:'Formatting erases everything on this partition. Choose a filesystem: ext4/btrfs/xfs for Linux/NAS use, ntfs/vfat for sharing with Windows.',
+    explain:'Formatting erases everything on this partition. ext4/btrfs/xfs for Linux/NAS use, ntfs/exfat/vfat for sharing with Windows. Type the partition name to confirm.',
     fields:[{name:'fs',label:'Filesystem',type:'select',value:'ext4',options:[
       ['ext4','ext4 — simple, reliable','Best for a single data partition.'],
       ['btrfs','btrfs — snapshots + compression','Use if you want snapshots/compression on this partition.'],
       ['xfs','xfs — large files','Fast with very large files.'],
       ['ntfs','ntfs — Windows compatible','For disks moved between NAS and Windows PCs.'],
-      ['vfat','vfat — universal (USB)','Works everywhere, but 4 GB max file size.']]},
-     {name:'label',label:'Label (optional)',placeholder:'e.g. backup'}]});
-   if(v)act({action:'format',partition:b.dataset.fmt,fs:v.fs,label:v.label});});
+      ['exfat','exfat — Windows + large files','Best for removable disks shared with Windows/Mac.'],
+      ['vfat','vfat — universal (USB)','Works everywhere, but 4 GB max file size.'],
+      ['f2fs','f2fs — flash/SD','For SD cards and flash media.'],
+      ['swap','swap — Linux swap','Virtual memory partition.']]},
+     {name:'label',label:'Label (optional)',placeholder:'e.g. backup'},
+     {name:'confirm',label:'Type the partition name to confirm',match:b.dataset.fmt,placeholder:b.dataset.fmt}]});
+   if(v)act({action:'format',partition:b.dataset.fmt,fs:v.fs,label:v.label,confirm:v.confirm});});
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
-   if(await kirraConfirm('Delete partition /dev/'+b.dataset.del+'?','The partition and everything on it is removed. The space becomes unallocated. This cannot be undone.','Delete partition',true,'💽'))
-    act({action:'partition-delete',disk:name,partition:b.dataset.del});});
+   const v=await kirraDialog({title:'Delete partition /dev/'+b.dataset.del,icon:'💽',danger:true,okLabel:'Delete partition',
+    explain:'The partition and everything on it is removed. The space becomes unallocated. This cannot be undone. Type the partition name to confirm.',
+    fields:[{name:'confirm',label:'Type the partition name to confirm',match:b.dataset.del,placeholder:b.dataset.del}]});
+   if(v)act({action:'partition-delete',disk:name,partition:b.dataset.del,confirm:v.confirm});});
+  root.querySelectorAll('[data-lbl]').forEach(b=>b.onclick=async()=>{
+   const v=await kirraDialog({title:'Label /dev/'+b.dataset.lbl,icon:'🏷️',okLabel:'Set label',
+    explain:'Sets the filesystem label. Some filesystems must be unmounted first.',
+    fields:[{name:'label',label:'New label',required:true,placeholder:'e.g. backup'}]});
+   if(v)act({action:'label',partition:b.dataset.lbl,label:v.label});});
   root.querySelectorAll('[data-m]').forEach(b=>b.onclick=async()=>{
    const v=await kirraDialog({title:'Mount /dev/'+b.dataset.m,icon:'💽',okLabel:'Mount',
-    explain:'Makes this partition available at a folder. The mount is saved and returns after reboot.',
-    fields:[{name:'mountpoint',label:'Mount point',value:'/mnt/'+b.dataset.m,required:true,help:'Folder path, e.g. /mnt/backup.'}]});
-   if(v)act({action:'mount',partition:b.dataset.m,mountpoint:v.mountpoint});});
+    explain:'Makes this partition available at a folder. Saved in /etc/fstab by UUID and returns after reboot (nofail, so a missing USB disk never blocks boot).',
+    fields:[{name:'mountpoint',label:'Mount point',value:'/mnt/'+b.dataset.m,required:true,help:'Folder path, e.g. /mnt/backup.'},
+            {name:'ro',label:'Read-only mount',type:'select',value:'0',options:[['0','Read/write','Normal use.'],['1','Read-only','Protects the filesystem from changes.']]}]});
+   if(v)act({action:'mount',partition:b.dataset.m,mountpoint:v.mountpoint,ro:v.ro});});
   root.querySelectorAll('[data-um]').forEach(b=>b.onclick=()=>act({action:'unmount',partition:b.dataset.um}));
   root.querySelectorAll('[data-chk]').forEach(b=>b.onclick=()=>act({action:'check',partition:b.dataset.chk}));
   q('#dmPartCreate').onclick=async()=>{
@@ -9177,6 +9819,20 @@ async function initStorage(root){
     explain:'Carves a new partition from the unallocated space. Format it afterwards to use it.',
     fields:[{name:'size_gb',label:'Size in GB',type:'number',value:'0',min:0,help:'0 = use all remaining space.'}]});
    if(v)act({action:'partition-create',disk:name,size_gb:v.size_gb||'0'});};
+  q('#dmPartTable').onclick=async()=>{
+   const v=await kirraDialog({title:'New partition table on /dev/'+name,icon:'🗂️',danger:true,okLabel:'Create partition table',
+    explain:'Erases ALL partitions on this disk and starts fresh. GPT is recommended (disks over 2 TB, modern systems); MBR only for very old BIOS machines. Type the disk name to confirm.',
+    fields:[{name:'table',label:'Partition table',type:'select',value:'gpt',options:[['gpt','GPT — recommended','Modern, supports large disks.'],['mbr','MBR — legacy','Old BIOS only, 2 TB limit.']]},
+            {name:'confirm',label:'Type the disk name to confirm',match:name,placeholder:name}]});
+   if(v)act({action:'partition-table',disk:name,table:v.table,confirm:v.confirm});};
+  q('#dmSmartShort').onclick=()=>act({action:'smart-test',disk:name,kind:'short'});
+  q('#dmSmartLong').onclick=async()=>{if(await kirraConfirm('SMART long test /dev/'+name+'?','Reads the whole disk surface in the background (hours on large disks). The disk stays usable, a bit slower.','Start long test',false,'🩺'))act({action:'smart-test',disk:name,kind:'long'});};
+  q('#dmSmartSched').onclick=async()=>{
+   const v=await kirraDialog({title:'SMART test schedule — /dev/'+name,icon:'⏰',okLabel:'Save schedule',
+    explain:'Weekly runs a short test; monthly runs a long surface test. Results show in Disk Manager SMART test line.',
+    fields:[{name:'schedule',label:'Schedule',type:'select',value:'weekly',options:[['weekly','Weekly short test','Recommended.'],['monthly','Monthly long test','Thorough surface scan.'],['off','Off','No scheduled tests.']]}]});
+   if(v)act({action:'smart-schedule',disk:name,schedule:v.schedule});};
+  q('#dmStandby').onclick=async()=>{if(await kirraConfirm('Spin down /dev/'+name+'?','Only for idle, unmounted disks. It spins up again on next access.','Spin down',false,'💤'))act({action:'standby',disk:name});};
   q('#dmWipe').onclick=async()=>{
    const v=await kirraDialog({title:'Wipe whole disk /dev/'+name,icon:'💽',danger:true,okLabel:'Wipe disk',
     explain:'Erases ALL partitions and data on this disk. Check the brand/model/serial above is the disk you mean. Type the disk name to confirm.',
@@ -10369,11 +11025,19 @@ management, and NAS mounts are not visible to those users.</p>
                             {"username": "demo", "role": "admin", "source": "demo"}})
         elif path == "/api/profile":
             self.send_json(profile())
+        elif path == "/api/storage":
+            if not DEMO and (self.session() or {}).get("role") != "admin":
+                return self.send_json({"ok": False, "error": "admin only"}, 403)
+            self.send_json(storage_overview())
         elif path == "/api/disks":
+            if not DEMO and (self.session() or {}).get("role") != "admin":
+                return self.send_json({"ok": False, "error": "admin only"}, 403)
             self.send_json(detect_disks())
         elif path == "/api/pools":
             self.send_json(list_pools())
         elif path == "/api/pools/importable":
+            if not DEMO and (self.session() or {}).get("role") != "admin":
+                return self.send_json({"ok": False, "error": "admin only"}, 403)
             self.send_json(discover_importable_pools())
         elif path == "/api/zfs":
             self.send_json(zfs_overview())
@@ -10464,6 +11128,8 @@ management, and NAS mounts are not visible to those users.</p>
                 return self.send_json({"ok":False,"error":"admin only"},403)
             self.send_json(directory_status())
         elif path.startswith("/api/disks/"):
+            if not DEMO and (self.session() or {}).get("role") != "admin":
+                return self.send_json({"ok": False, "error": "admin only"}, 403)
             self.send_json(disk_detail(path.rsplit("/", 1)[-1]))
         elif path == "/api/live-install":
             self.send_json(live_install_status(
@@ -10708,7 +11374,11 @@ management, and NAS mounts are not visible to those users.</p>
             sess=self.session() or {}
             return self.send_json(live_install_action(
                 form, role="admin" if DEMO else sess.get("role", "user")))
-        if path == "/api/pool": return self.send_json(start_pool_job(form))
+        if path == "/api/pool":
+            sess = self.session() or {}
+            if not DEMO and sess.get("role") != "admin":
+                return self.send_json({"ok": False, "error": "Storage changes are admin only"}, 403)
+            return self.send_json(start_pool_job(form))
         if path == "/api/files": return self.send_json(file_action(form))
         if path == "/api/rclone/remotes":
             return self.send_json(rclone_remotes())
@@ -10750,13 +11420,20 @@ management, and NAS mounts are not visible to those users.</p>
             return self.send_json({"ok": True, "message": f"Saved {target.name}"})
         if path == "/api/apps/custom": return self.send_json(create_custom_app(form))
         if path == "/api/apps/custom-yaml": return self.send_json(create_custom_yaml(form))
-        if path == "/api/disks/action": return self.send_json(disk_action(form))
-        if path == "/api/pools/destroy": return self.send_json(destroy_pool(form))
-        if path == "/api/pools/import": return self.send_json(pool_import(form))
-        if path == "/api/pools/export": return self.send_json(pool_export(form))
-        if path == "/api/pools/maintenance": return self.send_json(pool_maintenance(form))
-        if path == "/api/zfs/action": return self.send_json(zfs_action(form))
-        if path == "/api/btrfs/action": return self.send_json(btrfs_action(form))
+        if path in ("/api/disks/action", "/api/pools/destroy",
+                    "/api/pools/import", "/api/pools/export",
+                    "/api/pools/maintenance", "/api/zfs/action", "/api/btrfs/action"):
+            sess = self.session() or {}
+            if not DEMO and sess.get("role") != "admin":
+                return self.send_json({"ok": False, "error": "Storage changes are admin only"}, 403)
+            handler = {"/api/disks/action": disk_action,
+                       "/api/pools/destroy": destroy_pool,
+                       "/api/pools/import": pool_import,
+                       "/api/pools/export": pool_export,
+                       "/api/pools/maintenance": pool_maintenance,
+                       "/api/zfs/action": zfs_action,
+                       "/api/btrfs/action": btrfs_action}[path]
+            return self.send_json(handler(form))
         if path == "/api/apps/default": return self.send_json(install_default_apps())
         if path.startswith("/api/shell/"):
             sess = self.session() or {}
@@ -10770,6 +11447,9 @@ management, and NAS mounts are not visible to those users.</p>
             if path == "/api/shell/close":
                 return self.send_json(shell_close(form.get("session", [""])[0]))
         if parts[:2] == ["api", "pools"] and len(parts) == 4 and parts[3] in ("mount", "unmount"):
+            sess = self.session() or {}
+            if not DEMO and sess.get("role") != "admin":
+                return self.send_json({"ok": False, "error": "Storage changes are admin only"}, 403)
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
             cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cosmos", "casaos")}

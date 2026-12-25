@@ -143,8 +143,8 @@ KirraNAS is Essential Eight aligned. Protect your login:
 
 A pool combines disks into one storage space with protection if a disk dies.
 1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.
-2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).
-3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).
+2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption), or single-disk **ext4/xfs/ntfs/exfat**.
+3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAIDZ2/RAID6** (4+ disks, survives 2 failures), **RAID10** (even disks, 4+) or **Single** (no protection).
 4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.
 - Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.
 
@@ -168,6 +168,10 @@ Storage module, Btrfs Manager section (parity with ZFS Manager):
 - **Quota:** enable + per-subvolume limits. **Scrub/balance:** status + schedules.
 - **Disks:** Add/Remove/Replace with typed confirmation. **Replication:** send/receive snapshot to another pool/NAS folder.
 
+### Filesystem Manager: every filesystem
+
+Storage lists every disk, partition, pool, RAID array, LVM volume, LUKS volume and swap, with capacity/inode use and warnings (80%/90% full, SMART failed, hot disk). Safe actions per filesystem: **Label**, **Check** (read-only, offline — unmount first), **TRIM** (SSD), **Grow** (grow-only resize), **Defrag** (ext4/xfs/btrfs). RAID/LVM/LUKS are discovered and protected from formatting; creating/unlocking them is roadmap. Repair, shrink and secure-erase are deliberately not portal buttons — backup first, then Shell/console. Full audit matrix: docs/STORAGE.md.
+
 ### Disk Manager: partitions and health
 
 ![Disk Manager — partitions, formatting and SMART health](screenshot-storage.svg)
@@ -176,9 +180,9 @@ Storage module, Btrfs Manager section (parity with ZFS Manager):
 
 Disk Manager is the one place for individual disks (Storage module, lower half).
 1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.
-2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.
-3. **Mount/unmount** partitions; mounts persist across reboots.
-4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.
+2. **Partition table** (GPT/MBR), **Create partition**, then **Format** as ext4/ext3/ext2/btrfs/xfs/ntfs/exfat/vfat/f2fs/swap with a label — typed confirmation required.
+3. **Mount/unmount** partitions (read-only option); mounts persist across reboots by UUID. **Label**, **Check**, **Rescan disks**, **SMART short/long test + schedule**, **Spin down** idle disks.
+4. **Wipe whole disk** needs you to type the disk name. System, mounted and pool-member targets are protected. Storage changes are admin only.
 - SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.
 - New disk not visible? Check cables/power, then Refresh. USB disks appear here too.
 

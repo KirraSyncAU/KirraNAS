@@ -143,6 +143,107 @@ class PoolPlanTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+class StorageParityTests(unittest.TestCase):
+    """All-filesystem storage audit: safe actions + refusal rules."""
+
+    def setUp(self):
+        app.DEMO = True
+
+    def tearDown(self):
+        app.DEMO = False
+
+    def test_storage_overview_demo_all_layers(self):
+        ov = app.storage_overview()
+        fstypes = {f["fstype"] for f in ov["filesystems"]}
+        self.assertTrue({"ext4", "btrfs", "exfat", "xfs", "crypto_LUKS",
+                         "LVM2_member"} <= fstypes)
+        self.assertTrue(ov["raid"]["arrays"])
+        self.assertTrue(ov["lvm"]["vgs"])
+        self.assertTrue(ov["luks"])
+        self.assertTrue(ov["swap"])
+        self.assertTrue(all(ov["tools"].values()))
+
+    def test_pool_plan_zfs_raid10_is_striped_mirrors(self):
+        steps, _d, err = app.pool_plan(form(
+            pool="tank", fs="zfs", raid="raid10", disks="sdb,sdc,sdd,sde"))
+        self.assertIsNone(err)
+        self.assertEqual(steps[0].count("mirror"), 2)
+        _s, _d, err = app.pool_plan(form(
+            pool="tank", fs="zfs", raid="raid10", disks="sdb,sdc,sdd"))
+        self.assertIsNotNone(err)  # odd count refused
+
+    def test_pool_plan_raidz2_and_single_disk_filesystems(self):
+        steps, _d, err = app.pool_plan(form(
+            pool="tank", fs="zfs", raid="raidz2", disks="sdb,sdc,sdd,sde"))
+        self.assertIsNone(err)
+        self.assertIn("raidz2", steps[0])
+        steps, _d, err = app.pool_plan(form(
+            pool="media", fs="exfat", raid="single", disks="sdb"))
+        self.assertIsNone(err)
+        self.assertEqual(steps[0][0], "mkfs.exfat")
+        _s, _d, err = app.pool_plan(form(
+            pool="media", fs="ext4", raid="mirror", disks="sdb,sdc"))
+        self.assertIsNotNone(err)  # ext4 mirror must not silently use 1 disk
+
+    def test_format_requires_typed_confirm_and_refuses_members(self):
+        r = app.disk_action(form(action="format", partition="sdd1", fs="ext4"))
+        self.assertFalse(r["ok"])
+        self.assertIn("Type sdd1", r["error"])
+        r = app.disk_action(form(action="format", partition="sdb",
+                                 fs="ext4", confirm="sdb"))
+        self.assertFalse(r["ok"])  # btrfs pool member / mounted
+        r = app.disk_action(form(action="format", partition="sdd1",
+                                 fs="exfat", label="BACKUP", confirm="sdd1"))
+        self.assertTrue(r["ok"], r)
+        self.assertIn("mkfs.exfat", r["message"])
+
+    def test_label_check_trim_resize_safety(self):
+        self.assertTrue(app._label_error("xfs", "a" * 13))
+        self.assertEqual(app._label_error("ext4", "backup-1"), "")
+        r = app.disk_action(form(action="check", partition="sda2"))
+        self.assertFalse(r["ok"])  # mounted system filesystem
+        r = app.disk_action(form(action="check", partition="sdd1"))
+        self.assertTrue(r["ok"], r)
+        self.assertIn("fsck.exfat -n", r["message"])
+        r = app.disk_action(form(action="trim", partition="sdd1"))
+        self.assertFalse(r["ok"])  # not mounted
+        r = app.disk_action(form(action="resize-grow", partition="sdd1"))
+        self.assertFalse(r["ok"])  # typed confirm required
+
+    def test_smart_test_and_schedule_demo(self):
+        r = app.disk_action(form(action="smart-test", disk="sdb", kind="short"))
+        self.assertTrue(r["ok"], r)
+        self.assertIn("smartctl -t short", r["message"])
+        r = app.disk_action(form(action="smart-schedule", disk="sdb",
+                                 schedule="weekly"))
+        self.assertTrue(r["ok"], r)
+        detail = app.smart_detail("sdb")
+        self.assertTrue(detail["attributes"])
+
+    def test_zfs_btrfs_new_actions_validation(self):
+        r = app.zfs_action(form(action="dataset-destroy", dataset="tank/photos"))
+        self.assertFalse(r["ok"])  # typed confirm
+        r = app.zfs_action(form(action="zvol-create", dataset="tank/vm",
+                                size="100G"))
+        self.assertTrue(r["ok"], r)
+        r = app.zfs_action(form(action="pool-props", pool="tank",
+                                autotrim="on", autoexpand="on"))
+        self.assertTrue(r["ok"], r)
+        r = app.btrfs_action(form(action="balance-convert", pool="tank",
+                                  profile="raid1"))
+        self.assertFalse(r["ok"])  # typed pool confirm
+        r = app.btrfs_action(form(action="resize-max", pool="tank"))
+        self.assertTrue(r["ok"], r)
+
+    def test_storage_help_topic_and_admin_gate_present(self):
+        html = app.help_html()
+        self.assertIn("Storage &amp; filesystems", html)
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        self.assertIn("Storage changes are admin only", src)
+        self.assertIn('"/api/storage"', src)
+        self.assertIn("Filesystem Manager — every filesystem", src)
+
+
 class RemoteAccessTests(unittest.TestCase):
     def test_status_shape(self):
         st = app.remote_access_status()
