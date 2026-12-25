@@ -470,6 +470,46 @@ class KirraNVRTests(unittest.TestCase):
         shipped=Path(app.__file__).parent/"apps"/"kirraphotos-app"/"app.py"
         self.assertTrue(shipped.exists())
         self.assertIn("32-bit limited mode",shipped.read_text())
+    def test_kirraplaysuite_bundle_default_media(self):
+        # Rasel 25 Dec: KirraPlay Suite is the default media bundle,
+        # Jellyfin kept as alternative (same id/data).
+        ids=[x["id"] for x in app.BUNDLES]
+        self.assertLess(ids.index("kirraplaysuite"),ids.index("jellyfin"))
+        b=next(x for x in app.BUNDLES if x["id"]=="kirraplaysuite")
+        self.assertEqual(b["port"],8772)  # 8771 is KirraPhotos
+        self.assertIn("default media",b["name"])
+        for tok in ("KirraPlay","KirraMedia","KirraCast","8482"):
+            self.assertIn(tok,b["description"])
+        alt=next(x for x in app.BUNDLES if x["id"]=="jellyfin")
+        self.assertIn("alternative",alt["name"])
+        gate=app.gate_app("kirraplaysuite")
+        self.assertEqual((gate["port"],gate["scheme"],gate["backend_port"]),(8482,"https",8772))
+        self.assertEqual(gate["sso_path"],"/auth/oidc/login")
+        self.assertTrue(app.gate_url(gate,"nas","sso").startswith("https://nas:8482/auth/oidc/login"))
+        self.assertEqual(app.https_proxy_registry(cfg={})["kirraplaysuite"]["backends"],[8772])
+        modes=app.install_modes("kirraplaysuite")
+        self.assertTrue(modes["docker"]); self.assertEqual(modes["native"],"available")
+        spec=app.NATIVE_SPECS["kirraplaysuite"]
+        self.assertEqual(spec["port"],8772)
+        for arch in ("x86_64","aarch64","i386","i686"):
+            self.assertIn(arch,spec["arches"],arch)
+        unit=app._generic_native_unit("kirraplaysuite",spec,"/tmp/kp-data","192.168.1.9")
+        for tok in ("KIRRAPLAY_PORT=8772","KIRRAPLAY_OIDC_ISSUER=https://192.168.1.9:8768",
+                    "KIRRAPLAY_OIDC_CLIENT_ID=kirranas-kirraplaysuite",
+                    "KIRRAPLAY_OIDC_CLIENT_SECRET=",
+                    "KIRRAPLAY_OIDC_REDIRECT_URI=https://192.168.1.9:8482/auth/oidc/callback",
+                    "KIRRAPLAY_BROWSE_ROOTS=/srv:/home:/mnt"):
+            self.assertIn(tok,unit)
+        compose=app.bundle_compose("kirraplaysuite")
+        for tok in ("network_mode: host","KIRRAPLAY_PORT=8772",
+                    "KIRRAPLAY_OIDC_ISSUER=https://","KIRRAPLAY_OIDC_CLIENT_ID=kirranas-kirraplaysuite",
+                    "/auth/oidc/callback","./app.py:/opt/kirraplaysuite/app.py:ro",
+                    "./static:/opt/kirraplaysuite/static:ro","/srv:/srv","/home:/home","/mnt:/mnt"):
+            self.assertIn(tok,compose)
+        shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"
+        self.assertTrue((shipped/"app.py").exists())
+        self.assertTrue((shipped/"static"/"index.html").exists())
+        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.1.0")
     def test_record_quality_ui(self):
         for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
             self.assertIn(tok, app.PAGE if hasattr(app,"PAGE") else open(app.__file__).read())

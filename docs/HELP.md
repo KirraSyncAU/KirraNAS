@@ -238,7 +238,7 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 *App Store — zero-config bundles with KirraNAS SSO*
 
 - **Built-in apps:** PikiStudio video editor — zero setup, no Docker, opens behind your KirraNAS login (see its topic).
-- **Zero-config Bundles** (top): KirraCloud, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.
+- **Zero-config Bundles** (top): KirraCloud, KirraPhotos, KirraPlay Suite (default media), Jellyfin (alternative), KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.
 - **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
 - Installs can take a few minutes (image downloads). Green dot on the Desktop = running.
 - Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.
@@ -304,7 +304,7 @@ KirraCloud is the bundle: Nextcloud (your cloud files) + KirraOffice (the OnlyOf
 - Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps.
 
 
-### KirraPhotos and Jellyfin
+### KirraPhotos, KirraPlay Suite and Jellyfin
 
 ![Installed Apps on the dashboard — KirraPhotos and Jellyfin](screenshot-dashboard.svg)
 
@@ -312,7 +312,8 @@ KirraCloud is the bundle: Nextcloud (your cloud files) + KirraOffice (the OnlyOf
 
 - **KirraPhotos** (own app, Phase 1): install Docker or native from its App Store card, open via gate (HTTPS 8481). First open runs its `/setup` wizard — create your KirraPhotos admin and choose the library folder (a pool/share/home folder; pools `/srv`, homes `/home` and mounts `/mnt` are visible). Viewer, archive and encrypted locked folder; originals stay in place. **Photos in File Manager** open in the KirraPhotos viewer (click the photo or its 📷 button): big ‹ › prev/next arrows over the whole folder, ←/→ keyboard, touch swipe, counter, download/tab/KirraPhotos-app buttons. Inside KirraPhotos, click any card for the same full-screen viewer. **64-bit full features; ⚠️ 32-bit limited mode** — viewer + archive only with smaller pages and an in-app warning; locked folder, face recognition, AI search, video transcoding and RAW processing are 64-bit only. Your photos are not changed by the limit — move the library to a 64-bit KirraNAS to unlock them.
 - **PhotoPrism** (alternative photos, upstream credited): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other PhotoPrism users; keep private photos out of `~/Photos` or restrict PhotoPrism accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.
-- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).
+- **KirraPlay Suite** (default media): KirraPlay player + KirraMedia music library + KirraCast casting to network speakers/TVs. Install Docker or native (native recommended for speaker discovery; Docker uses host networking for the same reason), open via gate (HTTPS 8482), Continue with KirraNAS SSO or its own login/setup wizard, and browse-and-select music folders from pools/homes/mounts. No subscription or cloud account; online metadata off by default; your files and open streams only. Speakers must be on the same network segment (not guest Wi-Fi).
+- **Jellyfin** (alternative media): movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).
 - **No images / how to add folders?** There is no add-folder step inside PhotoPrism — KirraNAS already mounts pools (`/srv`) and home folders as its library. Put photos in a pool folder (`/srv/<pool>/…`) or `~/Photos` (`~/Pictures` also works), PhotoPrism indexes automatically on install and every 3 hours; to index right now, click **🔍 Scan / Index photos** on the App Store PhotoPrism card (progress in a window + task bar), then open PhotoPrism and photos appear in Search/Library. Inside PhotoPrism, Library → Index does the same scan.
 - New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism indexes every 3 hours automatically; for immediate indexing use **🔍 Scan / Index photos** on the App Store PhotoPrism card (or PhotoPrism Library → Index).
 

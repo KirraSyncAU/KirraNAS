@@ -101,17 +101,17 @@ RECOVERY
   return 1
 }
 open_firewall() {
-  [ "$DRY_RUN" = 1 ] && { echo "[dry-run] if ufw/firewalld active, allow $PORT/tcp + HTTPS app proxies 8443:8481,8500:8599"; return 0; }
+  [ "$DRY_RUN" = 1 ] && { echo "[dry-run] if ufw/firewalld active, allow $PORT/tcp + HTTPS app proxies 8443:8482,8500:8599"; return 0; }
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
-    log "Firewall (ufw) is active — allowing KirraNAS $PORT/tcp and HTTPS app proxies 8443:8481,8500:8599/tcp (LAN)"
+    log "Firewall (ufw) is active — allowing KirraNAS $PORT/tcp and HTTPS app proxies 8443:8482,8500:8599/tcp (LAN)"
     ufw allow "$PORT/tcp" comment 'KirraNAS portal' || true
-    ufw allow 8443:8481/tcp comment 'KirraNAS HTTPS app proxies' || true
+    ufw allow 8443:8482/tcp comment 'KirraNAS HTTPS app proxies' || true
     ufw allow 8500:8599/tcp comment 'KirraNAS custom-app HTTPS proxies' || true
   fi
   if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-    log "Firewall (firewalld) is active — allowing KirraNAS $PORT/tcp and HTTPS app proxies 8443-8481,8500-8599/tcp"
+    log "Firewall (firewalld) is active — allowing KirraNAS $PORT/tcp and HTTPS app proxies 8443-8482,8500-8599/tcp"
     firewall-cmd --permanent --add-port="$PORT/tcp" >/dev/null 2>&1 || true
-    firewall-cmd --permanent --add-port=8443-8481/tcp >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port=8443-8482/tcp >/dev/null 2>&1 || true
     firewall-cmd --permanent --add-port=8500-8599/tcp >/dev/null 2>&1 || true
     firewall-cmd --reload >/dev/null 2>&1 || true
   fi

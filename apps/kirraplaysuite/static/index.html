@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>KirraPlay Suite — KirraPlay · KirraMedia · KirraCast</title>
+<meta name="description" content="Your music, your speakers, no subscription. KirraPlay player, KirraMedia library and KirraCast rooms in one bundle.">
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-suite-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-suite-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="dropOverlay" class="drop-overlay" hidden>Drop audio files to add them to the queue</div>
+<div id="toastWrap" class="toast-wrap" aria-live="polite"></div>
+
+<header class="topbar">
+  <button id="menuBtn" class="icon-btn menu-btn" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
+  <a class="brand" href="#" id="brandLink">
+    <img src="icon-suite-192.png" alt="" width="38" height="38">
+    <span><strong>KirraPlay Suite</strong><small>Your music · no subscription</small></span>
+  </a>
+  <nav class="top-nav" id="topNav" aria-label="Apps">
+    <button type="button" class="nav-btn is-active" data-area="play"><img src="icon-play-192.png" alt="" width="24" height="24"> KirraPlay</button>
+    <button type="button" class="nav-btn" data-area="media"><img src="icon-media-192.png" alt="" width="24" height="24"> KirraMedia</button>
+    <button type="button" class="nav-btn" data-area="cast"><img src="icon-cast-192.png" alt="" width="24" height="24"> KirraCast</button>
+    <button type="button" class="nav-btn" data-area="help"><span class="help-mark" aria-hidden="true">?</span> Help</button>
+  </nav>
+  <div class="top-actions">
+    <span id="userChip" class="user-chip" hidden></span>
+    <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle light or dark theme" title="Light / dark theme">◐</button>
+    <button id="logoutBtn" class="btn btn-ghost" type="button" hidden>Sign out</button>
+  </div>
+</header>
+
+<!-- Mobile side column: max ~80% width, scrollable, never whole screen -->
+<div id="navBackdrop" class="nav-backdrop" hidden></div>
+<aside id="sideNav" class="side-nav" aria-label="Menu" hidden>
+  <div class="side-nav-head">
+    <span class="brand"><img src="icon-suite-192.png" alt="" width="34" height="34"><strong>KirraPlay Suite</strong></span>
+    <button id="navClose" class="icon-btn" type="button" aria-label="Minimise menu">‹</button>
+  </div>
+  <nav class="side-nav-list">
+    <button type="button" class="side-btn is-active" data-area="play"><img src="icon-play-192.png" alt="" width="30" height="30"><span><strong>KirraPlay</strong><small>Player &amp; queue</small></span></button>
+    <button type="button" class="side-btn" data-area="media"><img src="icon-media-192.png" alt="" width="30" height="30"><span><strong>KirraMedia</strong><small>Library &amp; playlists</small></span></button>
+    <button type="button" class="side-btn" data-area="cast"><img src="icon-cast-192.png" alt="" width="30" height="30"><span><strong>KirraCast</strong><small>Speakers &amp; rooms</small></span></button>
+    <button type="button" class="side-btn" data-area="help"><span class="help-mark big" aria-hidden="true">?</span><span><strong>Help</strong><small>Guides &amp; shortcuts</small></span></button>
+  </nav>
+  <p class="side-note">Concept, idea, product vision and project management — Rasel Mahmud (founder, KirraSyncAU). Developers Ashi and Arizrah.</p>
+</aside>
+
+<main id="main" class="main">
+  <p id="bootLoading" class="loading-note">Loading KirraPlay Suite…</p>
+
+  <!-- First-run wizard -->
+  <section id="wizardView" class="card auth-card" hidden>
+    <img class="auth-icon" src="icon-suite-192.png" alt="" width="72" height="72">
+    <div id="wizStep1">
+      <h1>Welcome to KirraPlay Suite</h1>
+      <p>Three apps in one bundle: <strong>KirraPlay</strong> plays music here, <strong>KirraMedia</strong> holds your library and playlists, and <strong>KirraCast</strong> plays to speakers around your home.</p>
+      <p class="muted">Your files stay on your own machine or NAS. No subscription, no cloud account, and online metadata lookup is off by default.</p>
+      <h2>1 · Create the admin account</h2>
+      <form id="setupForm">
+        <label>Username <input id="setupUsername" autocomplete="username" required minlength="1"></label>
+        <label>Password <input id="setupPassword" type="password" autocomplete="new-password" required></label>
+        <label>Password again <input id="setupPassword2" type="password" autocomplete="new-password" required></label>
+        <p id="setupError" class="error-text" role="alert"></p>
+        <button class="btn btn-primary btn-block" type="submit" id="setupSubmit">Create admin &amp; continue</button>
+      </form>
+    </div>
+    <div id="wizStep2" hidden>
+      <h1>2 · Add your music folder</h1>
+      <p>Browse to the folder where your music lives. You never need to type a path — just tap through the folders and choose one.</p>
+      <p id="wizSelectedPath" class="selected-path">No folder chosen yet.</p>
+      <div class="row wrap">
+        <button id="wizBrowseBtn" class="btn btn-primary" type="button">Browse folders…</button>
+        <button id="wizAddScanBtn" class="btn" type="button" disabled>Add folder &amp; scan</button>
+        <button id="wizSkipBtn" class="btn btn-ghost" type="button">Skip for now</button>
+      </div>
+      <p class="muted">You can add more folders later in KirraMedia.</p>
+    </div>
+    <div id="wizStep3" hidden>
+      <h1>3 · Scanning your music</h1>
+      <p id="wizScanStatus">Starting scan…</p>
+      <div class="progress" role="progressbar" aria-label="Scan progress"><div id="wizScanBar" class="progress-bar indeterminate"></div></div>
+      <p id="wizScanCounts" class="muted"></p>
+      <ul id="wizScanErrors" class="error-list"></ul>
+      <button id="wizFinishBtn" class="btn btn-primary btn-block" type="button" disabled>Open KirraPlay Suite</button>
+    </div>
+  </section>
+
+  <!-- Login -->
+  <section id="loginView" class="card auth-card" hidden>
+    <img class="auth-icon" src="icon-suite-192.png" alt="" width="72" height="72">
+    <h1>Sign in to KirraPlay Suite</h1>
+    <p class="muted">KirraPlay · KirraMedia · KirraCast — your music, no subscription.</p>
+    <a id="oidcBtn" class="btn btn-primary btn-block" href="/auth/oidc/login" hidden>Continue with KirraNAS SSO</a>
+    <p id="oidcOr" class="or-line" hidden>or sign in with your KirraPlay Suite account</p>
+    <form id="loginForm">
+      <label>Username <input id="loginUsername" autocomplete="username" required></label>
+      <label>Password <input id="loginPassword" type="password" autocomplete="current-password" required></label>
+      <p id="loginError" class="error-text" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit" id="loginSubmit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="appView" hidden>
+    <!-- KirraPlay -->
+    <section id="area-play" class="area">
+      <div class="area-head"><img src="icon-play-192.png" alt="" width="44" height="44"><div><h1>KirraPlay</h1><p>Play music right here, from your library, a file, or an open stream.</p></div></div>
+
+      <div class="card player-card">
+        <p class="now-label">Now playing</p>
+        <h2 id="nowTitle">Nothing playing yet</h2>
+        <p id="nowArtist" class="muted">Pick a track in KirraMedia, open a file, or resume below.</p>
+        <audio id="audioEl" preload="metadata"></audio>
+        <div class="seek-row">
+          <span id="curTime">0:00</span>
+          <input id="seekBar" type="range" min="0" max="1000" value="0" aria-label="Seek">
+          <span id="durTime">0:00</span>
+        </div>
+        <div class="player-controls">
+          <button id="prevBtn" class="icon-btn big" type="button" aria-label="Previous track (P)">⏮</button>
+          <button id="playPauseBtn" class="icon-btn play-btn" type="button" aria-label="Play or pause (Space)">▶</button>
+          <button id="nextBtn" class="icon-btn big" type="button" aria-label="Next track (N)">⏭</button>
+          <button id="shuffleBtn" class="btn btn-toggle" type="button" aria-pressed="false" title="Shuffle">⇄ Shuffle</button>
+          <button id="repeatBtn" class="btn btn-toggle" type="button" title="Repeat: off, all, or one">↻ Repeat: off</button>
+          <button id="playOnBtn" class="btn" type="button">Play on…</button>
+        </div>
+        <div class="volume-row">
+          <button id="muteBtn" class="icon-btn" type="button" aria-label="Mute (M)">🔊</button>
+          <input id="volumeBar" type="range" min="0" max="100" value="90" aria-label="Volume">
+        </div>
+        <p id="playerError" class="error-text" role="alert"></p>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Open music</h2>
+          <p class="muted">Open audio files from this device, or drag &amp; drop them anywhere on this page.</p>
+          <input id="localFileInput" type="file" accept="audio/*,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wav" multiple hidden>
+          <button id="openFilesBtn" class="btn btn-primary" type="button">Open files…</button>
+          <form id="streamForm" class="stream-form">
+            <label>Open stream URL
+              <input id="streamUrlInput" type="url" inputmode="url" placeholder="Paste an open stream URL…">
+            </label>
+            <button class="btn" type="submit">Play stream</button>
+          </form>
+          <p class="muted small">Only open streams you have the right to play. KirraPlay Suite does not provide music or subscriptions.</p>
+        </div>
+        <div class="card">
+          <h2>Resume &amp; recently played</h2>
+          <div id="recentPlayList" class="track-list"><p class="muted">Nothing yet — played library tracks will appear here so you can pick up where you left off.</p></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row space-between wrap"><h2>Queue</h2><button id="clearQueueBtn" class="btn btn-ghost" type="button">Clear queue</button></div>
+        <div id="queueList" class="track-list"><p class="muted" id="queueEmpty">Queue is empty. Add tracks from KirraMedia or open files above.</p></div>
+      </div>
+    </section>
+
+    <!-- KirraMedia -->
+    <section id="area-media" class="area" hidden>
+      <div class="area-head"><img src="icon-media-192.png" alt="" width="44" height="44"><div><h1>KirraMedia</h1><p>Your library, folders, search and playlists — stored on your own machine.</p></div></div>
+
+      <div class="card">
+        <div class="row space-between wrap"><h2>Music folders</h2><button id="addLibraryBtn" class="btn btn-primary" type="button">Add music folder…</button></div>
+        <div id="librariesList"><p class="muted">Loading folders…</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Recently played</h2>
+        <div id="recentMediaList" class="track-list"><p class="muted">Nothing played yet.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Tracks</h2>
+        <div class="filters">
+          <label class="grow">Search <input id="searchInput" type="search" placeholder="Title, artist or album…"></label>
+          <label>Artist <select id="filterArtist"><option value="">All artists</option></select></label>
+          <label>Album <select id="filterAlbum"><option value="">All albums</option></select></label>
+          <label>Genre <select id="filterGenre"><option value="">All genres</option></select></label>
+          <label>Year <select id="filterYear"><option value="">All years</option></select></label>
+          <label>Sort <select id="sortSelect">
+            <option value="title">Title</option><option value="artist">Artist</option>
+            <option value="album">Album</option><option value="year">Year</option>
+            <option value="recent">Recently added</option>
+          </select></label>
+          <button id="refreshTracksBtn" class="btn" type="button">Refresh</button>
+        </div>
+        <p id="tracksTotal" class="muted"></p>
+        <div id="tracksList" class="track-list"><p class="muted">Loading tracks…</p></div>
+        <button id="loadMoreBtn" class="btn" type="button" hidden>Load more tracks</button>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Playlists</h2>
+          <form id="createPlaylistForm" class="row wrap">
+            <label class="grow">New playlist name <input id="newPlaylistName" required placeholder="e.g. Evening favourites"></label>
+            <button class="btn btn-primary" type="submit">Create</button>
+          </form>
+          <div id="playlistsList" class="track-list"><p class="muted">Loading playlists…</p></div>
+          <h3>Import a playlist (.m3u)</h3>
+          <input id="importPlaylistInput" type="file" accept=".m3u,.m3u8,text/plain" hidden>
+          <button id="importPlaylistBtn" class="btn" type="button">Import .m3u file…</button>
+          <p class="muted small">Tracks are matched against your library; anything not found is reported, not silently dropped.</p>
+        </div>
+        <div class="card" id="playlistDetail" hidden>
+          <div class="row space-between wrap"><h2 id="playlistDetailTitle">Playlist</h2>
+            <button id="closePlaylistBtn" class="btn btn-ghost" type="button">Close</button></div>
+          <form id="renamePlaylistForm" class="row wrap">
+            <label class="grow">Name <input id="renamePlaylistInput"></label>
+            <button class="btn" type="submit">Rename</button>
+          </form>
+          <div class="row wrap">
+            <button id="playPlaylistBtn" class="btn btn-primary" type="button">▶ Play playlist</button>
+            <a id="exportPlaylistBtn" class="btn" href="#" download>Export .m3u</a>
+            <button id="castPlaylistBtn" class="btn" type="button">Play on…</button>
+            <button id="deletePlaylistBtn" class="btn btn-danger" type="button">Delete playlist</button>
+          </div>
+          <div id="playlistTracks" class="track-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- KirraCast -->
+    <section id="area-cast" class="area" hidden>
+      <div class="area-head"><img src="icon-cast-192.png" alt="" width="44" height="44"><div><h1>KirraCast</h1><p>Play your library to speakers and rooms on your home network.</p></div></div>
+      <div class="card">
+        <div class="row wrap">
+          <button id="discoverBtn" class="btn btn-primary" type="button">Discover speakers</button>
+          <span id="castStatus" class="muted" role="status"></span>
+        </div>
+        <form id="manualAddForm" class="row wrap manual-form">
+          <label class="grow">Add a speaker by address
+            <input id="manualAddress" placeholder="192.168.1.50" autocomplete="off">
+          </label>
+          <button class="btn" type="submit">Add speaker</button>
+        </form>
+        <p class="muted small">Use this if discovery finds nothing: enter the speaker's IP address from your router or its app. A full device description address also works.</p>
+      </div>
+      <div class="card">
+        <h2>Your rooms</h2>
+        <p class="muted small">Create your own room and group speakers into it — for example “Downstairs” with the kitchen and living speakers together. Sonos speakers in a room play in true sync; other speakers get the same stream. Rooms are yours: they live in KirraCast, not in any vendor app.</p>
+        <form id="kirraRoomForm" class="row wrap manual-form">
+          <label class="grow">New room name
+            <input id="kirraRoomName" placeholder="Downstairs" autocomplete="off">
+          </label>
+          <button class="btn btn-primary" type="submit">Create room</button>
+        </form>
+        <div id="kirraRoomsList"><p class="muted">No rooms of your own yet.</p></div>
+      </div>
+      <div id="roomsList" class="rooms-grid"><p class="muted">Loading rooms…</p></div>
+      <div id="noRooms" class="card" hidden>
+        <h2>No speakers found yet</h2>
+        <p>Work through this checklist — in plain words, most “no speakers” problems are one of these:</p>
+        <ul id="diagnosticsList" class="checklist"></ul>
+        <ul class="checklist">
+          <li><strong>Same network:</strong> this server and the speakers must be on the same home network.</li>
+          <li><strong>Guest Wi-Fi:</strong> speakers on a guest Wi-Fi network usually cannot be seen from the main network — move them to the main Wi-Fi.</li>
+          <li><strong>Separate VLANs:</strong> if speakers sit on a different VLAN, discovery will not cross over unless your router is set up to allow it.</li>
+          <li><strong>Docker networking:</strong> if KirraPlay Suite runs in Docker, it needs host networking so it can hear speakers announcing themselves.</li>
+          <li><strong>Power &amp; app check:</strong> confirm the speaker is powered on and visible in its own app, then tap Discover again — or add it by address above.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Help -->
+    <section id="area-help" class="area" hidden>
+      <div class="area-head"><span class="help-mark big" aria-hidden="true">?</span><div><h1>Help</h1><p>How KirraPlay Suite works, and its honest limits.</p></div></div>
+      <div class="card prose">
+        <h2>Add your music</h2>
+        <p>Go to <strong>KirraMedia → Add music folder…</strong> and browse to a folder on this machine or NAS — you never type a path. Tap <strong>Scan</strong> and watch the progress; files that could not be read are listed with the reason. Add as many folders as you like.</p>
+        <h2>Play in this app</h2>
+        <p>In <strong>KirraMedia</strong>, tap ▶ on any track, or add tracks to the queue. In <strong>KirraPlay</strong> you can also open audio files from this device, drag &amp; drop them onto the page, or open an open stream URL. Recently played tracks remember where you stopped, so Resume picks up mid-track.</p>
+        <h2>Play on speakers</h2>
+        <p><strong>Your rooms:</strong> in KirraCast, create a room (for example “Downstairs”), tick the speakers that belong in it, then press <strong>Group &amp; play</strong> — Sonos speakers join together in sync, and <strong>Ungroup</strong> splits them again. You can also rename any speaker with its <strong>Rename</strong> button; for Sonos the new name is set on the speaker itself. No vendor app needed for any of this.</p>
+        <p>Use <strong>Play on…</strong> on a track, playlist or the current queue, then choose a room. In <strong>KirraCast</strong> you can pause, skip, seek, set volume, see each room's queue, and add tracks to play next or at the end. If a room says it is being controlled elsewhere, tap <strong>Take over</strong> to control it from here.</p>
+        <h2>No speakers found?</h2>
+        <ul>
+          <li>Server and speakers on the <strong>same network</strong> (not guest Wi-Fi).</li>
+          <li>Speakers on a <strong>separate VLAN</strong> will not be discovered across it.</li>
+          <li>In <strong>Docker</strong>, host networking is needed for discovery.</li>
+          <li>Try <strong>Discover</strong> again, or add the speaker by its IP address in KirraCast.</li>
+        </ul>
+        <h2>Keyboard shortcuts</h2>
+        <table class="shortcuts">
+          <tr><th>Space</th><td>Play / pause</td></tr>
+          <tr><th>← / →</th><td>Seek back / forward 10 seconds</td></tr>
+          <tr><th>↑ / ↓</th><td>Volume up / down</td></tr>
+          <tr><th>N / P</th><td>Next / previous track</td></tr>
+          <tr><th>M</th><td>Mute / unmute</td></tr>
+        </table>
+        <h2>Honest limits</h2>
+        <ul>
+          <li>KirraPlay Suite plays <strong>your own files and open streams only</strong>. It is not a streaming service and has no subscription or catalogue.</li>
+          <li>Online metadata lookup is <strong>off by default</strong>; track details come from your files.</li>
+          <li>Some speakers cannot play every format. When conversion is available, KirraPlay Suite converts on the fly so the speaker can play it; without it, unsupported formats may not play on that speaker.</li>
+          <li id="ffmpegStatus">Checking audio conversion (FFmpeg) status…</li>
+          <li id="versionStatus"></li>
+        </ul>
+        <h2>About</h2>
+        <p>KirraPlay Suite — KirraPlay, KirraMedia and KirraCast in one bundle by KirraSyncAU.<br>
+        Concept, idea, product vision and project management — <strong>Rasel Mahmud</strong> (founder, KirraSyncAU).<br>
+        Developers — <strong>Ashi</strong> and <strong>Arizrah</strong>, on his team.<br>
+        No subscription. No cloud account required.</p>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer class="footer">
+  <p><strong>KirraPlay Suite</strong> by KirraSyncAU · Concept, idea, product vision and project management — Rasel Mahmud (founder) · Developers Ashi and Arizrah · No subscription</p>
+</footer>
+
+<!-- Folder picker -->
+<div id="folderModal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="folderTitle">
+    <div class="row space-between"><h2 id="folderTitle">Choose a music folder</h2>
+      <button id="folderCloseBtn" class="icon-btn" type="button" aria-label="Close folder picker">✕</button></div>
+    <p class="muted">Tap a folder to open it, then choose it. No typing paths.</p>
+    <p id="folderPathLabel" class="selected-path">Starting points</p>
+    <div class="row wrap">
+      <button id="folderUpBtn" class="btn" type="button" disabled>↑ Up one level</button>
+      <button id="folderSelectBtn" class="btn btn-primary" type="button" disabled>Select this folder</button>
+    </div>
+    <label>Library name <input id="folderNameInput" placeholder="e.g. Music"></label>
+    <div id="folderList" class="folder-list"><p class="muted">Loading folders…</p></div>
+  </div>
+</div>
+
+<!-- Add to playlist picker -->
+<div id="playlistModal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="playlistPickTitle">
+    <div class="row space-between"><h2 id="playlistPickTitle">Add to playlist</h2>
+      <button id="playlistPickClose" class="icon-btn" type="button" aria-label="Close">✕</button></div>
+    <div id="playlistPickList" class="track-list"></div>
+    <form id="playlistPickCreateForm" class="row wrap">
+      <label class="grow">Or create a new playlist <input id="playlistPickNewName" required></label>
+      <button class="btn btn-primary" type="submit">Create &amp; add</button>
+    </form>
+  </div>
+</div>
+
+<!-- Play on picker -->
+<div id="playOnModal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="playOnTitle">
+    <div class="row space-between"><h2 id="playOnTitle">Play on…</h2>
+      <button id="playOnClose" class="icon-btn" type="button" aria-label="Close">✕</button></div>
+    <p id="playOnSubtitle" class="muted"></p>
+    <div id="playOnList" class="track-list"><p class="muted">Loading rooms…</p></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
