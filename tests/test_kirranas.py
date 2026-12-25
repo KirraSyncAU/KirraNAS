@@ -498,7 +498,7 @@ class KirraNVRTests(unittest.TestCase):
         self.assertLess(ids.index("kirraplaysuite"),ids.index("jellyfin"))
         b=next(x for x in app.BUNDLES if x["id"]=="kirraplaysuite")
         self.assertEqual(b["port"],8772)  # 8771 is KirraPhotos
-        self.assertIn("default media",b["name"])
+        self.assertIn("all three",b["name"])
         for tok in ("KirraPlay","KirraMedia","KirraCast","8482"):
             self.assertIn(tok,b["description"])
         alt=next(x for x in app.BUNDLES if x["id"]=="jellyfin")
@@ -530,7 +530,7 @@ class KirraNVRTests(unittest.TestCase):
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"
         self.assertTrue((shipped/"app.py").exists())
         self.assertTrue((shipped/"static"/"index.html").exists())
-        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.1.0")
+        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.5.0")
     def test_kirraplay_bundle_update_path(self):
         # Rasel hub12 26 Dec: reinstall kept pre-fix shell v2 running.
         # Embedded-code bundles pull + force-recreate; data/OIDC kept.
@@ -546,7 +546,7 @@ class KirraNVRTests(unittest.TestCase):
         src=Path(app.__file__).read_text()
         self.assertIn("systemctl enable {bundle_id} && systemctl restart {bundle_id}",src)
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"/"static"/"sw.js"
-        self.assertIn("kirraplay-suite-shell-v4",shipped.read_text())
+        self.assertIn("kirraplay-suite-shell-v7",shipped.read_text())
         compose=app.bundle_compose("kirraplaysuite")
         self.assertIn("./data:/opt/kirraplaysuite-data",compose)
         # hub12 stuck loading rooms: parallel poll, short timeout
@@ -2157,3 +2157,31 @@ class SshToggleTests(unittest.TestCase):
         self.assertFalse(r["ok"])
         r = app.ssh_action({"action": ["bogus"]}, role="admin")
         self.assertFalse(r["ok"])
+
+class KirraPlaySeparateAppsTests(unittest.TestCase):
+    def test_separate_default_apps_and_suite_v05(self):
+        default, other = app.app_store_bundle_sections()
+        ids = [b["id"] for b in default]
+        for bid in ("kirraplay", "kirramedia", "kirracast", "kirraplaysuite"):
+            self.assertIn(bid, ids)
+        self.assertLess(ids.index("kirraplay"), ids.index("kirraplaysuite"))
+        for bid, (mode, port, https) in app.KIRRAPLAY_APPS.items():
+            b = next(x for x in app.BUNDLES if x["id"] == bid)
+            self.assertEqual(b["port"], port)
+            compose = app.bundle_compose(bid)
+            self.assertIn(f"KIRRAPLAY_MODE={mode}", compose)
+            self.assertIn(f"KIRRAPLAY_PORT={port}", compose)
+            self.assertIn(f":{https}/auth/oidc/callback", compose)
+            self.assertIn(f"kirranas-{bid}", compose)
+            self.assertEqual(app.https_proxy_registry(cfg={})[bid]["backends"], [port])
+            self.assertEqual(app.install_modes(bid)["native"], "available")
+            spec = app.NATIVE_SPECS[bid]
+            self.assertEqual(spec["port"], port)
+            unit = app._generic_native_unit(bid, spec, "/tmp/kp", "192.168.1.9")
+            self.assertIn(f"KIRRAPLAY_MODE={mode}", unit)
+            self.assertIn(f"KIRRAPLAY_OIDC_CLIENT_ID=kirranas-{bid}", unit)
+            gate = app.gate_app(bid)
+            self.assertEqual(gate["sso_path"], "/auth/oidc/login")
+        shipped = Path(app.__file__).parent / "apps" / "kirraplaysuite"
+        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.5.0")
+        self.assertIn('VERSION = "0.5.0"', (shipped / "app.py").read_text())

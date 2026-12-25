@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPlay bundle refresh v0.5.0 + separate default apps (Rasel
+  26 Dec): embedded engine synced to KirraPlaySuite 0.5.0 (video,
+  KirraMedia poster-wall library, TV casting, standalone modes);
+  App Store Default now lists KirraPlay (8773/8484), KirraMedia
+  (8774/8485), KirraCast (8775/8486) as separate apps and
+  KirraPlay Suite (all three, 8772/8482) as the fourth — each
+  Docker/native, Gatekeeper SSO with its own OIDC client and data
+  folder, never installed by default, auto-refresh on update.
 - SSH toggle + hardening in Settings (admin only): live status
   (on/off, at boot, port, root/password login from sshd -T),
   Turn SSH on/off (installs openssh-server if missing, persists

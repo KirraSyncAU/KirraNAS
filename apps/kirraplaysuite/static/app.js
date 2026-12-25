@@ -24,12 +24,16 @@ var state = {
   rooms: [],
   kirraRooms: [],
   diagnostics: [],
+  diagnosticsDetail: null,
   castTimer: null,
   folder: { path: '', parent: null, mode: 'library', selected: '' },
   pendingPlaylistTrack: null,
   playOn: null,       // {trackIds:[], title, startIndex}
   lastProgressSent: 0,
-  triedTranscodeFor: null
+  triedTranscodeFor: null,
+  typeFilter: '',
+  shows: [],
+  transcodeTimer: null
 };
 
 /* ---------- helpers ---------- */
@@ -87,7 +91,18 @@ function busy(btn, label) {
   if (label) btn.textContent = label;
   return function () { btn.disabled = false; btn.textContent = old; };
 }
+function isVideo(t) { return t && t.media_type === 'video'; }
 function trackSub(t) {
+  if (isVideo(t)) {
+    var vbits = [];
+    if (t.show) vbits.push(t.show + (t.season ? ' · S' + t.season + 'E' + t.episode : ''));
+    if (t.year) vbits.push(t.year);
+    if (t.width && t.height) vbits.push(t.width + '×' + t.height);
+    if (t.duration) vbits.push(fmtTime(t.duration));
+    if (t.format) vbits.push(String(t.format).replace('.', '').toUpperCase());
+    if (t.needs_transcode) vbits.push('converts on first play');
+    return vbits.join(' · ');
+  }
   var bits = [t.artist, t.album, t.genre, t.year].filter(function (x) { return x; });
   if (t.duration) bits.push(fmtTime(t.duration));
   if (t.format) bits.push(String(t.format).toUpperCase());
@@ -123,14 +138,32 @@ function setArea(area) {
   });
   closeSideNav();
   if (area === 'cast') { loadRooms(); startCastPolling(); } else { stopCastPolling(); }
-  if (area === 'media') { loadLibraries(); loadFacets(); loadTracks(true); loadPlaylists(); loadRecent(); }
+  if (area === 'media') { loadLibraries().then(function () { setMediaTab(state.mediaTab || 'home'); }); }
   if (area === 'play') { loadRecent(); }
   window.scrollTo(0, 0);
 }
 document.querySelectorAll('[data-area]').forEach(function (btn) {
   btn.addEventListener('click', function () { setArea(btn.getAttribute('data-area')); });
 });
-$('brandLink').addEventListener('click', function (e) { e.preventDefault(); if (state.user) setArea('play'); });
+$('brandLink').addEventListener('click', function (e) { e.preventDefault(); if (state.user) setArea(defaultArea()); });
+/* Standalone modes: server reports mode/areas/default_area in status.
+   Single-app installs open on their app and hide the other apps' nav
+   (Help always stays). Suite mode shows everything. */
+function defaultArea() {
+  return (state.status && state.status.default_area) || 'play';
+}
+function applyMode() {
+  var areas = (state.status && state.status.areas) || ['play', 'media', 'cast'];
+  document.querySelectorAll('[data-area]').forEach(function (btn) {
+    var a = btn.getAttribute('data-area');
+    btn.hidden = a !== 'help' && areas.indexOf(a) === -1;
+  });
+  if (state.status && state.status.app) {
+    document.title = state.status.app;
+    var brand = $('brandName');
+    if (brand) brand.textContent = state.status.app;
+  }
+}
 function openSideNav() {
   $('sideNav').hidden = false;
   $('navBackdrop').hidden = false;
@@ -175,7 +208,8 @@ function enterApp() {
   $('logoutBtn').hidden = false;
   showOnly('appView');
   updateHelpStatus();
-  setArea('play');
+  applyMode();
+  setArea(defaultArea());
 }
 function updateHelpStatus() {
   var s = state.status || {};
@@ -189,6 +223,7 @@ function boot() {
     state.status = status;
     state.user = status.user || null;
     updateHelpStatus();
+    applyMode();
     if (!state.user) { showLogin(); }
     else { enterApp(); }
   }).catch(function (err) {
@@ -340,7 +375,7 @@ function chooseFolder(path, suggestedName) {
   } else {
     var btn = $('addLibraryBtn');
     var done = busy(btn, 'Adding…');
-    api('/api/libraries', { method: 'POST', body: { name: name, path: path } })
+    api('/api/libraries', { method: 'POST', body: { name: name, path: path, kind: $('folderKindInput').value } })
       .then(function (lib) {
         toast('Folder “' + name + '” added. Scanning…');
         return loadLibraries().then(function () { return scanLibrary(lib.id); });
@@ -352,6 +387,21 @@ function chooseFolder(path, suggestedName) {
 
 /* ---------- KirraPlay: in-app player ---------- */
 var audio = $('audioEl');
+var video = $('videoEl');
+var media = audio;   // active element: audioEl for music, videoEl for video
+function setMediaElement(item) {
+  var wantVideo = !!(item && (item.mediaType === 'video' ||
+    (item.track && isVideo(item.track))));
+  var next = wantVideo ? video : audio;
+  if (next !== media) { media.pause(); media.removeAttribute('src'); media.load(); }
+  media = next;
+  $('videoWrap').hidden = !wantVideo;
+  $('fullscreenBtn').hidden = !wantVideo;
+  $('castHonestNote').hidden = !wantVideo;
+  media.volume = Number($('volumeBar').value) / 100;
+  media.playbackRate = Number($('speedSelect').value) || 1;
+  return wantVideo;
+}
 function currentItem() { return state.queue[state.queueIndex] || null; }
 
 function renderQueue() {
@@ -380,12 +430,12 @@ $('queueList').addEventListener('click', function (e) {
     var wasCurrent = i === state.queueIndex;
     state.queue.splice(i, 1);
     if (i < state.queueIndex) state.queueIndex -= 1;
-    if (wasCurrent) { audio.pause(); audio.removeAttribute('src'); state.queueIndex = -1; setNowPlaying(null); }
+    if (wasCurrent) { media.pause(); media.removeAttribute('src'); state.queueIndex = -1; setNowPlaying(null); }
     renderQueue();
   }
 });
 $('clearQueueBtn').addEventListener('click', function () {
-  audio.pause(); audio.removeAttribute('src');
+  media.pause(); media.removeAttribute('src');
   state.queue = []; state.queueIndex = -1;
   setNowPlaying(null); renderQueue();
   toast('Queue cleared.');
@@ -399,10 +449,10 @@ function setNowPlaying(item) {
   updatePlayPauseBtn();
 }
 function updatePlayPauseBtn() {
-  $('playPauseBtn').textContent = (!audio.paused && !audio.ended) ? '⏸' : '▶';
+  $('playPauseBtn').textContent = (!media.paused && !media.ended) ? '⏸' : '▶';
 }
 function queueTrack(track, playNow, resumeAt) {
-  var item = { kind: 'track', title: track.title || 'Untitled', artist: track.artist || '', track: track, resumeAt: resumeAt || 0 };
+  var item = { kind: 'track', title: track.title || 'Untitled', artist: isVideo(track) ? trackSub(track) : (track.artist || ''), track: track, mediaType: track.media_type || 'audio', resumeAt: resumeAt || 0 };
   state.queue.push(item);
   renderQueue();
   if (playNow) playQueueIndex(state.queue.length - 1, resumeAt || 0);
@@ -413,29 +463,75 @@ function playQueueIndex(index, startAt) {
   if (!item) return;
   state.queueIndex = index;
   state.triedTranscodeFor = null;
+  clearTimeout(state.transcodeTimer);
+  $('transcodeBox').hidden = true;
+  setMediaElement(item);
   $('playerError').textContent = '';
   setNowPlaying(item);
   renderQueue();
   var seekTo = startAt || item.resumeAt || 0;
   var start = function (url) {
-    audio.src = url;
+    media.src = url;
     var onMeta = function () {
-      audio.removeEventListener('loadedmetadata', onMeta);
-      if (seekTo > 0 && isFinite(audio.duration) && seekTo < audio.duration - 2) audio.currentTime = seekTo;
+      media.removeEventListener('loadedmetadata', onMeta);
+      if (seekTo > 0 && isFinite(media.duration) && seekTo < media.duration - 2) media.currentTime = seekTo;
     };
-    audio.addEventListener('loadedmetadata', onMeta);
-    audio.play().catch(function (err) {
+    media.addEventListener('loadedmetadata', onMeta);
+    media.play().catch(function (err) {
       $('playerError').textContent = 'Playback was blocked or failed: ' + err.message + ' Tap ▶ to try again.';
       updatePlayPauseBtn();
     });
   };
-  if (item.kind === 'track') {
+  if (item.kind === 'track' && isVideo(item.track) && item.track.needs_transcode) {
+    convertThenPlay(item, start);
+  } else if (item.kind === 'track') {
     api('/api/tracks/' + encodeURIComponent(item.track.id) + '/stream-url', { method: 'POST', body: {} })
-      .then(function (data) { start(data.url); })
+      .then(function (data) { attachSubtitles(item); start(data.url); })
       .catch(function (err) { $('playerError').textContent = err.message; toast(err.message, true); });
   } else {
     start(item.url);
   }
+}
+function attachSubtitles(item) {
+  Array.prototype.forEach.call(video.querySelectorAll('track'), function (t) { t.remove(); });
+  if (!item.track || !isVideo(item.track)) return;
+  (item.track.subtitles || []).forEach(function (sub, i) {
+    var el = document.createElement('track');
+    el.kind = 'subtitles';
+    el.label = sub.label || 'Subtitles';
+    el.srclang = sub.lang || 'en';
+    el.src = sub.url;
+    if (i === 0) el.default = true;
+    video.appendChild(el);
+  });
+}
+function convertThenPlay(item, start) {
+  var id = encodeURIComponent(item.track.id);
+  $('transcodeBox').hidden = false;
+  $('transcodeBar').style.width = '0%';
+  $('transcodeStatus').textContent = 'Converting this video for your browser — first play only…';
+  var poll = function () {
+    api('/api/tracks/' + id + '/transcode').then(function (job) {
+      $('transcodeBar').style.width = (job.progress || 0) + '%';
+      $('transcodeStatus').textContent = job.status === 'ready'
+        ? 'Converted — playing now.'
+        : 'Converting this video for your browser — ' + (job.progress || 0) + '% (first play only)';
+      if (job.status === 'ready') {
+        $('transcodeBox').hidden = true;
+        return api('/api/tracks/' + id + '/stream-url', { method: 'POST', body: { transcode: true } })
+          .then(function (data) { attachSubtitles(item); start(data.url); });
+      }
+      if (job.status === 'error') throw new Error(job.error || 'Conversion failed.');
+      state.transcodeTimer = setTimeout(poll, 1500);
+    }).catch(function (err) {
+      $('transcodeBox').hidden = true;
+      $('playerError').textContent = err.message;
+      toast(err.message, true);
+    });
+  };
+  api('/api/tracks/' + id + '/transcode', { method: 'POST', body: {} })
+    .then(poll)
+    .catch(function (err) { $('transcodeBox').hidden = true; $('playerError').textContent = err.message; });
 }
 function nextIndex(auto) {
   if (!state.queue.length) return -1;
@@ -458,20 +554,20 @@ function playNext(auto) {
 }
 function playPrev() {
   if (!state.queue.length) return;
-  if (audio.currentTime > 4) { audio.currentTime = 0; return; }
+  if (media.currentTime > 4) { media.currentTime = 0; return; }
   var i = state.queueIndex - 1;
   if (i < 0) i = state.queue.length - 1;
   playQueueIndex(i, 0);
 }
 $('playPauseBtn').addEventListener('click', togglePlay);
 function togglePlay() {
-  if (!audio.src) {
+  if (!media.src) {
     if (state.queue.length) playQueueIndex(state.queueIndex >= 0 ? state.queueIndex : 0, 0);
     else toast('Nothing to play yet — add a track from KirraMedia or open a file.');
     return;
   }
-  if (audio.paused) audio.play().catch(function (err) { $('playerError').textContent = err.message; });
-  else audio.pause();
+  if (media.paused) media.play().catch(function (err) { $('playerError').textContent = err.message; });
+  else media.pause();
 }
 $('nextBtn').addEventListener('click', function () { playNext(false); });
 $('prevBtn').addEventListener('click', playPrev);
@@ -487,48 +583,59 @@ $('repeatBtn').addEventListener('click', function () {
   $('repeatBtn').classList.toggle('is-on', state.repeat !== 'off');
 });
 $('seekBar').addEventListener('input', function () {
-  if (isFinite(audio.duration) && audio.duration > 0) {
-    audio.currentTime = (Number($('seekBar').value) / 1000) * audio.duration;
+  if (isFinite(media.duration) && media.duration > 0) {
+    media.currentTime = (Number($('seekBar').value) / 1000) * media.duration;
   }
 });
 $('volumeBar').addEventListener('input', function () {
-  audio.volume = Number($('volumeBar').value) / 100;
-  audio.muted = false;
-  $('muteBtn').textContent = audio.volume === 0 ? '🔇' : '🔊';
+  media.volume = Number($('volumeBar').value) / 100;
+  media.muted = false;
+  $('muteBtn').textContent = media.volume === 0 ? '🔇' : '🔊';
 });
 $('muteBtn').addEventListener('click', toggleMute);
 function toggleMute() {
-  audio.muted = !audio.muted;
-  $('muteBtn').textContent = audio.muted ? '🔇' : '🔊';
+  media.muted = !media.muted;
+  $('muteBtn').textContent = media.muted ? '🔇' : '🔊';
 }
-audio.volume = 0.9;
-audio.addEventListener('play', updatePlayPauseBtn);
-audio.addEventListener('pause', function () { updatePlayPauseBtn(); saveProgress(true); });
-audio.addEventListener('timeupdate', function () {
-  $('curTime').textContent = fmtTime(audio.currentTime);
-  $('durTime').textContent = fmtTime(audio.duration);
-  if (isFinite(audio.duration) && audio.duration > 0) {
-    $('seekBar').value = String(Math.round((audio.currentTime / audio.duration) * 1000));
+$('speedSelect').addEventListener('change', function () {
+  media.playbackRate = Number($('speedSelect').value) || 1;
+  toast('Speed ' + $('speedSelect').value + '×');
+});
+$('fullscreenBtn').addEventListener('click', function () {
+  var wrap = $('videoWrap');
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (wrap.requestFullscreen) wrap.requestFullscreen();
+  else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+});
+audio.volume = 0.9; video.volume = 0.9;
+[audio, video].forEach(function (el) {
+el.addEventListener('play', updatePlayPauseBtn);
+el.addEventListener('pause', function () { updatePlayPauseBtn(); saveProgress(true); });
+el.addEventListener('timeupdate', function () {
+  $('curTime').textContent = fmtTime(media.currentTime);
+  $('durTime').textContent = fmtTime(media.duration);
+  if (isFinite(media.duration) && media.duration > 0) {
+    $('seekBar').value = String(Math.round((media.currentTime / media.duration) * 1000));
   }
   saveProgress(false);
 });
-audio.addEventListener('loadedmetadata', function () {
-  $('durTime').textContent = fmtTime(audio.duration);
+media.addEventListener('loadedmetadata', function () {
+  $('durTime').textContent = fmtTime(media.duration);
 });
-audio.addEventListener('ended', function () {
+media.addEventListener('ended', function () {
   saveProgress(true);
-  if (state.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
+  if (state.repeat === 'one') { media.currentTime = 0; media.play(); return; }
   playNext(true);
   loadRecent();
 });
-audio.addEventListener('error', function () {
-  if (!audio.src) return;
+media.addEventListener('error', function () {
+  if (!media.src) return;
   var item = currentItem();
   // One honest retry: ask the server for a converted stream if available.
   if (item && item.kind === 'track' && state.triedTranscodeFor !== item.track.id) {
     state.triedTranscodeFor = item.track.id;
-    api('/api/tracks/' + encodeURIComponent(item.track.id) + '/stream-url?transcode=1')
-      .then(function (data) { audio.src = data.url; return audio.play(); })
+    api('/api/tracks/' + encodeURIComponent(item.track.id) + '/stream-url', { method: 'POST', body: { transcode: true } })
+      .then(function (data) { media.src = data.url; return media.play(); })
       .catch(function () {
         $('playerError').textContent = 'This track could not be played in the browser' +
           (state.status && !state.status.ffmpeg ? ' and audio conversion (FFmpeg) is not available on the server.' : '.');
@@ -538,15 +645,16 @@ audio.addEventListener('error', function () {
   }
   updatePlayPauseBtn();
 });
+});
 function saveProgress(force) {
   var item = currentItem();
-  if (!item || item.kind !== 'track' || !audio.src) return;
+  if (!item || item.kind !== 'track' || !media.src) return;
   var now = Date.now();
   if (!force && now - state.lastProgressSent < 10000) return;
   state.lastProgressSent = now;
   api('/api/progress', {
     method: 'POST',
-    body: { track_id: item.track.id, position: audio.currentTime || 0, duration: isFinite(audio.duration) ? audio.duration : (item.track.duration || 0) }
+    body: { track_id: item.track.id, position: media.currentTime || 0, duration: isFinite(media.duration) ? media.duration : (item.track.duration || 0) }
   }).catch(function () { /* progress is best-effort; never interrupt playback */ });
 }
 
@@ -554,16 +662,20 @@ function saveProgress(force) {
 function addLocalFiles(files) {
   var added = 0;
   Array.prototype.forEach.call(files || [], function (file) {
-    if (file.type && file.type.indexOf('audio') !== 0 && !/\.(mp3|flac|m4a|aac|ogg|opus|wav)$/i.test(file.name)) return;
+    var isVid = (file.type && file.type.indexOf('video') === 0) ||
+      /\.(mp4|m4v|mkv|webm|avi|mov|wmv|mpg|mpeg|ts|3gp|ogv)$/i.test(file.name);
+    if (!isVid && file.type && file.type.indexOf('audio') !== 0 &&
+        !/\.(mp3|flac|m4a|aac|ogg|opus|wav)$/i.test(file.name)) return;
     state.queue.push({
       kind: 'local',
       title: file.name.replace(/\.[^.]+$/, ''),
       artist: 'File on this device',
+      mediaType: isVid ? 'video' : 'audio',
       url: URL.createObjectURL(file)
     });
     added += 1;
   });
-  if (!added) { toast('No audio files found in that selection.', true); return; }
+  if (!added) { toast('No audio or video files found in that selection.', true); return; }
   renderQueue();
   toast(added + (added === 1 ? ' file' : ' files') + ' added to the queue.');
   if (state.queueIndex === -1) playQueueIndex(state.queue.length - added, 0);
@@ -605,10 +717,10 @@ document.addEventListener('keydown', function (e) {
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
   if (!$('appView') || $('appView').hidden) return;
   if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-  else if (e.key === 'ArrowRight') { audio.currentTime = Math.min((audio.duration || 0), audio.currentTime + 10); }
-  else if (e.key === 'ArrowLeft') { audio.currentTime = Math.max(0, audio.currentTime - 10); }
-  else if (e.key === 'ArrowUp') { e.preventDefault(); audio.volume = Math.min(1, audio.volume + 0.1); $('volumeBar').value = String(Math.round(audio.volume * 100)); }
-  else if (e.key === 'ArrowDown') { e.preventDefault(); audio.volume = Math.max(0, audio.volume - 0.1); $('volumeBar').value = String(Math.round(audio.volume * 100)); }
+  else if (e.key === 'ArrowRight') { media.currentTime = Math.min((media.duration || 0), media.currentTime + 10); }
+  else if (e.key === 'ArrowLeft') { media.currentTime = Math.max(0, media.currentTime - 10); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); media.volume = Math.min(1, media.volume + 0.1); $('volumeBar').value = String(Math.round(media.volume * 100)); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); media.volume = Math.max(0, media.volume - 0.1); $('volumeBar').value = String(Math.round(media.volume * 100)); }
   else if (e.key === 'n' || e.key === 'N') playNext(false);
   else if (e.key === 'p' || e.key === 'P') playPrev();
   else if (e.key === 'm' || e.key === 'M') toggleMute();
@@ -663,6 +775,14 @@ $('addLibraryBtn').addEventListener('click', function () {
 function loadLibraries() {
   return api('/api/libraries').then(function (libs) {
     state.libraries = Array.isArray(libs) ? libs : (libs.libraries || []);
+    var libSel = $('catalogLibrary');
+    if (libSel) {
+      var cur = libSel.value;
+      libSel.innerHTML = '<option value="">All libraries</option>' + state.libraries.map(function (lib) {
+        return '<option value="' + esc(lib.id) + '">' + esc(lib.name) + ' (' + esc(lib.kind || 'mixed') + ')</option>';
+      }).join('');
+      libSel.value = cur;
+    }
     if (!state.libraries.length) {
       $('librariesList').innerHTML = '<p class="muted">No music folders yet. Tap “Add music folder…” and browse to where your music lives.</p>';
       return;
@@ -670,7 +790,8 @@ function loadLibraries() {
     $('librariesList').innerHTML = state.libraries.map(function (lib) {
       return '<div class="library-row">' +
         '<div class="row space-between wrap"><strong>' + esc(lib.name) + '</strong>' +
-        '<span class="badge">' + esc(lib.track_count == null ? 0 : lib.track_count) + ' tracks</span></div>' +
+        '<span class="badge">' + esc(lib.kind || 'mixed') + '</span>' +
+        '<span class="badge">' + (lib.movie_count || 0) + ' movies · ' + (lib.episode_count || 0) + ' episodes · ' + (lib.song_count || 0) + ' songs</span></div>' +
         '<div class="path">' + esc(lib.path) + '</div>' +
         '<div class="muted small">Last scan: ' + esc(fmtDate(lib.last_scan)) + '</div>' +
         '<div class="row wrap" style="margin-top:.5rem">' +
@@ -711,7 +832,7 @@ function scanLibrary(id) {
     };
   }
   return startScan(id, els).then(function () {
-    loadLibraries(); loadTracks(true); loadFacets();
+    loadLibraries(); loadTracks(true); loadFacets(); loadHome();
   }).catch(function (err) { toast(err.message, true); });
 }
 function startScan(libraryId, els) {
@@ -774,13 +895,16 @@ function loadFacets() {
   }).catch(function () { /* filters stay empty until a scan provides values */ });
 }
 function trackRow(t) {
-  return '<div class="track-row"><div class="track-main">' +
+  return '<div class="track-row">' +
+    (t.art_url ? '<img class="track-thumb" alt="" loading="lazy" src="' + esc(t.art_url) + '">' : '') +
+    '<div class="track-main">' +
     '<div class="track-title">' + esc(t.title || 'Untitled') + '</div>' +
     '<div class="track-sub">' + esc(trackSub(t)) + '</div></div>' +
     '<div class="track-actions">' +
     '<button type="button" class="btn small-btn btn-primary" data-track-play="' + esc(t.id) + '">▶ Play</button>' +
     '<button type="button" class="btn small-btn" data-track-queue="' + esc(t.id) + '">+ Queue</button>' +
     '<button type="button" class="btn small-btn" data-track-playlist="' + esc(t.id) + '">+ Playlist</button>' +
+    stateButtons(t) +
     '<button type="button" class="btn small-btn" data-track-cast="' + esc(t.id) + '">Play on…</button>' +
     '</div></div>';
 }
@@ -793,7 +917,8 @@ function loadTracks(reset) {
   if ($('filterAlbum').value) params.set('album', $('filterAlbum').value);
   if ($('filterGenre').value) params.set('genre', $('filterGenre').value);
   if ($('filterYear').value) params.set('year', $('filterYear').value);
-  params.set('sort', $('sortSelect').value);
+  if (state.typeFilter) params.set('type', state.typeFilter);
+  params.set('sort', state.typeFilter === 'video' ? 'show' : $('sortSelect').value);
   params.set('limit', String(state.tracksLimit));
   params.set('offset', String(state.tracksOffset));
   if (reset) $('tracksList').innerHTML = '<p class="muted">Loading tracks…</p>';
@@ -818,7 +943,16 @@ $('searchInput').addEventListener('input', function () {
 ['filterArtist', 'filterAlbum', 'filterGenre', 'filterYear', 'sortSelect'].forEach(function (id) {
   $(id).addEventListener('change', function () { loadTracks(true); });
 });
-$('refreshTracksBtn').addEventListener('click', function () { loadFacets(); loadTracks(true); loadLibraries(); });
+document.querySelectorAll('[data-type-filter]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    state.typeFilter = btn.getAttribute('data-type-filter');
+    document.querySelectorAll('[data-type-filter]').forEach(function (b) {
+      b.classList.toggle('is-on', b === btn);
+    });
+    loadTracks(true);
+  });
+});
+$('refreshTracksBtn').addEventListener('click', function () { loadFacets(); loadTracks(true); loadLibraries(); loadHome(); });
 $('loadMoreBtn').addEventListener('click', function () { loadTracks(false); });
 $('tracksList').addEventListener('click', function (e) {
   var play = e.target.closest('[data-track-play]');
@@ -836,6 +970,7 @@ $('tracksList').addEventListener('click', function (e) {
   else if (playlist) openPlaylistPicker(track);
   else if (cast) openPlayOn([track.id], track.title);
 });
+
 
 /* ---------- KirraMedia: playlists ---------- */
 function loadPlaylists() {
@@ -1007,6 +1142,302 @@ $('playlistPickCreateForm').addEventListener('submit', function (e) {
     .catch(function (err) { toast(err.message, true); });
 });
 
+
+/* ---------- KirraMedia library GUI (Phase 2 step 2) ---------- */
+state.mediaTab = 'home';
+state.catalogItems = [];
+state.detailTracks = [];
+
+function posterArt(item, cls) {
+  var url = item.art_url || item.thumb_url || '';
+  if (url) return '<img class="' + cls + '" alt="" loading="lazy" src="' + esc(url) + '">';
+  var label = isVideo(item) ? '▶' : '♪';
+  return '<div class="' + cls + ' poster-fallback" aria-hidden="true">' + label + '</div>';
+}
+function stateButtons(t) {
+  return '<button type="button" class="btn small-btn' + (t.favorite ? ' is-on' : '') +
+    '" data-fav="' + esc(t.id) + '" aria-pressed="' + !!t.favorite + '" title="Favourite">♥</button>' +
+    '<button type="button" class="btn small-btn' + (t.played ? ' is-on' : '') +
+    '" data-played="' + esc(t.id) + '" aria-pressed="' + !!t.played + '" title="' +
+    (isVideo(t) ? 'Watched' : 'Played') + '">✓</button>';
+}
+function trackCard(t, resume) {
+  trackCache[t.id] = t;
+  var pct = t.progress_pct || (t.duration && t.position ? Math.round(100 * t.position / t.duration) : 0);
+  return '<article class="poster-card">' + posterArt(t, 'poster-img') +
+    '<div class="poster-body"><div class="track-title">' + esc(t.title || 'Untitled') + '</div>' +
+    '<div class="track-sub">' + esc(trackSub(t)) + '</div>' +
+    (pct > 0 && pct < 100 ? '<div class="mini-progress"><div style="width:' + pct + '%"></div></div>' +
+      '<div class="muted small">' + pct + '% · stopped at ' + fmtTime(t.position) + '</div>' : '') +
+    (t.played ? '<span class="badge ok">✓ ' + (isVideo(t) ? 'Watched' : 'Played') + '</span>' : '') +
+    '<div class="row wrap poster-actions">' +
+    '<button type="button" class="btn small-btn btn-primary" data-card-play="' + esc(t.id) + '" data-resume="' +
+      (resume && t.position ? t.position : 0) + '">▶ ' + (resume && t.position > 5 ? 'Resume' : 'Play') + '</button>' +
+    '<button type="button" class="btn small-btn" data-card-queue="' + esc(t.id) + '">+ Queue</button>' +
+    stateButtons(t) +
+    (isVideo(t) ? '<button type="button" class="btn small-btn" data-card-detail="movie" data-detail-id="' + esc(t.id) + '">Details</button>' : '') +
+    '<button type="button" class="btn small-btn" data-card-cast="' + esc(t.id) + '">Play on…</button>' +
+    '</div></div></article>';
+}
+function groupCard(g) {
+  var sub = g.kind === 'show'
+    ? g.episode_count + (g.episode_count === 1 ? ' episode' : ' episodes') +
+      (g.seasons && g.seasons.length ? ' · Season ' + g.seasons.join(', ') : '') +
+      (g.unplayed_count ? ' · ' + g.unplayed_count + ' unwatched' : ' · ✓ watched')
+    : g.kind === 'album'
+      ? (g.artist || '') + (g.year ? ' · ' + g.year : '') + ' · ' + g.track_count + ' tracks'
+      : (g.albums ? g.albums.length + ' albums · ' : '') + g.track_count + ' tracks';
+  (g.tracks || g.episodes || []).forEach(function (t) { trackCache[t.id] = t; });
+  return '<article class="poster-card">' + posterArt(g, 'poster-img') +
+    '<div class="poster-body"><div class="track-title">' + esc(g.name) + '</div>' +
+    '<div class="track-sub">' + esc(sub) + '</div>' +
+    (g.favorite ? '<span class="badge ok">♥ Favourite</span>' : '') +
+    '<div class="row wrap poster-actions">' +
+    '<button type="button" class="btn small-btn btn-primary" data-group-play="' + esc(g.kind) +
+      '" data-group-name="' + esc(g.name) + '" data-group-artist="' + esc(g.artist || '') + '">▶ Play</button>' +
+    '<button type="button" class="btn small-btn" data-group-detail="' + esc(g.kind) +
+      '" data-group-name="' + esc(g.name) + '" data-group-artist="' + esc(g.artist || '') + '">Details</button>' +
+    '</div></div></article>';
+}
+function rail(el, items, empty, resume) {
+  el.innerHTML = items && items.length
+    ? items.map(function (t) { return trackCard(t, resume); }).join('')
+    : '<p class="muted">' + esc(empty) + '</p>';
+}
+function loadHome() {
+  return api('/api/home').then(function (h) {
+    rail($('homeContinueWatching'), h.continue_watching, 'Nothing in progress — start a movie or episode and it will wait for you here.', true);
+    rail($('homeContinueListening'), h.continue_listening, 'Nothing in progress — play a song and you can pick it up here.', true);
+    rail($('homeRecent'), h.recently_added, 'Nothing added yet — add a media folder in Folders & playlists and scan it.', false);
+    rail($('homeFavorites'), h.favorites, 'Tap ♥ on any movie, episode or song and it will live here.', false);
+    var c = h.counts || {};
+    $('homeLibraries').innerHTML =
+      '<div class="row wrap">' +
+      [['Movies', c.movies, 'movies'], ['Shows', c.shows, 'shows'],
+       ['Albums', c.albums, 'albums'], ['Artists', c.artists, 'artists'],
+       ['Songs', c.songs, 'albums']].map(function (x) {
+        return '<button type="button" class="btn" data-home-tab="' + x[2] + '">' +
+          esc(x[0]) + ' · ' + (x[1] || 0) + '</button>';
+      }).join('') + '</div>' +
+      (state.libraries.length ? state.libraries.map(function (lib) {
+        return '<div class="library-row"><strong>' + esc(lib.name) + '</strong> ' +
+          '<span class="badge">' + esc(lib.kind || 'mixed') + '</span> ' +
+          '<span class="muted small">' + (lib.movie_count || 0) + ' movies · ' +
+          (lib.episode_count || 0) + ' episodes · ' + (lib.song_count || 0) + ' songs</span></div>';
+      }).join('') : '<p class="muted">No libraries yet.</p>');
+  }).catch(function (err) {
+    $('homeContinueWatching').innerHTML = '<p class="error-text">' + esc(err.message) + '</p>';
+  });
+}
+function setMediaTab(tab) {
+  state.mediaTab = tab;
+  document.querySelectorAll('[data-media-tab]').forEach(function (b) {
+    b.classList.toggle('is-on', b.getAttribute('data-media-tab') === tab);
+  });
+  $('mediaDetail').hidden = true;
+  $('mediaTab-home').hidden = tab !== 'home';
+  $('mediaTab-catalog').hidden = ['movies', 'shows', 'albums', 'artists'].indexOf(tab) === -1;
+  $('mediaTab-search').hidden = tab !== 'search';
+  $('mediaTab-folders').hidden = tab !== 'folders';
+  if (tab === 'home') loadHome();
+  else if (tab === 'folders') { loadLibraries(); loadFacets(); loadTracks(true); loadPlaylists(); loadRecent(); }
+  else if (tab !== 'search') loadCatalog();
+}
+document.querySelectorAll('[data-media-tab]').forEach(function (b) {
+  b.addEventListener('click', function () { setMediaTab(b.getAttribute('data-media-tab')); });
+});
+function loadCatalog() {
+  var params = new URLSearchParams();
+  params.set('kind', state.mediaTab);
+  if ($('catalogSearch').value.trim()) params.set('q', $('catalogSearch').value.trim());
+  if ($('catalogOnly').value) params.set('only', $('catalogOnly').value);
+  if ($('catalogLibrary').value) params.set('library_id', $('catalogLibrary').value);
+  params.set('sort', $('catalogSort').value);
+  $('catalogGrid').innerHTML = '<p class="muted">Loading…</p>';
+  return api('/api/catalog?' + params.toString()).then(function (data) {
+    state.catalogItems = data.items || [];
+    $('catalogTotal').textContent = data.total + (data.total === 1 ? ' item' : ' items') +
+      ' in ' + state.mediaTab + ' · artwork and details from your files';
+    $('catalogGrid').innerHTML = state.catalogItems.length
+      ? state.catalogItems.map(function (i) {
+          return i.kind ? groupCard(i) : trackCard(i, false);
+        }).join('')
+      : '<p class="muted">Nothing here yet. Add a media folder in Folders &amp; playlists, scan it, or clear the search/filters.</p>';
+  }).catch(function (err) {
+    $('catalogGrid').innerHTML = '<p class="error-text">' + esc(err.message) + '</p>';
+  });
+}
+var catalogDebounce = null;
+$('catalogSearch').addEventListener('input', function () {
+  clearTimeout(catalogDebounce);
+  catalogDebounce = setTimeout(loadCatalog, 350);
+});
+['catalogOnly', 'catalogSort', 'catalogLibrary'].forEach(function (id) {
+  $(id).addEventListener('change', loadCatalog);
+});
+function detailUrl(kind, name, artist, id) {
+  var p = new URLSearchParams(); p.set('kind', kind);
+  if (name) p.set('name', name);
+  if (artist) p.set('artist', artist);
+  if (id) p.set('id', id);
+  return '/api/detail?' + p.toString();
+}
+function openDetail(kind, name, artist, id) {
+  return api(detailUrl(kind, name, artist, id)).then(function (d) {
+    var tracks = d.tracks || [];
+    state.detailTracks = tracks;
+    tracks.forEach(function (t) { trackCache[t.id] = t; });
+    var title = d.name || (d.item && d.item.title) || 'Details';
+    var sub = kind === 'album' ? (d.artist || '') + (d.year ? ' · ' + d.year : '')
+      : kind === 'show' ? tracks.length + ' episodes'
+      : kind === 'artist' ? tracks.length + ' tracks'
+      : trackSub(d.item || {});
+    var listHtml = '';
+    if (d.seasons) {
+      listHtml = d.seasons.map(function (s) {
+        return '<h3>' + (s.season ? 'Season ' + s.season : 'Episodes') + '</h3>' +
+          s.episodes.map(detailRow).join('');
+      }).join('');
+    } else if (d.albums) {
+      listHtml = d.albums.map(function (a) {
+        return '<h3>' + esc(a.name) + '</h3>' + a.tracks.map(detailRow).join('');
+      }).join('');
+    } else {
+      listHtml = tracks.map(detailRow).join('');
+    }
+    $('mediaDetail').innerHTML =
+      '<div class="detail-head">' + posterArt(d.item || d, 'detail-img') +
+      '<div><h2>' + esc(title) + '</h2><p class="muted">' + esc(sub) + '</p>' +
+      '<div class="row wrap">' +
+      '<button type="button" class="btn btn-primary" data-detail-playall>▶ Play all</button>' +
+      '<button type="button" class="btn" data-detail-queueall>+ Queue all</button>' +
+      (tracks.length
+        ? '<button type="button" class="btn" data-detail-cast>Play on…</button>' : '') +
+      '<button type="button" class="btn btn-ghost" data-detail-close>Close</button>' +
+      '</div></div></div><div class="track-list">' + listHtml + '</div>';
+    $('mediaDetail').hidden = false;
+    $('mediaDetail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }).catch(function (err) { toast(err.message, true); });
+}
+function detailRow(t) {
+  var label = t.show && t.season ? 'S' + t.season + 'E' + t.episode + ' · ' + t.title
+    : (t.track_no ? t.track_no + '. ' : '') + t.title;
+  return '<div class="track-row">' +
+    (t.art_url ? '<img class="track-thumb" alt="" loading="lazy" src="' + esc(t.art_url) + '">' : '') +
+    '<div class="track-main"><div class="track-title">' + esc(label) + '</div>' +
+    '<div class="track-sub">' + esc(trackSub(t)) +
+    (t.position > 5 ? ' · stopped at ' + fmtTime(t.position) : '') + '</div></div>' +
+    '<div class="track-actions">' +
+    '<button type="button" class="btn small-btn btn-primary" data-card-play="' + esc(t.id) +
+      '" data-resume="' + (t.position || 0) + '">▶</button>' +
+    '<button type="button" class="btn small-btn" data-card-queue="' + esc(t.id) + '">+ Queue</button>' +
+    '<button type="button" class="btn small-btn" data-card-cast="' + esc(t.id) + '">Play on…</button>' +
+    stateButtons(t) + '</div></div>';
+}
+function playTracks(tracks, queueOnly) {
+  if (!tracks.length) { toast('Nothing to play here yet.', true); return; }
+  var startAt = state.queue.length;
+  tracks.forEach(function (t) { queueTrack(t, false, 0); });
+  if (queueOnly) { toast(tracks.length + ' added to queue.'); return; }
+  playQueueIndex(startAt, tracks[0].position > 5 ? tracks[0].position : 0);
+  setArea('play');
+}
+function toggleTrackState(btn, field) {
+  var id = btn.getAttribute(field === 'favorite' ? 'data-fav' : 'data-played');
+  var track = trackCache[id];
+  var next = !(track && track[field]);
+  var body = {}; body[field] = next;
+  api('/api/tracks/' + encodeURIComponent(id) + '/state', { method: 'POST', body: body })
+    .then(function (r) {
+      if (track) track[field] = r[field];
+      btn.classList.toggle('is-on', r[field]);
+      btn.setAttribute('aria-pressed', String(r[field]));
+      toast(field === 'favorite'
+        ? (r.favorite ? 'Added to favourites ♥' : 'Removed from favourites.')
+        : (r.played ? 'Marked ' + (track && isVideo(track) ? 'watched ✓' : 'played ✓')
+                    : 'Marked not ' + (track && isVideo(track) ? 'watched.' : 'played.')));
+      if (state.mediaTab === 'home') loadHome();
+    }).catch(function (err) { toast(err.message, true); });
+}
+function mediaClick(e) {
+  var fav = e.target.closest('[data-fav]');
+  var played = e.target.closest('[data-played]');
+  var play = e.target.closest('[data-card-play]');
+  var queue = e.target.closest('[data-card-queue]');
+  var cast = e.target.closest('[data-card-cast]');
+  var detail = e.target.closest('[data-card-detail]');
+  var gPlay = e.target.closest('[data-group-play]');
+  var gDetail = e.target.closest('[data-group-detail]');
+  var homeTab = e.target.closest('[data-home-tab]');
+  if (fav) return toggleTrackState(fav, 'favorite');
+  if (played) return toggleTrackState(played, 'played');
+  if (homeTab) return setMediaTab(homeTab.getAttribute('data-home-tab'));
+  if (play || queue || cast) {
+    var btn = play || queue || cast;
+    var id = btn.getAttribute('data-card-play') || btn.getAttribute('data-card-queue') ||
+             btn.getAttribute('data-card-cast');
+    var track = trackCache[id];
+    if (!track) return;
+    if (play) { queueTrack(track, true, Number(play.getAttribute('data-resume')) || 0); setArea('play'); }
+    else if (queue) { queueTrack(track, false, 0); toast('Added to queue: ' + track.title); }
+    else openPlayOn([track.id], track.title);
+    return;
+  }
+  if (detail) return openDetail('movie', '', '', detail.getAttribute('data-detail-id'));
+  if (gDetail) return openDetail(gDetail.getAttribute('data-group-detail'),
+    gDetail.getAttribute('data-group-name'), gDetail.getAttribute('data-group-artist'), '');
+  if (gPlay) {
+    var kind = gPlay.getAttribute('data-group-play');
+    var item = state.catalogItems.filter(function (i) {
+      return i.kind === kind && i.name === gPlay.getAttribute('data-group-name') &&
+        (i.artist || '') === gPlay.getAttribute('data-group-artist');
+    })[0];
+    if (item) playTracks(item.episodes || item.tracks || [], false);
+    return;
+  }
+  if (e.target.closest('[data-detail-close]')) { $('mediaDetail').hidden = true; return; }
+  if (e.target.closest('[data-detail-playall]')) return playTracks(state.detailTracks, false);
+  if (e.target.closest('[data-detail-queueall]')) return playTracks(state.detailTracks, true);
+  if (e.target.closest('[data-detail-cast]')) {
+    return openPlayOn(state.detailTracks.map(function (t) { return t.id; }), 'Album');
+  }
+}
+$('area-media').addEventListener('click', mediaClick);
+var globalDebounce = null;
+$('globalSearch').addEventListener('input', function () {
+  clearTimeout(globalDebounce);
+  globalDebounce = setTimeout(function () {
+    var q = $('globalSearch').value.trim();
+    if (!q) {
+      $('searchResults').innerHTML = '<p class="muted">Start typing — search covers every library on this server.</p>';
+      return;
+    }
+    api('/api/search?q=' + encodeURIComponent(q)).then(function (r) {
+      r.tracks.forEach(function (t) { trackCache[t.id] = t; });
+      var html = '';
+      if (r.shows.length) html += '<h3>Shows</h3><div class="row wrap">' + r.shows.map(function (name) {
+        return '<button type="button" class="btn" data-group-detail="show" data-group-name="' +
+          esc(name) + '" data-group-artist="">' + esc(name) + '</button>';
+      }).join('') + '</div>';
+      if (r.albums.length) html += '<h3>Albums</h3><div class="row wrap">' + r.albums.map(function (a) {
+        return '<button type="button" class="btn" data-group-detail="album" data-group-name="' +
+          esc(a.name) + '" data-group-artist="' + esc(a.artist) + '">' +
+          esc(a.name) + ' · ' + esc(a.artist) + '</button>';
+      }).join('') + '</div>';
+      if (r.artists.length) html += '<h3>Artists</h3><div class="row wrap">' + r.artists.map(function (name) {
+        return '<button type="button" class="btn" data-group-detail="artist" data-group-name="' +
+          esc(name) + '" data-group-artist="">' + esc(name) + '</button>';
+      }).join('') + '</div>';
+      html += '<h3>Tracks &amp; episodes</h3>' + (r.tracks.length
+        ? '<div class="track-list">' + r.tracks.map(detailRow).join('') + '</div>'
+        : '<p class="muted">No matches for “' + esc(q) + '”.</p>');
+      $('searchResults').innerHTML = html;
+    }).catch(function (err) {
+      $('searchResults').innerHTML = '<p class="error-text">' + esc(err.message) + '</p>';
+    });
+  }, 350);
+});
+
 /* ---------- KirraCast ---------- */
 function startCastPolling() {
   stopCastPolling();
@@ -1027,12 +1458,41 @@ function loadRooms(quiet) {
     state.kirraRooms = data.kirra_rooms || [];
     renderKirraRooms();
     state.diagnostics = data.diagnostics || [];
+    state.diagnosticsDetail = data.diagnostics_detail || null;
+    renderDiagnostics();
     renderRooms();
     return data;
   }).catch(function (err) {
-    $('castStatus').textContent = 'Could not load rooms — ' + err.message + ' Tap Discover speakers to retry.';
+    $('castStatus').textContent = 'Could not load rooms — ' + err.message + ' Tap Discover to retry.';
     if (!quiet) $('roomsList').innerHTML = '<p class="error-text">' + esc(err.message) + '</p>';
   });
+}
+function renderDiagnostics() {
+  var box = $('castDiagnostics');
+  if (!box) return;
+  var d = state.diagnosticsDetail;
+  if (!d) { box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = '<h2>Network check</h2>' + (d.checks || []).map(function (c) {
+    return '<p>' + (c.ok ? '✅' : '⚠️') + ' <strong>' + esc(c.label) +
+      ':</strong> ' + esc(c.detail) + '</p>';
+  }).join('') +
+    '<details><summary>Speakers or TV not showing up?</summary><ul class="checklist">' +
+    (d.hints || []).map(function (h) { return '<li>' + esc(h) + '</li>'; }).join('') +
+    '</ul></details>';
+}
+function deviceKindLabel(room) {
+  return room.kind === 'tv' ? '📺 TV' : '🔊 Speaker';
+}
+function syncLabel(room) {
+  return {
+    'playing-together': '▶ Playing together in sync',
+    'playing': '▶ Playing',
+    'grouped': 'Grouped and ready',
+    'not-grouped': 'Not grouped yet — tap Apply preset or Group & play',
+    'offline': 'Members offline',
+    'empty': 'No members yet'
+  }[room.sync_state] || room.sync_state || '';
 }
 function renderRooms() {
   var rooms = state.rooms;
@@ -1042,7 +1502,7 @@ function renderRooms() {
   }).join('');
   if (!rooms.length) {
     $('roomsList').innerHTML = '';
-    $('castStatus').textContent = 'No rooms yet — tap Discover speakers.';
+    $('castStatus').textContent = 'No devices yet — tap Discover.';
     return;
   }
   $('castStatus').textContent = rooms.length + (rooms.length === 1 ? ' room' : ' rooms') + ' · updates every few seconds while you are here.';
@@ -1062,14 +1522,20 @@ function renderRooms() {
     return '<article class="room-card">' +
       '<div class="row space-between wrap"><h2>' + esc(room.name || 'Speaker') + '</h2>' +
       '<span class="badge ' + (room.online ? 'ok' : 'off') + '">' + esc(roomStateLabel(room)) + '</span></div>' +
-      '<p class="muted small">' + esc(room.model || 'Speaker') +
+      '<p class="muted small">' + deviceKindLabel(room) + ' · ' + esc(room.model || (room.kind === 'tv' ? 'TV' : 'Speaker')) +
       (room.online ? '' : ' · last seen ' + esc(fmtDate(room.last_seen))) + '</p>' +
       (room.controlled_elsewhere
         ? '<div class="banner"><strong>Controlled elsewhere.</strong> Another app or device is controlling this room right now. ' +
           '<button type="button" class="btn small-btn btn-primary" data-room-takeover="' + esc(room.id) + '">Take over</button></div>'
         : '') +
-      '<p>' + (np ? '<strong>' + esc(np.title || 'Playing') + '</strong>' + (np.artist ? '<br><span class="muted">' + esc(np.artist) + '</span>' : '')
-                  : '<span class="muted">Nothing playing in this room.</span>') + '</p>' +
+      (np ? '<div class="now-playing">' +
+              (np.art_url ? '<img class="now-art" alt="" loading="lazy" src="' + esc(np.art_url) + '">' : '<div class="now-art now-art-empty">' + (room.kind === 'tv' ? '📺' : '🎵') + '</div>') +
+              '<div><strong>' + esc(np.title || 'Playing') + '</strong>' +
+              (np.artist ? '<br><span class="muted">' + esc(np.artist) + '</span>' : '') +
+              (np.album ? '<br><span class="muted small">' + esc(np.album) + '</span>' : '') +
+              (room.queue_length ? '<br><span class="muted small">Queue ' + (room.queue_index + 1) + ' of ' + room.queue_length + '</span>' : '') +
+              '</div></div>'
+          : '<p><span class="muted">Nothing playing here.</span></p>') +
       '<div class="seek-row"><span>' + fmtTime(pos) + '</span>' +
       '<input type="range" min="0" max="1000" value="' + (dur > 0 ? Math.round((pos / dur) * 1000) : 0) + '" data-room-seek="' + esc(room.id) + '" data-duration="' + dur + '" aria-label="Seek in ' + esc(room.name || 'room') + '"' + (room.online && dur > 0 ? '' : ' disabled') + '>' +
       '<span>' + fmtTime(dur) + '</span></div>' +
@@ -1077,10 +1543,12 @@ function renderRooms() {
       (playing
         ? '<button type="button" class="btn small-btn btn-primary" data-room-pause="' + esc(room.id) + '">⏸ Pause</button>'
         : '<button type="button" class="btn small-btn btn-primary" data-room-resume="' + esc(room.id) + '">▶ Resume</button>') +
+      '<button type="button" class="btn small-btn" data-room-prev="' + esc(room.id) + '">⏮ Prev</button>' +
       '<button type="button" class="btn small-btn" data-room-next="' + esc(room.id) + '">⏭ Next</button>' +
       '<button type="button" class="btn small-btn" data-room-stop="' + esc(room.id) + '">⏹ Stop</button>' +
       '<button type="button" class="btn small-btn" data-room-queue-toggle="' + esc(room.id) + '">Queue</button>' +
       '<button type="button" class="btn small-btn" data-room-rename="' + esc(room.id) + '" data-room-name="' + esc(room.name || '') + '">Rename</button>' +
+      '<button type="button" class="btn small-btn btn-ghost" data-room-forget="' + esc(room.id) + '" data-room-name="' + esc(room.name || '') + '">Forget</button>' +
       '</div>' +
       '<div class="volume-row"><button type="button" class="icon-btn" data-room-mute="' + esc(room.id) + '" data-muted="' + (room.muted ? '1' : '0') + '" aria-label="Mute or unmute ' + esc(room.name || 'room') + '">' + (room.muted ? '🔇' : '🔊') + '</button>' +
       '<input type="range" min="0" max="100" value="' + esc(room.volume == null ? 50 : room.volume) + '" data-room-volume="' + esc(room.id) + '" aria-label="Volume in ' + esc(room.name || 'room') + '"></div>' +
@@ -1118,10 +1586,28 @@ function renderKirraRooms() {
         (sp.online ? '' : ' <span class="muted">(offline)</span>') + '</label>';
     }).join('');
     return '<article class="room-card"><div class="row space-between wrap"><h3>' + esc(room.name) +
-      '</h3><span class="badge ok">' + members.length + (members.length === 1 ? ' speaker' : ' speakers') + '</span></div>' +
+      (room.preset ? ' <span class="badge ok">★ Preset</span>' : '') +
+      '</h3><span class="badge ok">' + members.length + (members.length === 1 ? ' device' : ' devices') +
+      (room.online_count != null ? ' · ' + room.online_count + ' online' : '') + '</span></div>' +
+      '<p class="muted small">' + esc(syncLabel(room)) +
+      (room.coordinator ? ' · Coordinator: ' + esc(room.coordinator) : '') +
+      (room.joined && room.joined.length ? ' · In sync: ' + esc(room.joined.join(', ')) : '') +
+      (room.direct && room.direct.length ? ' · Same stream: ' + esc(room.direct.join(', ')) : '') +
+      (room.now_playing && room.now_playing.title ? '<br>▶ ' + esc(room.now_playing.title) +
+        (room.now_playing.artist ? ' — ' + esc(room.now_playing.artist) : '') : '') +
+      (room.queue_length ? '<br>Queue ' + (room.queue_index + 1) + ' of ' + room.queue_length : '') +
+      '</p>' +
       (checks || '<p class="muted small">Discover speakers first, then tick them into this room.</p>') +
       '<div class="row wrap">' +
       '<button type="button" class="btn small-btn btn-primary" data-kroom-play="' + room.id + '">▶ Group &amp; play current track</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-apply="' + room.id + '">Apply preset (group only)</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-preset="' + room.id + '" data-preset="' + (room.preset ? '1' : '0') + '">' +
+        (room.preset ? '★ Preset saved' : '☆ Save as preset') + '</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-prev="' + room.id + '">⏮ Prev</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-pause="' + room.id + '">⏸ Pause</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-resume="' + room.id + '">▶ Resume</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-next="' + room.id + '">⏭ Next</button>' +
+      '<button type="button" class="btn small-btn" data-kroom-stop="' + room.id + '">⏹ Stop</button>' +
       '<button type="button" class="btn small-btn" data-kroom-ungroup="' + room.id + '">Ungroup</button>' +
       '<button type="button" class="btn small-btn" data-kroom-rename="' + room.id + '" data-kroom-name="' + esc(room.name) + '">Rename room</button>' +
       '<button type="button" class="btn small-btn" data-kroom-delete="' + room.id + '">Delete room</button>' +
@@ -1159,12 +1645,21 @@ $('roomsList').addEventListener('click', function (e) {
     ['data-room-pause', 'pause', 'Paused.'],
     ['data-room-resume', 'resume', 'Playing.'],
     ['data-room-stop', 'stop', 'Stopped.'],
-    ['data-room-next', 'next', 'Skipped to next track.'],
+    ['data-room-next', 'next', 'Skipped to next.'],
+    ['data-room-prev', 'prev', 'Back to previous.'],
     ['data-room-takeover', 'takeover', 'You are now controlling this room.']
   ];
   for (var k = 0; k < map.length; k++) {
     var btn = e.target.closest('[' + map[k][0] + ']');
     if (btn) { castAction(btn.getAttribute(map[k][0]), map[k][1], {}, map[k][2]); return; }
+  }
+  var forget = e.target.closest('[data-room-forget]');
+  if (forget) {
+    if (window.confirm('Forget “' + forget.getAttribute('data-room-name') +
+        '”? It will be removed from KirraCast and your rooms. The device itself is not touched and can be discovered again.')) {
+      castAction(forget.getAttribute('data-room-forget'), 'forget', {}, 'Device forgotten.');
+    }
+    return;
   }
   var ren = e.target.closest('[data-room-rename]');
   if (ren) {
@@ -1230,7 +1725,7 @@ if (krList) {
     var cb = e.target.closest('[data-kroom-member]');
     if (cb) kirraRoomAction(cb.getAttribute('data-kroom-member'), 'members',
       { device_id: cb.value, add: cb.checked },
-      cb.checked ? 'Speaker added to the room.' : 'Speaker removed from the room.');
+      cb.checked ? 'Device added to the room.' : 'Device removed from the room.');
   });
   krList.addEventListener('click', function (e) {
     var play = e.target.closest('[data-kroom-play]');
@@ -1242,6 +1737,22 @@ if (krList) {
       }
       kirraRoomAction(play.getAttribute('data-kroom-play'), 'play',
         { track_id: item.track.id }, 'Playing in your room.');
+      return;
+    }
+    var transport = [['data-kroom-prev', 'prev'], ['data-kroom-next', 'next'],
+                     ['data-kroom-pause', 'pause'], ['data-kroom-resume', 'resume'],
+                     ['data-kroom-stop', 'stop']];
+    for (var t = 0; t < transport.length; t++) {
+      var tb = e.target.closest('[' + transport[t][0] + ']');
+      if (tb) { kirraRoomAction(tb.getAttribute(transport[t][0]), transport[t][1], {}); return; }
+    }
+    var apply = e.target.closest('[data-kroom-apply]');
+    if (apply) { kirraRoomAction(apply.getAttribute('data-kroom-apply'), 'apply', {}, 'Room grouped — ready to play.'); return; }
+    var preset = e.target.closest('[data-kroom-preset]');
+    if (preset) {
+      var on = preset.getAttribute('data-preset') !== '1';
+      kirraRoomAction(preset.getAttribute('data-kroom-preset'), 'preset',
+        { preset: on }, on ? 'Saved as a room preset.' : 'Preset removed.');
       return;
     }
     var ung = e.target.closest('[data-kroom-ungroup]');
@@ -1291,13 +1802,13 @@ $('roomsList').addEventListener('change', function (e) {
 });
 $('discoverBtn').addEventListener('click', function () {
   var done = busy($('discoverBtn'), 'Discovering…');
-  $('castStatus').textContent = 'Looking for speakers on your network… this can take a few seconds.';
+  $('castStatus').textContent = 'Looking for speakers and TVs on your network… this can take a few seconds.';
   api('/api/cast/discover', { method: 'POST', body: {} })
     .then(function (data) {
       return loadRooms().then(function () {
         var found = data && data.found != null ? data.found : state.rooms.length;
-        toast(found ? ('Found ' + found + (found === 1 ? ' speaker.' : ' speakers.'))
-                    : 'No speakers found. Work through the checklist below, or add one by address.', !found);
+        toast(found ? ('Found ' + found + (found === 1 ? ' device.' : ' devices.'))
+                    : 'No speakers or TVs found. Work through the network check below, or add one by address.', !found);
       });
     })
     .catch(function (err) { toast(err.message, true); $('castStatus').textContent = ''; })
@@ -1312,10 +1823,10 @@ $('manualAddForm').addEventListener('submit', function (e) {
   api('/api/cast/rooms/manual', { method: 'POST', body: { address: address } })
     .then(function () {
       $('manualAddress').value = '';
-      toast('Speaker added.');
+      toast('Device added.');
       return loadRooms();
     })
-    .catch(function (err) { toast('Could not add that speaker: ' + err.message + ' Check the address and that it is on the same network.', true); })
+    .catch(function (err) { toast('Could not add that device: ' + err.message, true); })
     .then(done);
 });
 
@@ -1331,15 +1842,17 @@ $('playOnBtn').addEventListener('click', function () {
              'Current queue (' + libraryItems.length + (libraryItems.length === 1 ? ' track' : ' tracks') + ')', start);
 });
 function openPlayOn(trackIds, title, startIndex) {
-  state.playOn = { trackIds: trackIds, title: title, startIndex: startIndex || 0 };
+  var first = trackCache[trackIds[0]];
+  state.playOn = { trackIds: trackIds, title: title, startIndex: startIndex || 0,
+                   video: !!(first && isVideo(first)) };
   $('playOnTitle').textContent = 'Play on…';
   $('playOnSubtitle').textContent = title;
   $('playOnModal').hidden = false;
   $('playOnList').innerHTML = '<p class="muted">Loading rooms…</p>';
   loadRooms(true).then(function () {
-    if (!state.rooms.length) {
-      $('playOnList').innerHTML = '<p class="muted">No speakers found yet.</p>' +
-        '<button type="button" class="btn btn-primary" id="playOnGoCast">Open KirraCast to discover speakers</button>';
+    if (!state.rooms.length && !(state.kirraRooms || []).length) {
+      $('playOnList').innerHTML = '<p class="muted">No speakers or TVs found yet.</p>' +
+        '<button type="button" class="btn btn-primary" id="playOnGoCast">Open KirraCast to discover devices</button>';
       $('playOnGoCast').addEventListener('click', function () {
         $('playOnModal').hidden = true;
         setArea('cast');
@@ -1347,14 +1860,29 @@ function openPlayOn(trackIds, title, startIndex) {
       return;
     }
     var single = trackIds.length === 1;
-    $('playOnList').innerHTML = state.rooms.map(function (room) {
+    var video = state.playOn.video;
+    var roomRows = (state.kirraRooms || []).filter(function (r) {
+      return (r.members || []).length;
+    }).map(function (room) {
+      return '<div class="track-row"><div class="track-main">' +
+        '<div class="track-title">🏠 ' + esc(room.name) + (room.preset ? ' ★' : '') + '</div>' +
+        '<div class="track-sub">Your room · ' + esc(syncLabel(room)) + '</div></div>' +
+        '<div class="track-actions">' +
+        '<button type="button" class="btn small-btn btn-primary" data-playon-kroom="' + esc(room.id) + '">▶ Play in room</button>' +
+        '</div></div>';
+    }).join('');
+    $('playOnList').innerHTML =
+      (video ? '<p class="muted small">Video plays on a TV. Speakers are audio-only and are shown greyed out.</p>' : '') +
+      roomRows + state.rooms.map(function (room) {
+      var blocked = video && !room.supports_video;
       return '<div class="track-row"><div class="track-main">' +
         '<div class="track-title">' + esc(room.name || 'Speaker') + '</div>' +
-        '<div class="track-sub">' + esc(room.model || '') + ' · ' + esc(roomStateLabel(room)) + '</div></div>' +
+        '<div class="track-sub">' + deviceKindLabel(room) + ' · ' + esc(room.model || '') + ' · ' + esc(roomStateLabel(room)) +
+        (blocked ? ' · audio only' : '') + '</div></div>' +
         '<div class="track-actions">' +
-        '<button type="button" class="btn small-btn btn-primary" data-playon-now="' + esc(room.id) + '">▶ Play here</button>' +
-        (single ? '<button type="button" class="btn small-btn" data-playon-next="' + esc(room.id) + '">Play next</button>' +
-                  '<button type="button" class="btn small-btn" data-playon-append="' + esc(room.id) + '">Add to end</button>' : '') +
+        '<button type="button" class="btn small-btn btn-primary" data-playon-now="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>▶ Play here</button>' +
+        (single ? '<button type="button" class="btn small-btn" data-playon-next="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>Play next</button>' +
+                  '<button type="button" class="btn small-btn" data-playon-append="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>Add to end</button>' : '') +
         '</div></div>';
     }).join('');
   });
@@ -1363,6 +1891,19 @@ $('playOnClose').addEventListener('click', function () { $('playOnModal').hidden
 $('playOnModal').addEventListener('click', function (e) { if (e.target === $('playOnModal')) $('playOnModal').hidden = true; });
 $('playOnList').addEventListener('click', function (e) {
   if (!state.playOn) return;
+  var kroom = e.target.closest('[data-playon-kroom]');
+  if (kroom) {
+    var kdone = busy(kroom, 'Sending…');
+    api('/api/cast/kirra-rooms/' + kroom.getAttribute('data-playon-kroom') + '/play', {
+      method: 'POST',
+      body: { track_ids: state.playOn.trackIds, start_index: state.playOn.startIndex || 0 }
+    }).then(function () {
+      toast('Playing in your room.');
+      $('playOnModal').hidden = true;
+      if (state.area === 'cast') loadRooms(true);
+    }).catch(function (err) { toast(err.message, true); }).then(kdone);
+    return;
+  }
   var now = e.target.closest('[data-playon-now]');
   var next = e.target.closest('[data-playon-next]');
   var append = e.target.closest('[data-playon-append]');

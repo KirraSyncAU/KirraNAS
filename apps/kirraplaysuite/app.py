@@ -20,12 +20,39 @@ import urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.1.0"
-APP_NAME = "KirraPlay Suite"
+VERSION = "0.5.0"
+# Standalone modes (Phase 2 step 4): one codebase, four entry points.
+# KIRRAPLAY_MODE=suite (default, all three apps) | play | media | cast.
+# A single-app mode opens on that app and hides the other apps' nav;
+# the shared library/accounts/casting engine underneath is unchanged,
+# so data is identical whichever mode a household runs.
+MODES = {"suite": ("KirraPlay Suite", ["play", "media", "cast"]),
+         "play": ("KirraPlay", ["play"]),
+         "media": ("KirraMedia", ["media"]),
+         "cast": ("KirraCast", ["cast"])}
+MODE = os.environ.get("KIRRAPLAY_MODE", "suite").strip().lower()
+if MODE not in MODES:
+    MODE = "suite"
+APP_NAME, MODE_AREAS = MODES[MODE]
+DEFAULT_AREA = MODE_AREAS[0]
 AUDIO_EXTS = {".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".opus"}
+VIDEO_EXTS = {".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".wmv",
+              ".flv", ".mpg", ".mpeg", ".ts", ".m2ts", ".3gp", ".ogv"}
+MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
 MIME = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg",
         ".oga": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav",
-        ".m4a": "audio/mp4", ".aac": "audio/aac"}
+        ".m4a": "audio/mp4", ".aac": "audio/aac",
+        ".mp4": "video/mp4", ".m4v": "video/mp4", ".mkv": "video/x-matroska",
+        ".webm": "video/webm", ".avi": "video/x-msvideo",
+        ".mov": "video/quicktime", ".wmv": "video/x-ms-wmv",
+        ".flv": "video/x-flv", ".mpg": "video/mpeg", ".mpeg": "video/mpeg",
+        ".ts": "video/mp2t", ".m2ts": "video/mp2t", ".3gp": "video/3gpp",
+        ".ogv": "video/ogg"}
+# Containers/codecs browsers generally play directly; anything else is
+# converted on demand (progress shown) when FFmpeg is present.
+BROWSER_VIDEO_EXTS = {".mp4", ".m4v", ".webm", ".ogv"}
+BROWSER_VIDEO_CODECS = {"h264", "vp8", "vp9", "av1", "theora", ""}
+BROWSER_AUDIO_CODECS = {"aac", "mp3", "opus", "vorbis", "flac", ""}
 HOME = os.environ.get("KIRRAPLAY_HOME") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "data")
 DB_PATH = os.path.join(HOME, "kirraplaysuite.db")
@@ -56,7 +83,11 @@ CREATE TABLE IF NOT EXISTS tracks(
   title TEXT NOT NULL, artist TEXT DEFAULT '', album TEXT DEFAULT '',
   genre TEXT DEFAULT '', year INTEGER DEFAULT 0, track_no INTEGER DEFAULT 0,
   duration REAL DEFAULT 0, format TEXT DEFAULT '', size INTEGER DEFAULT 0,
-  mtime INTEGER DEFAULT 0, sample_rate INTEGER DEFAULT 0);
+  mtime INTEGER DEFAULT 0, sample_rate INTEGER DEFAULT 0,
+  media_type TEXT DEFAULT 'audio', show TEXT DEFAULT '',
+  season INTEGER DEFAULT 0, episode INTEGER DEFAULT 0,
+  width INTEGER DEFAULT 0, height INTEGER DEFAULT 0,
+  video_codec TEXT DEFAULT '', audio_codec TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
 CREATE TABLE IF NOT EXISTS playlists(
@@ -73,12 +104,20 @@ CREATE TABLE IF NOT EXISTS devices(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT DEFAULT '',
   description_url TEXT NOT NULL, avtransport_url TEXT DEFAULT '',
   rendering_url TEXT DEFAULT '', last_seen INTEGER DEFAULT 0,
-  manual INTEGER DEFAULT 0);
+  manual INTEGER DEFAULT 0, kind TEXT DEFAULT 'speaker',
+  manufacturer TEXT DEFAULT '', connection_url TEXT DEFAULT '',
+  sink_protocols TEXT DEFAULT '', custom_name TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS kirra_rooms(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+  preset INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS kirra_room_members(
   room_id INTEGER NOT NULL, device_id TEXT NOT NULL,
   PRIMARY KEY(room_id, device_id));
+CREATE TABLE IF NOT EXISTS user_state(
+  user_id INTEGER NOT NULL, track_id INTEGER NOT NULL,
+  favorite INTEGER DEFAULT 0, played INTEGER DEFAULT 0,
+  play_count INTEGER DEFAULT 0, last_played INTEGER DEFAULT 0,
+  PRIMARY KEY(user_id, track_id));
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, username TEXT DEFAULT '',
   action TEXT NOT NULL, detail TEXT DEFAULT '');
@@ -93,6 +132,34 @@ def db():
 def init_db():
     with _db_lock, db() as c:
         c.executescript(SCHEMA)
+        # Migrate pre-video databases in place (Phase 2 video support).
+        cols = {r[1] for r in c.execute("PRAGMA table_info(tracks)")}
+        lib_cols = {r[1] for r in c.execute("PRAGMA table_info(libraries)")}
+        if "kind" not in lib_cols:
+            c.execute("ALTER TABLE libraries ADD COLUMN kind TEXT DEFAULT 'mixed'")
+        for col, ddl in (("media_type", "TEXT DEFAULT 'audio'"),
+                         ("show", "TEXT DEFAULT ''"),
+                         ("season", "INTEGER DEFAULT 0"),
+                         ("episode", "INTEGER DEFAULT 0"),
+                         ("width", "INTEGER DEFAULT 0"),
+                         ("height", "INTEGER DEFAULT 0"),
+                         ("video_codec", "TEXT DEFAULT ''"),
+                         ("audio_codec", "TEXT DEFAULT ''"),
+                         ("added_at", "INTEGER DEFAULT 0"),
+                         ("art_path", "TEXT DEFAULT ''")):
+            if col not in cols:
+                c.execute("ALTER TABLE tracks ADD COLUMN %s %s" % (col, ddl))
+        dev_cols = {r[1] for r in c.execute("PRAGMA table_info(devices)")}
+        for col, ddl in (("kind", "TEXT DEFAULT 'speaker'"),
+                         ("manufacturer", "TEXT DEFAULT ''"),
+                         ("connection_url", "TEXT DEFAULT ''"),
+                         ("sink_protocols", "TEXT DEFAULT ''"),
+                         ("custom_name", "TEXT DEFAULT ''")):
+            if col not in dev_cols:
+                c.execute("ALTER TABLE devices ADD COLUMN %s %s" % (col, ddl))
+        room_cols = {r[1] for r in c.execute("PRAGMA table_info(kirra_rooms)")}
+        if "preset" not in room_cols:
+            c.execute("ALTER TABLE kirra_rooms ADD COLUMN preset INTEGER DEFAULT 0")
         row = c.execute("SELECT value FROM settings WHERE key='stream_secret'").fetchone()
         if not row:
             c.execute("INSERT INTO settings VALUES('stream_secret',?)",
@@ -380,10 +447,241 @@ def probe_duration(path):
         return 0.0
 
 def needs_transcode(track):
-    """Speaker-friendly caps: hi-res above 48 kHz or lossless WAV gets
-    converted on demand when FFmpeg is present."""
+    """Audio: speaker caps (hi-res/WAV). Video: browser cannot play it
+    directly, so convert on demand when FFmpeg is present."""
+    if (track.get("media_type") or "audio") == "video":
+        return not browser_playable(track)
     return (track.get("sample_rate") or 0) > 48000 or \
         (track.get("format") or "") in (".wav", ".aac")
+
+
+# ------------------------------------------------------------------- video
+_EP_RE = re.compile(r"(?i)\bS(\d{1,2})\s*E(\d{1,3})\b")
+_EP_ALT_RE = re.compile(r"\b(\d{1,2})x(\d{1,3})\b")
+_YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
+_JUNK_RE = re.compile(
+    r"(?i)\b(480p|720p|1080p|2160p|4k|hdr|bluray|blu-ray|web[- ]?dl|webrip|"
+    r"hdrip|dvdrip|x264|x265|h264|h265|hevc|aac|ac3|dts|proper|repack)\b.*$")
+
+def _clean_video_title(text):
+    text = re.sub(r"[._]+", " ", text or "")
+    text = _JUNK_RE.sub("", text)
+    text = re.sub(r"\(\s*\)|\[\s*\]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" -")
+    return text
+
+def parse_video_name(path):
+    """Offline movie/show basics from folder + filename only.
+    'Show Name/Season 1/Show.Name.S01E02.Title.mkv' -> show/season/episode;
+    'Movie Name (2024).mp4' -> title + year. Folder is the show fallback."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    folder = os.path.basename(os.path.dirname(path))
+    parent = os.path.basename(os.path.dirname(os.path.dirname(path)))
+    m = _EP_RE.search(stem) or _EP_ALT_RE.search(stem)
+    year_m = _YEAR_RE.search(stem)
+    year = int(year_m.group(0)) if year_m else 0
+    if m:
+        season, episode = int(m.group(1)), int(m.group(2))
+        show = _clean_video_title(stem[:m.start()])
+        ep_title = _clean_video_title(stem[m.end():])
+        if not show:
+            show = folder
+            if re.match(r"(?i)season\s*\d+$", folder or "") and parent:
+                show = parent
+        show = re.sub(r"(?i)\s*season\s*\d+$", "", show or "").strip()
+        title = ep_title or ("Episode %d" % episode)
+        return {"title": title, "show": show, "season": season,
+                "episode": episode, "year": year, "media_type": "video"}
+    title = _clean_video_title(_YEAR_RE.sub("", stem)) or stem
+    return {"title": title, "show": "", "season": 0, "episode": 0,
+            "year": year, "media_type": "video"}
+
+def probe_media(path):
+    """ffprobe (upstream, credited) duration + stream codecs/size."""
+    out = {"duration": 0.0, "width": 0, "height": 0, "video_codec": "",
+           "audio_codec": "", "sample_rate": 0}
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return out
+    try:
+        r = subprocess.run(
+            [ffprobe, "-v", "error", "-show_streams", "-show_format",
+             "-of", "json", path], capture_output=True, text=True, timeout=20)
+        data = json.loads(r.stdout or "{}")
+        out["duration"] = float((data.get("format") or {}).get("duration") or 0)
+        for st in data.get("streams") or []:
+            if st.get("codec_type") == "video" and not out["video_codec"]:
+                out["video_codec"] = st.get("codec_name") or ""
+                out["width"] = int(st.get("width") or 0)
+                out["height"] = int(st.get("height") or 0)
+            elif st.get("codec_type") == "audio" and not out["audio_codec"]:
+                out["audio_codec"] = st.get("codec_name") or ""
+                out["sample_rate"] = int(st.get("sample_rate") or 0)
+    except Exception:
+        pass
+    return out
+
+def read_video_tags(path):
+    tags = parse_video_name(path)
+    probe = probe_media(path)
+    tags.update(probe)
+    tags.update({"artist": "", "album": tags.get("show") or "", "genre": "",
+                 "track_no": tags.get("episode") or 0})
+    return tags
+
+def browser_playable(track):
+    if (track.get("media_type") or "audio") != "video":
+        return True
+    return ((track.get("format") or "") in BROWSER_VIDEO_EXTS and
+            (track.get("video_codec") or "") in BROWSER_VIDEO_CODECS and
+            (track.get("audio_codec") or "") in BROWSER_AUDIO_CODECS)
+
+def sidecar_subtitles(path):
+    """Subtitle files beside the video: Name.srt, Name.en.srt, Name.vtt."""
+    folder = os.path.dirname(path)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    found = []
+    try:
+        names = sorted(os.listdir(folder))
+    except Exception:
+        return found
+    for name in names:
+        base, ext = os.path.splitext(name)
+        if ext.lower() not in (".srt", ".vtt"):
+            continue
+        if base == stem:
+            lang = ""
+        elif base.startswith(stem + "."):
+            lang = base[len(stem) + 1:]
+        else:
+            continue
+        found.append({"file": os.path.join(folder, name), "lang": lang,
+                      "label": lang.upper() if lang else "Subtitles",
+                      "format": ext.lower().lstrip(".")})
+    return found
+
+def srt_to_vtt(text):
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", text)
+    return "WEBVTT\n\n" + text.lstrip("\ufeff").strip() + "\n"
+
+def thumb_path(track):
+    folder = os.path.join(HOME, "thumbs")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "%s-%s.jpg" % (track["id"], track.get("mtime") or 0))
+
+def make_thumbnail(track):
+    """One frame via FFmpeg (upstream, credited), cached under HOME."""
+    dest = thumb_path(track)
+    if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+        return dest
+    ff = ffmpeg_path()
+    if not ff or not os.path.isfile(track["path"]):
+        return ""
+    at = min(10.0, max(1.0, (track.get("duration") or 0) / 2.0))
+    tmp = dest + ".tmp.jpg"
+    try:
+        subprocess.run(
+            [ff, "-v", "error", "-ss", str(at), "-i", track["path"],
+             "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4",
+             "-y", tmp], capture_output=True, timeout=30, check=True)
+        os.replace(tmp, dest)
+        return dest
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return ""
+
+# Transcode-on-demand jobs (browser-incompatible video -> cached MP4).
+_transcodes = {}
+_transcodes_lock = threading.Lock()
+
+def transcode_cache_path(track):
+    folder = os.path.join(HOME, "transcodes")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "%s-%s.mp4" % (track["id"], track.get("mtime") or 0))
+
+def transcode_state(track):
+    dest = transcode_cache_path(track)
+    with _transcodes_lock:
+        job = dict(_transcodes.get(track["id"]) or {})
+    if os.path.isfile(dest) and os.path.getsize(dest) > 0 and \
+            job.get("status") != "running":
+        return {"status": "ready", "progress": 100, "ready": True}
+    if job:
+        job["ready"] = job.get("status") == "ready"
+        return job
+    return {"status": "idle", "progress": 0, "ready": False}
+
+def start_transcode(track):
+    state = transcode_state(track)
+    if state["ready"] or state["status"] == "running":
+        return state
+    if not ffmpeg_path():
+        return {"status": "error", "progress": 0, "ready": False,
+                "error": "Conversion (FFmpeg) is not available on the server."}
+    job = {"status": "running", "progress": 0, "ready": False}
+    with _transcodes_lock:
+        _transcodes[track["id"]] = job
+    threading.Thread(target=_run_transcode, args=(dict(track), job),
+                     daemon=True).start()
+    return dict(job)
+
+def _run_transcode(track, job):
+    dest = transcode_cache_path(track)
+    tmp = dest + ".part.mp4"
+    duration = float(track.get("duration") or 0)
+    cmd = [ffmpeg_path(), "-v", "error", "-i", track["path"],
+           "-map", "0:v:0", "-map", "0:a:0?",
+           "-codec:v", "libx264", "-preset", "veryfast", "-crf", "21",
+           "-pix_fmt", "yuv420p", "-codec:a", "aac", "-b:a", "160k",
+           "-movflags", "+faststart", "-progress", "pipe:2", "-y", tmp]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True)
+        for line in proc.stderr:
+            m = re.match(r"out_time_ms=(\d+)", line.strip())
+            if m and duration > 0:
+                job["progress"] = min(99, int(
+                    int(m.group(1)) / 1_000_000 / duration * 100))
+        if proc.wait() != 0 or not os.path.isfile(tmp):
+            raise RuntimeError("conversion failed")
+        os.replace(tmp, dest)
+        job.update(status="ready", progress=100, ready=True)
+    except Exception as exc:
+        job.update(status="error", ready=False,
+                   error="Could not convert this video (%s)." % exc)
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+
+ART_NAMES = ("poster", "cover", "folder", "album", "front", "artwork")
+ART_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+
+def find_folder_art(media_path):
+    """Offline artwork: poster/cover/folder image beside the file (or one
+    folder up for season/album layouts). Never writes to source folders."""
+    folder = os.path.dirname(media_path)
+    stem = os.path.splitext(os.path.basename(media_path))[0].lower()
+    for base in (folder, os.path.dirname(folder)):
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        by_stem = {}
+        for name in names:
+            stem2, ext = os.path.splitext(name)
+            if ext.lower() in ART_EXTS:
+                by_stem[stem2.lower()] = os.path.join(base, name)
+        if stem in by_stem:
+            return by_stem[stem]
+        for wanted in ART_NAMES:
+            if wanted in by_stem:
+                return by_stem[wanted]
+    return ""
 
 # --------------------------------------------------------------- libraries
 _scans = {}
@@ -392,7 +690,8 @@ _scans_lock = threading.Lock()
 def start_scan(library_id):
     scan_id = secrets.token_hex(6)
     state = {"id": scan_id, "library_id": library_id, "status": "running",
-             "found": 0, "added": 0, "updated": 0, "removed": 0,
+             "found": 0, "found_audio": 0, "found_video": 0,
+             "added": 0, "updated": 0, "removed": 0,
              "errors": [], "done": False}
     with _scans_lock:
         _scans[scan_id] = state
@@ -426,34 +725,46 @@ def _run_scan(library_id, state):
             dirnames[:] = [d for d in dirnames if not d.startswith(".")]
             for name in sorted(filenames):
                 ext = os.path.splitext(name)[1].lower()
-                if ext not in AUDIO_EXTS:
+                if ext not in MEDIA_EXTS:
                     continue
                 path = os.path.join(dirpath, name)
                 seen.add(path)
                 state["found"] += 1
+                state["found_video" if ext in VIDEO_EXTS else "found_audio"] += 1
                 try:
                     st = os.stat(path)
                     old = existing.get(path)
                     if old and old["size"] == st.st_size and \
                             old["mtime"] == int(st.st_mtime):
                         continue                      # unchanged: skip re-read
-                    tags = read_tags(path)
+                    tags = read_video_tags(path) if ext in VIDEO_EXTS else read_tags(path)
                     with _db_lock, db() as c:
+                        vals = (library_id, path, tags["title"], tags["artist"],
+                                tags["album"], tags["genre"], tags["year"],
+                                tags["track_no"], tags["duration"], ext,
+                                st.st_size, int(st.st_mtime),
+                                tags.get("sample_rate") or 0,
+                                tags.get("media_type") or "audio",
+                                tags.get("show") or "",
+                                tags.get("season") or 0,
+                                tags.get("episode") or 0,
+                                tags.get("width") or 0,
+                                tags.get("height") or 0,
+                                tags.get("video_codec") or "",
+                                tags.get("audio_codec") or "",
+                                int(time.time()), find_folder_art(path))
                         c.execute(
                             "INSERT INTO tracks(library_id,path,title,artist,album,"
-                            "genre,year,track_no,duration,format,size,mtime,sample_rate)"
-                            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                            "genre,year,track_no,duration,format,size,mtime,"
+                            "sample_rate,media_type,show,season,episode,width,"
+                            "height,video_codec,audio_codec,added_at,art_path)"
+                            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                             " ON CONFLICT(path) DO UPDATE SET library_id=?,title=?,"
                             "artist=?,album=?,genre=?,year=?,track_no=?,duration=?,"
-                            "format=?,size=?,mtime=?,sample_rate=?",
-                            (library_id, path, tags["title"], tags["artist"],
-                             tags["album"], tags["genre"], tags["year"],
-                             tags["track_no"], tags["duration"], ext,
-                             st.st_size, int(st.st_mtime), tags["sample_rate"],
-                             library_id, tags["title"], tags["artist"],
-                             tags["album"], tags["genre"], tags["year"],
-                             tags["track_no"], tags["duration"], ext,
-                             st.st_size, int(st.st_mtime), tags["sample_rate"]))
+                            "format=?,size=?,mtime=?,sample_rate=?,media_type=?,"
+                            "show=?,season=?,episode=?,width=?,height=?,"
+                            "video_codec=?,audio_codec=?,art_path=?",
+                            vals + vals[:1] + vals[2:-2] + vals[-1:])
                     state["updated" if old else "added"] += 1
                 except Exception as exc:
                     state["errors"].append({"file": path, "reason": str(exc)})
@@ -472,15 +783,63 @@ def _run_scan(library_id, state):
         state["errors"].append({"file": "", "reason": str(exc)})
     state["done"] = True
 
-def track_dict(row):
+def track_dict(row, state=None):
     d = dict(row)
-    d.pop("path", None)
+    path = d.pop("path", "")
+    art = d.pop("art_path", "") or ""
+    d.setdefault("media_type", "audio")
+    d["favorite"] = bool(state and state.get("favorite"))
+    d["played"] = bool(state and state.get("played"))
+    d["play_count"] = int(state.get("play_count") or 0) if state else 0
+    d["position"] = float(state.get("position") or 0) if state else 0
+    if art:
+        d["art_url"] = "/api/tracks/%s/art" % d["id"]
+    elif d["media_type"] == "video":
+        d["art_url"] = "/api/tracks/%s/thumb" % d["id"]
+    else:
+        d["art_url"] = "" 
+    if d["media_type"] == "video":
+        d["browser_playable"] = browser_playable(d)
+        d["needs_transcode"] = needs_transcode(d)
+        d["subtitles"] = [{"lang": s["lang"], "label": s["label"],
+                           "url": "/api/tracks/%s/subtitles/%d.vtt" % (d["id"], i)}
+                          for i, s in enumerate(sidecar_subtitles(path))]
+        d["thumb_url"] = "/api/tracks/%s/thumb" % d["id"]
     return d
 
 def get_track(track_id):
     with db() as c:
         row = c.execute("SELECT * FROM tracks WHERE id=?", (track_id,)).fetchone()
     return dict(row) if row else None
+
+def user_states(user_id, track_ids=None):
+    """Per-user favorite/played/resume state keyed by track id."""
+    with db() as c:
+        rows = c.execute(
+            "SELECT t.id track_id, COALESCE(s.favorite,0) favorite,"
+            " COALESCE(s.played,0) played, COALESCE(s.play_count,0) play_count,"
+            " COALESCE(p.position,0) position, COALESCE(p.played_at,0) played_at"
+            " FROM tracks t"
+            " LEFT JOIN user_state s ON s.track_id=t.id AND s.user_id=?"
+            " LEFT JOIN progress p ON p.track_id=t.id AND p.user_id=?",
+            (user_id, user_id)).fetchall()
+    out = {r["track_id"]: dict(r) for r in rows}
+    if track_ids is not None:
+        return {i: out.get(i, {}) for i in track_ids}
+    return out
+
+def tracks_with_state(user_id, rows):
+    states = user_states(user_id)
+    return [track_dict(r, states.get(r["id"])) for r in rows]
+
+def mark_played(user_id, track_id, count=True):
+    with _db_lock, db() as c:
+        c.execute(
+            "INSERT INTO user_state(user_id,track_id,played,play_count,last_played)"
+            " VALUES(?,?,1,?,?) ON CONFLICT(user_id,track_id) DO UPDATE SET"
+            " played=1, play_count=play_count+?, last_played=?",
+            (user_id, track_id, 1 if count else 0, int(time.time()),
+             1 if count else 0, int(time.time())))
 
 # --------------------------------------------------------- signed streams
 def sign_stream(track_id, transcode=False, ttl=STREAM_TTL):
@@ -570,6 +929,45 @@ def import_m3u(user_id, name, content):
 NS = {"u": "urn:schemas-upnp-org:device-1-0"}
 AVT = "urn:schemas-upnp-org:service:AVTransport:1"
 RCS = "urn:schemas-upnp-org:service:RenderingControl:1"
+CMS = "urn:schemas-upnp-org:service:ConnectionManager:1"
+
+_TV_HINTS = ("tv", "television", "display panel", "projector", "oled",
+             "qled", "led tv", "smart tv", "android tv", "google tv",
+             "fire tv", "roku tv", "bravia", "webos", "tizen", "vidaa")
+
+def classify_device(name="", model="", manufacturer="", device_type="",
+                    sink_protocols=""):
+    """TV vs speaker. Strongest signal first: what the device says it can
+    play (ConnectionManager sink protocols), then its UPnP device type,
+    then plain words in its name/model. Internal hints only — the UI
+    just says TV or Speaker, never a competitor brand."""
+    sink = (sink_protocols or "").lower()
+    if "video/" in sink:
+        return "tv"
+    dtype = (device_type or "").lower()
+    if ":tv:" in dtype or dtype.endswith(":tv") or "television" in dtype:
+        return "tv"
+    text = " %s %s %s " % ((name or "").lower(), (model or "").lower(),
+                           (manufacturer or "").lower())
+    if any(" %s " % h in text or " %s" % h in text for h in _TV_HINTS):
+        return "tv"
+    if sink and "audio/" in sink and "video/" not in sink:
+        return "speaker"
+    return "speaker"
+
+def device_kind(dev):
+    return dev.get("kind") or classify_device(
+        dev.get("name"), dev.get("model"), dev.get("manufacturer"),
+        "", dev.get("sink_protocols"))
+
+def device_supports_video(dev):
+    sink = (dev.get("sink_protocols") or "").lower()
+    if sink:
+        return "video/" in sink
+    return device_kind(dev) == "tv"
+
+def display_name(dev):
+    return dev.get("custom_name") or dev.get("name") or "Speaker"
 
 def _xml_text(el, tag):
     child = el.find("u:" + tag, NS)
@@ -591,40 +989,84 @@ def parse_device_description(xml_bytes, base_url):
                     services[stype] = urllib.parse.urljoin(base_url, control)
         avt = next((u for t, u in services.items() if t.startswith(AVT)), "")
         rcs = next((u for t, u in services.items() if t.startswith(RCS)), "")
+        cms = next((u for t, u in services.items() if t.startswith(CMS)), "")
         if avt:
+            name = _xml_text(device, "friendlyName") or "Speaker"
+            model = _xml_text(device, "modelName")
+            maker = _xml_text(device, "manufacturer")
             found.append({
                 "id": _xml_text(device, "UDN") or base_url,
-                "name": _xml_text(device, "friendlyName") or "Speaker",
-                "model": _xml_text(device, "modelName"),
+                "name": name,
+                "model": model,
+                "manufacturer": maker,
+                "device_type": _xml_text(device, "deviceType"),
+                "kind": classify_device(
+                    name, model, maker, _xml_text(device, "deviceType")),
                 "description_url": base_url,
                 "avtransport_url": avt,
                 "rendering_url": rcs,
+                "connection_url": cms,
+                "sink_protocols": "",
             })
     return found
 
 def fetch_description(url, timeout=5):
     req = urllib.request.Request(url, headers={"User-Agent": "KirraCast/0.1"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return parse_device_description(r.read(), url)
+        devices = parse_device_description(r.read(), url)
+    for dev in devices:
+        enrich_protocols(dev, timeout=min(timeout, 3))
+    return devices
+
+def enrich_protocols(dev, timeout=3):
+    """Ask the renderer what it can play (ConnectionManager
+    GetProtocolInfo). A TV advertises video/* sink protocols; a speaker
+    advertises audio only. Best-effort: silence keeps the name-based
+    classification."""
+    if not dev.get("connection_url"):
+        return dev
+    try:
+        values = _soap_values(soap_call(
+            dev["connection_url"], CMS, "GetProtocolInfo", {}, timeout=timeout))
+        sink = values.get("Sink", "")
+        if sink:
+            dev["sink_protocols"] = sink
+            dev["kind"] = classify_device(
+                dev.get("name"), dev.get("model"), dev.get("manufacturer"),
+                dev.get("device_type"), sink)
+    except Exception:
+        pass
+    return dev
 
 def remember_device(dev, manual=False):
     with _db_lock, db() as c:
         c.execute(
             "INSERT INTO devices(id,name,model,description_url,avtransport_url,"
-            "rendering_url,last_seen,manual) VALUES(?,?,?,?,?,?,?,?)"
+            "rendering_url,last_seen,manual,kind,manufacturer,connection_url,"
+            "sink_protocols) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET name=?,model=?,description_url=?,"
             "avtransport_url=?,rendering_url=?,last_seen=?,"
-            "manual=MAX(manual,?)",
+            "manual=MAX(manual,?),kind=?,manufacturer=?,connection_url=?,"
+            "sink_protocols=CASE WHEN excluded.sink_protocols<>''"
+            " THEN excluded.sink_protocols ELSE sink_protocols END",
             (dev["id"], dev["name"], dev.get("model", ""), dev["description_url"],
              dev["avtransport_url"], dev.get("rendering_url", ""),
              int(time.time()), 1 if manual else 0,
+             dev.get("kind") or classify_device(dev.get("name"), dev.get("model")),
+             dev.get("manufacturer", ""), dev.get("connection_url", ""),
+             dev.get("sink_protocols", ""),
              dev["name"], dev.get("model", ""), dev["description_url"],
              dev["avtransport_url"], dev.get("rendering_url", ""),
-             int(time.time()), 1 if manual else 0))
+             int(time.time()), 1 if manual else 0,
+             dev.get("kind") or classify_device(dev.get("name"), dev.get("model")),
+             dev.get("manufacturer", ""), dev.get("connection_url", "")))
 
 def ssdp_discover(timeout=3.0):
     """M-SEARCH for media renderers; returns list of device dicts."""
-    targets = ["urn:schemas-upnp-org:device:MediaRenderer:1", "ssdp:all"]
+    targets = ["urn:schemas-upnp-org:device:MediaRenderer:1",
+               "urn:schemas-upnp-org:device:MediaRenderer:2",
+               "urn:schemas-upnp-org:device:MediaRenderer:3",
+               "urn:schemas-upnp-org:device:TV:1", "ssdp:all"]
     locations = set()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -706,22 +1148,49 @@ def _seconds_to_hms(seconds):
     seconds = max(0, int(seconds))
     return "%d:%02d:%02d" % (seconds // 3600, (seconds % 3600) // 60, seconds % 60)
 
-def didl_metadata(track, uri, mime):
+def didl_metadata(track, uri, mime, art_uri=""):
     title = _xml_escape(track.get("title") or "Track")
-    artist = _xml_escape(track.get("artist") or "")
-    album = _xml_escape(track.get("album") or "")
+    artist = _xml_escape(track.get("artist") or track.get("show") or "")
+    album = _xml_escape(track.get("album") or track.get("show") or "")
     dur = _seconds_to_hms(track.get("duration") or 0)
+    video = (track.get("media_type") or "audio") == "video"
+    cls = ("object.item.videoItem.movie" if video
+           else "object.item.audioItem.musicTrack")
+    art = ("<upnp:albumArtURI>%s</upnp:albumArtURI>" % _xml_escape(art_uri)
+           if art_uri else "")
     return ('<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"'
             ' xmlns:dc="http://purl.org/dc/elements/1.1/"'
             ' xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/">'
             '<item id="kirra-%s" parentID="0" restricted="1">'
             '<dc:title>%s</dc:title><dc:creator>%s</dc:creator>'
-            '<upnp:artist>%s</upnp:artist><upnp:album>%s</upnp:album>'
-            '<upnp:class>object.item.audioItem.musicTrack</upnp:class>'
+            '<upnp:artist>%s</upnp:artist><upnp:album>%s</upnp:album>%s'
+            '<upnp:class>%s</upnp:class>'
             '<res protocolInfo="http-get:*:%s:*" duration="%s">%s</res>'
             '</item></DIDL-Lite>'
-            % (track.get("id", 0), title, artist, artist, album, mime, dur,
-               _xml_escape(uri)))
+            % (track.get("id", 0), title, artist, artist, album, art, cls,
+               mime, dur, _xml_escape(uri)))
+
+def parse_didl(meta):
+    """Pull title/artist/album/art out of a renderer's TrackMetaData."""
+    out = {"title": "", "artist": "", "album": "", "art_url": ""}
+    if not meta:
+        return out
+    for key, tag in (("title", "dc:title"), ("artist", "upnp:artist"),
+                     ("album", "upnp:album"),
+                     ("art_url", "upnp:albumArtURI")):
+        m = re.search(r"<%s[^>]*>([^<]+)</%s>" % (tag, tag), meta)
+        if m:
+            out[key] = _xml_unescape(m.group(1).strip())
+    if not out["artist"]:
+        m = re.search(r"<dc:creator[^>]*>([^<]+)</dc:creator>", meta)
+        if m:
+            out["artist"] = _xml_unescape(m.group(1).strip())
+    return out
+
+def _xml_unescape(text):
+    return (text.replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", '"').replace("&apos;", "'")
+            .replace("&amp;", "&"))
 
 # Room runtime state: queues + ownership. Ownership rule (Ashi's check):
 # if the track changes externally we mark "controlled elsewhere" and stop
@@ -756,12 +1225,56 @@ def sonos_uuid(dev):
 def kirra_rooms():
     with db() as c:
         rooms = [dict(r) for r in c.execute(
-            "SELECT * FROM kirra_rooms ORDER BY name")]
+            "SELECT * FROM kirra_rooms ORDER BY preset DESC, name")]
         for room in rooms:
             room["members"] = [r[0] for r in c.execute(
                 "SELECT device_id FROM kirra_room_members WHERE room_id=?",
                 (room["id"],))]
+            room["preset"] = bool(room.get("preset"))
     return rooms
+
+# Group runtime state per Kirra room: who coordinates, who joined in
+# sync, who got the stream directly — shown as the sync state display.
+_group_state = {}
+
+def kirra_rooms_enriched(polled=None):
+    """Rooms plus live sync state for the UI: coordinator, joined/direct
+    members, online count, queue position, now playing."""
+    polled = {r["id"]: r for r in (polled or [])}
+    out = []
+    for room in kirra_rooms():
+        gs = _group_state.get(room["id"], {})
+        members = [polled.get(mid) or {"id": mid, "name": mid,
+                                       "online": False}
+                   for mid in room["members"]]
+        online = [m for m in members if m.get("online")]
+        coord = polled.get(gs.get("coordinator") or "")
+        st = room_state(gs["coordinator"]) if gs.get("coordinator") else {}
+        if not members:
+            sync = "empty"
+        elif not online:
+            sync = "offline"
+        elif gs.get("coordinator") and coord and coord.get("state") == "playing":
+            sync = "playing-together" if len(online) > 1 else "playing"
+        elif gs.get("coordinator"):
+            sync = "grouped"
+        else:
+            sync = "not-grouped"
+        room = dict(room)
+        room.update({
+            "member_names": [m.get("name") for m in members],
+            "online_count": len(online),
+            "coordinator": coord.get("name") if coord else None,
+            "joined": gs.get("joined", []),
+            "direct": gs.get("direct", []),
+            "sync_state": sync,
+            "queue_length": len(st.get("queue") or []),
+            "queue_index": st.get("index", -1),
+            "now_playing": coord.get("now_playing") if coord else None,
+            "state": coord.get("state") if coord else None,
+        })
+        out.append(room)
+    return out
 
 def group_join(coordinator, member):
     """Join a Sonos speaker to the coordinator's group (x-rincon)."""
@@ -793,9 +1306,41 @@ def rename_speaker(dev, name):
         except Exception:
             pass
     with _db_lock, db() as c:
-        c.execute("UPDATE devices SET name=? WHERE id=?", (name, dev["id"]))
+        c.execute("UPDATE devices SET custom_name=? WHERE id=?",
+                  (name, dev["id"]))
     room_state(dev["id"])["cache"] = None
     return accepted
+
+def forget_device(device_id):
+    """Forget a remembered device: removes it and any room membership.
+    The device itself is untouched and can be discovered again."""
+    with _db_lock, db() as c:
+        c.execute("DELETE FROM kirra_room_members WHERE device_id=?",
+                  (device_id,))
+        cur = c.execute("DELETE FROM devices WHERE id=?", (device_id,))
+    _rooms.pop(device_id, None)
+    return cur.rowcount > 0
+
+_reconnect_attempts = {}
+
+def reconnect_device(dev):
+    """Remembered-device auto-reconnect: re-read the description at the
+    last known address and repair control URLs (device rebooted, port
+    changed). Throttled so an offline device is not hammered."""
+    now = time.time()
+    if now - _reconnect_attempts.get(dev["id"], 0) < 30:
+        return None
+    _reconnect_attempts[dev["id"]] = now
+    try:
+        found = fetch_description(dev["description_url"], timeout=2)
+    except Exception:
+        return None
+    for fresh in found:
+        if fresh["id"] == dev["id"] or len(found) == 1:
+            fresh["id"] = dev["id"]
+            remember_device(fresh, manual=bool(dev.get("manual")))
+            return get_device(dev["id"])
+    return None
 
 def poll_room(dev, timeout=2):
     """Live state from the speaker; detects external control.
@@ -808,10 +1353,16 @@ def poll_room(dev, timeout=2):
     ttl = 2 if (st["cache"] or {}).get("online") else 15
     if st["cache"] and now - st["last_poll"] < ttl:
         return st["cache"]
-    info = {"id": dev["id"], "name": dev["name"], "model": dev.get("model", ""),
+    info = {"id": dev["id"], "name": display_name(dev),
+            "device_name": dev["name"], "model": dev.get("model", ""),
+            "manufacturer": dev.get("manufacturer", ""),
+            "kind": device_kind(dev),
+            "supports_video": device_supports_video(dev),
             "online": False, "last_seen": dev.get("last_seen", 0),
             "state": "offline", "volume": None, "muted": False,
             "now_playing": None, "position": 0, "duration": 0,
+            "progress_pct": 0,
+            "queue_length": len(st["queue"]), "queue_index": st["index"],
             "controlled_elsewhere": st["controlled_elsewhere"],
             "is_sonos": is_sonos(dev)}
     try:
@@ -827,13 +1378,35 @@ def poll_room(dev, timeout=2):
         uri = position.get("TrackURI", "")
         info["position"] = _hms_to_seconds(position.get("RelTime", "0:00:00"))
         info["duration"] = _hms_to_seconds(position.get("TrackDuration", "0:00:00"))
-        meta_title = ""
-        meta = position.get("TrackMetaData", "")
-        m = re.search(r"<dc:title>([^<]+)</dc:title>", meta or "")
-        if m:
-            meta_title = m.group(1)
+        if info["duration"] > 0:
+            info["progress_pct"] = round(
+                100 * min(info["position"], info["duration"])
+                / info["duration"], 1)
+        meta = parse_didl(position.get("TrackMetaData", ""))
         if uri:
-            info["now_playing"] = {"title": meta_title, "artist": "", "uri": uri}
+            np = {"title": meta["title"], "artist": meta["artist"],
+                  "album": meta["album"], "art_url": meta["art_url"],
+                  "uri": uri, "media_type": "audio", "track_id": None}
+            # Our own stream: enrich from the library (art/title/artist).
+            m = re.search(r"/stream/(\d+)", uri)
+            if m:
+                track = get_track(int(m.group(1)))
+                if track:
+                    np.update({
+                        "title": track.get("title") or np["title"],
+                        "artist": track.get("artist") or track.get("show")
+                        or np["artist"],
+                        "album": track.get("album") or track.get("show")
+                        or np["album"],
+                        "media_type": track.get("media_type") or "audio",
+                        "track_id": track["id"],
+                        "art_url": ("/api/tracks/%s/art" % track["id"]
+                                    if track.get("art_path") else
+                                    "/api/tracks/%s/thumb" % track["id"]
+                                    if (track.get("media_type") == "video")
+                                    else np["art_url"]),
+                    })
+            info["now_playing"] = np
         # Queue ownership: someone else changed what is playing.
         if st["owner"] and st["expected_uri"] and uri and \
                 uri != st["expected_uri"] and info["state"] in ("playing", "paused"):
@@ -855,7 +1428,13 @@ def poll_room(dev, timeout=2):
             c.execute("UPDATE devices SET last_seen=? WHERE id=?",
                       (int(now), dev["id"]))
     except Exception:
-        pass
+        # Remembered device not answering: try to repair its control
+        # URLs from its description (auto-reconnect), then poll once.
+        fresh = reconnect_device(dev)
+        if fresh and fresh.get("avtransport_url") != dev.get("avtransport_url"):
+            st["cache"] = None
+            st["last_poll"] = 0
+            return poll_room(fresh, timeout=timeout)
     st["cache"] = info
     st["last_poll"] = now
     return info
@@ -870,13 +1449,29 @@ def poll_rooms(devices):
         return list(ex.map(poll_room, devices))
 
 def cast_play(dev, track, base_url, user_id):
-    """Point the speaker at a signed stream URL and press play."""
+    """Point the renderer at a signed stream URL and press play.
+    Speakers are audio-only: video to a speaker is refused plainly.
+    TVs (DLNA renderers advertising video) get video + audio."""
+    video = (track.get("media_type") or "audio") == "video"
+    if video and not device_supports_video(dev):
+        raise ValueError(
+            "Speakers play audio only — video needs a TV. Pick a TV in "
+            "the list, or play the video in KirraPlay on this screen.")
     transcode = needs_transcode(track) and bool(ffmpeg_path())
     uri = stream_url(base_url, track["id"], transcode)
-    mime = "audio/mpeg" if transcode else MIME.get(track.get("format"), "audio/mpeg")
+    if transcode:
+        mime = "video/mp4" if video else "audio/mpeg"
+    else:
+        mime = MIME.get(track.get("format"),
+                        "video/mp4" if video else "audio/mpeg")
+    art_uri = ""
+    if track.get("art_path") or video:
+        exp, sig = sign_stream(track["id"], False)
+        art_uri = "%s/cast-art/%s?exp=%s&sig=%s" % (
+            base_url.rstrip("/"), track["id"], exp, sig)
     soap_call(dev["avtransport_url"], AVT, "SetAVTransportURI", {
         "InstanceID": 0, "CurrentURI": uri,
-        "CurrentURIMetaData": didl_metadata(track, uri, mime)})
+        "CurrentURIMetaData": didl_metadata(track, uri, mime, art_uri)})
     soap_call(dev["avtransport_url"], AVT, "Play",
               {"InstanceID": 0, "Speed": 1})
     st = room_state(dev["id"])
@@ -891,6 +1486,57 @@ def cast_play(dev, track, base_url, user_id):
                   (user_id, track["id"], 0, track.get("duration") or 0,
                    int(time.time()), int(time.time())))
     return uri
+
+def cast_diagnostics(rooms):
+    """Plain-words checks for the KirraCast page: what we can see, what
+    is remembered but offline, and the usual network traps."""
+    online = [r for r in rooms if r.get("online")]
+    offline = [r for r in rooms if not r.get("online")]
+    tvs = [r for r in online if r.get("kind") == "tv"]
+    checks = []
+    checks.append({
+        "ok": bool(online),
+        "label": "Devices answering now",
+        "detail": ("%d online (%d TV, %d speaker)" % (
+            len(online), len(tvs), len(online) - len(tvs))) if online
+        else "Nothing is answering discovery right now."})
+    if offline:
+        checks.append({
+            "ok": False,
+            "label": "Remembered but offline",
+            "detail": ", ".join(
+                "%s (last seen %s)" % (
+                    r["name"],
+                    time.strftime("%d %b %H:%M",
+                                  time.localtime(r.get("last_seen") or 0)))
+                for r in offline)
+            + ". They reconnect automatically when they come back; "
+              "Forget removes one for good."})
+    in_docker = os.path.exists("/.dockerenv")
+    checks.append({
+        "ok": not in_docker,
+        "label": "Server networking",
+        "detail": ("Running in Docker — the container needs host "
+                   "networking to hear speakers/TVs announcing "
+                   "themselves (the included docker-compose sets this)."
+                   if in_docker else
+                   "Running directly on this machine, so discovery can "
+                   "hear the local network.")})
+    hints = list(NO_SPEAKERS_DIAGNOSTICS)
+    hints.append(
+        "TVs: switch the TV on and make sure its network/media-sharing "
+        "setting is enabled — many TVs only announce themselves while "
+        "awake, and some need 'media renderer' or 'DLNA' turned on in "
+        "network settings.")
+    hints.append(
+        "Different network sections (VLANs) and mesh/guest Wi-Fi are "
+        "the usual reason a TV or speaker never appears: discovery "
+        "announcements do not cross between sections without a "
+        "reflector/repeater on the router. Adding by address below "
+        "works across sections when routing allows it.")
+    return {"checks": checks, "hints": hints,
+            "online": len(online), "offline": len(offline),
+            "tvs": len(tvs)}
 
 NO_SPEAKERS_DIAGNOSTICS = [
     "Speakers and this server must be on the same home network. "
@@ -987,6 +1633,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith("/stream/"):
                 return self.handle_stream(path, qs)
+            if path.startswith("/cast-art/"):
+                return self.handle_cast_art(path, qs)
             if path == "/auth/oidc/login":
                 return self.oidc_login()
             if path == "/auth/oidc/callback":
@@ -1061,6 +1709,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     # streaming -----------------------------------------------------------
+    def handle_cast_art(self, path, qs):
+        """Signed artwork for TVs/speakers (they cannot log in)."""
+        try:
+            track_id = int(path.rsplit("/", 1)[1])
+        except ValueError:
+            return self.send_error_json(404, "Not found")
+        if not verify_stream(track_id, qs.get("exp", [""])[0],
+                             qs.get("sig", [""])[0], False):
+            return self.send_error_json(403, "This artwork link has expired")
+        track = get_track(track_id)
+        if not track:
+            return self.send_error_json(404, "Not found")
+        if track.get("art_path"):
+            return self.api_art(track_id)
+        return self.api_thumb(track_id)
+
     def handle_stream(self, path, qs):
         try:
             track_id = int(path.rsplit("/", 1)[1])
@@ -1074,12 +1738,23 @@ class Handler(BaseHTTPRequestHandler):
         track = get_track(track_id)
         if not track or not os.path.isfile(track["path"]):
             return self.send_error_json(404, "That file is no longer there")
+        if transcode and (track.get("media_type") or "audio") == "video":
+            state = transcode_state(track)
+            if state["ready"]:
+                return self.stream_file(
+                    track, path=transcode_cache_path(track),
+                    content_type="video/mp4")
+            start_transcode(track)
+            return self.send_error_json(
+                409, "This video is being converted for your browser — "
+                     "progress is shown in the player.")
         if transcode and ffmpeg_path():
             return self.stream_transcoded(track)
         return self.stream_file(track)
 
-    def stream_file(self, track):
-        size = os.path.getsize(track["path"])
+    def stream_file(self, track, path=None, content_type=None):
+        path = path or track["path"]
+        size = os.path.getsize(path)
         start, end = 0, size - 1
         range_header = self.headers.get("Range") or ""
         m = re.match(r"bytes=(\d*)-(\d*)", range_header)
@@ -1099,7 +1774,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return
         self.send_response(206 if partial else 200)
-        self.send_header("Content-Type",
+        self.send_header("Content-Type", content_type or
                          MIME.get(track["format"], "application/octet-stream"))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
@@ -1107,7 +1782,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range",
                              "bytes %d-%d/%d" % (start, end, size))
         self.end_headers()
-        with open(track["path"], "rb") as f:
+        with open(path, "rb") as f:
             f.seek(start)
             remaining = end - start + 1
             while remaining > 0:
@@ -1222,6 +1897,8 @@ class Handler(BaseHTTPRequestHandler):
             user = self.current_user()
             return self.send_json({
                 "app": APP_NAME, "version": VERSION,
+                "mode": MODE, "areas": MODE_AREAS,
+                "default_area": DEFAULT_AREA,
                 "needs_setup": user_count() == 0,
                 "user": ({"username": user["username"],
                           "is_admin": bool(user["is_admin"])} if user else None),
@@ -1241,7 +1918,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/libraries":
             with db() as c:
                 rows = c.execute(
-                    "SELECT l.*, COUNT(t.id) track_count FROM libraries l"
+                    "SELECT l.*, COUNT(t.id) track_count,"
+                    " SUM(CASE WHEN t.media_type='video' AND COALESCE(t.show,'')='' THEN 1 ELSE 0 END) movie_count,"
+                    " SUM(CASE WHEN t.media_type='video' AND COALESCE(t.show,'')<>'' THEN 1 ELSE 0 END) episode_count,"
+                    " SUM(CASE WHEN COALESCE(t.media_type,'audio')='audio' THEN 1 ELSE 0 END) song_count"
+                    " FROM libraries l"
                     " LEFT JOIN tracks t ON t.library_id=l.id"
                     " GROUP BY l.id ORDER BY l.name").fetchall()
             return self.send_json([dict(r) for r in rows])
@@ -1252,16 +1933,45 @@ class Handler(BaseHTTPRequestHandler):
             if not state:
                 return self.send_error_json(404, "Scan not found")
             return self.send_json(state)
+        if path == "/api/home":
+            return self.api_home(user)
+        if path == "/api/catalog":
+            return self.api_catalog(user, qs)
+        if path == "/api/detail":
+            return self.api_detail(user, qs)
+        if path == "/api/search":
+            return self.api_search(user, qs)
+        m = re.match(r"^/api/tracks/(\d+)/art$", path)
+        if m:
+            return self.api_art(int(m.group(1)))
         if path == "/api/tracks":
-            return self.api_tracks(qs)
+            return self.api_tracks(qs, user)
+        if path == "/api/shows":
+            return self.api_shows(qs)
+        m = re.match(r"^/api/tracks/(\d+)/thumb$", path)
+        if m:
+            return self.api_thumb(int(m.group(1)))
+        m = re.match(r"^/api/tracks/(\d+)/subtitles/(\d+)\.vtt$", path)
+        if m:
+            return self.api_subtitle(int(m.group(1)), int(m.group(2)))
+        m = re.match(r"^/api/tracks/(\d+)/transcode$", path)
+        if m:
+            track = get_track(int(m.group(1)))
+            if not track:
+                return self.send_error_json(404, "Track not found")
+            return self.send_json(transcode_state(track))
         if path == "/api/facets":
             with db() as c:
                 facets = {}
                 for key, col in (("artists", "artist"), ("albums", "album"),
-                                 ("genres", "genre"), ("years", "year")):
+                                 ("genres", "genre"), ("years", "year"),
+                                 ("shows", "show")):
                     facets[key] = [r[0] for r in c.execute(
                         "SELECT DISTINCT %s FROM tracks WHERE %s<>'' AND %s<>0"
                         " ORDER BY %s" % (col, col, col, col))]
+                facets["types"] = {r[0]: r[1] for r in c.execute(
+                    "SELECT COALESCE(media_type,'audio'), COUNT(*) FROM tracks"
+                    " GROUP BY media_type")}
             return self.send_json(facets)
         m = re.match(r"^/api/tracks/(\d+)/stream-url$", path)
         if m:
@@ -1313,15 +2023,19 @@ class Handler(BaseHTTPRequestHandler):
                     " JOIN tracks t ON t.id=p.track_id WHERE p.user_id=?"
                     " ORDER BY p.played_at DESC LIMIT 50",
                     (user["id"],)).fetchall()
-            return self.send_json([track_dict(r) | {
+            states = user_states(user["id"])
+            return self.send_json([track_dict(r, states.get(r["id"])) | {
                 "position": r["position"], "played_at": r["played_at"]}
                 for r in rows])
         if path == "/api/cast/rooms":
             rooms = poll_rooms(known_devices())
+            diag = cast_diagnostics(rooms)
             diagnostics = [] if any(r["online"] for r in rooms) \
-                else NO_SPEAKERS_DIAGNOSTICS
-            return self.send_json({"rooms": rooms, "diagnostics": diagnostics,
-                                   "kirra_rooms": kirra_rooms()})
+                else diag["hints"]
+            return self.send_json({
+                "rooms": rooms, "diagnostics": diagnostics,
+                "diagnostics_detail": diag,
+                "kirra_rooms": kirra_rooms_enriched(rooms)})
         m = re.match(r"^/api/cast/rooms/(.+)/queue$", path)
         if m:
             dev = get_device(urllib.parse.unquote(m.group(1)))
@@ -1376,12 +2090,361 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({"path": path, "parent": parent, "dirs": dirs,
                                "roots": roots})
 
-    def api_tracks(self, qs):
+    def api_shows(self, qs):
+        """Movie/show grouping basics: episodes grouped by show + season;
+        movies (video with no show) listed separately."""
+        q = qs.get("q", [""])[0].strip()
+        clause, args = "", []
+        if q:
+            clause = " AND (show LIKE ? OR title LIKE ?)"
+            args = ["%" + q + "%"] * 2
+        with db() as c:
+            rows = c.execute(
+                "SELECT * FROM tracks WHERE media_type='video'" + clause +
+                " ORDER BY show COLLATE NOCASE, season, episode, title",
+                args).fetchall()
+        shows, movies = {}, []
+        for r in rows:
+            t = track_dict(r)
+            if t.get("show"):
+                show = shows.setdefault(t["show"], {
+                    "show": t["show"], "episodes": [], "seasons": [],
+                    "thumb_url": t.get("thumb_url", "")})
+                show["episodes"].append(t)
+                if t.get("season") and t["season"] not in show["seasons"]:
+                    show["seasons"].append(t["season"])
+            else:
+                movies.append(t)
+        for show in shows.values():
+            show["seasons"].sort()
+            show["episode_count"] = len(show["episodes"])
+        return self.send_json({"shows": sorted(shows.values(),
+                                               key=lambda x: x["show"].lower()),
+                               "movies": movies})
+
+    def api_thumb(self, track_id):
+        track = get_track(track_id)
+        if not track or (track.get("media_type") or "audio") != "video":
+            return self.send_error_json(404, "No thumbnail for that item")
+        dest = make_thumbnail(track)
+        if dest:
+            with open(dest, "rb") as f:
+                body = f.read()
+            ctype = "image/jpeg"
+        else:
+            body = (b'<svg xmlns="http://www.w3.org/2000/svg" width="480" '
+                    b'height="270"><rect width="100%" height="100%" '
+                    b'fill="#241a3d"/><text x="50%" y="52%" fill="#cbb8ff" '
+                    b'font-family="sans-serif" font-size="28" '
+                    b'text-anchor="middle">KirraPlay video</text></svg>')
+            ctype = "image/svg+xml"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def api_subtitle(self, track_id, index):
+        track = get_track(track_id)
+        if not track:
+            return self.send_error_json(404, "Track not found")
+        subs = sidecar_subtitles(track["path"])
+        if index >= len(subs):
+            return self.send_error_json(404, "Subtitle not found")
+        sub = subs[index]
+        with open(sub["file"], "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+        body = (text if sub["format"] == "vtt" else srt_to_vtt(text)).encode()
+        if not body.startswith(b"WEBVTT"):
+            body = b"WEBVTT\n\n" + body
+        self.send_response(200)
+        self.send_header("Content-Type", "text/vtt; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # KirraMedia library GUI ------------------------------------------------
+    def api_art(self, track_id):
+        track = get_track(track_id)
+        art = (track or {}).get("art_path") or ""
+        if not track or not art or not os.path.isfile(art):
+            return self.send_error_json(404, "No artwork for that item")
+        ext = os.path.splitext(art)[1].lower()
+        ctype = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                 ".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+        with open(art, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _continue_rows(self, user, media_type):
+        with db() as c:
+            rows = c.execute(
+                "SELECT t.*, p.position, p.duration pdur, p.played_at"
+                " FROM progress p JOIN tracks t ON t.id=p.track_id"
+                " WHERE p.user_id=? AND COALESCE(t.media_type,'audio')=?"
+                " AND p.position>5 AND (p.duration=0 OR p.position<p.duration*0.92)"
+                " ORDER BY p.played_at DESC LIMIT 24",
+                (user["id"], media_type)).fetchall()
+        states = user_states(user["id"])
+        out = []
+        for r in rows:
+            d = track_dict(r, states.get(r["id"]))
+            d["position"] = r["position"]
+            d["progress_pct"] = (round(100 * r["position"] / r["pdur"])
+                                 if r["pdur"] else 0)
+            out.append(d)
+        return out
+
+    def api_home(self, user):
+        states = user_states(user["id"])
+        with db() as c:
+            recent = c.execute(
+                "SELECT * FROM tracks ORDER BY COALESCE(added_at,0) DESC, id DESC"
+                " LIMIT 24").fetchall()
+            favs = c.execute(
+                "SELECT t.* FROM user_state s JOIN tracks t ON t.id=s.track_id"
+                " WHERE s.user_id=? AND s.favorite=1 ORDER BY s.last_played DESC"
+                " LIMIT 24", (user["id"],)).fetchall()
+            counts = {r[0]: r[1] for r in c.execute(
+                "SELECT COALESCE(media_type,'audio'), COUNT(*) FROM tracks"
+                " GROUP BY media_type")}
+            movies = c.execute(
+                "SELECT COUNT(*) FROM tracks WHERE media_type='video'"
+                " AND COALESCE(show,'')=''").fetchone()[0]
+            shows = c.execute(
+                "SELECT COUNT(DISTINCT show) FROM tracks WHERE media_type='video'"
+                " AND COALESCE(show,'')<>''").fetchone()[0]
+            albums = c.execute(
+                "SELECT COUNT(DISTINCT album) FROM tracks"
+                " WHERE COALESCE(media_type,'audio')='audio' AND album<>''").fetchone()[0]
+            artists = c.execute(
+                "SELECT COUNT(DISTINCT artist) FROM tracks"
+                " WHERE COALESCE(media_type,'audio')='audio' AND artist<>''").fetchone()[0]
+        return self.send_json({
+            "continue_watching": self._continue_rows(user, "video"),
+            "continue_listening": self._continue_rows(user, "audio"),
+            "recently_added": [track_dict(r, states.get(r["id"])) for r in recent],
+            "favorites": [track_dict(r, states.get(r["id"])) for r in favs],
+            "counts": {"movies": movies, "shows": shows, "albums": albums,
+                       "artists": artists, "songs": counts.get("audio", 0),
+                       "videos": counts.get("video", 0)}})
+
+    def api_catalog(self, user, qs):
+        kind = qs.get("kind", ["movies"])[0]
+        q = qs.get("q", [""])[0].strip()
+        sort = qs.get("sort", ["title"])[0]
+        only = qs.get("only", [""])[0]      # favorites | unplayed
+        library_id = qs.get("library_id", [""])[0]
+        states = user_states(user["id"])
+        where, args = [], []
+        if library_id.isdigit():
+            where.append("library_id=?"); args.append(int(library_id))
+        if q:
+            where.append("(title LIKE ? OR artist LIKE ? OR album LIKE ?"
+                         " OR show LIKE ? OR genre LIKE ?)")
+            args += ["%" + q + "%"] * 5
+        clause = (" AND " + " AND ".join(where)) if where else ""
+        with db() as c:
+            if kind == "movies":
+                rows = c.execute(
+                    "SELECT * FROM tracks WHERE media_type='video'"
+                    " AND COALESCE(show,'')=''" + clause, args).fetchall()
+                items = [track_dict(r, states.get(r["id"])) for r in rows]
+            elif kind == "shows":
+                rows = c.execute(
+                    "SELECT * FROM tracks WHERE media_type='video'"
+                    " AND COALESCE(show,'')<>''" + clause +
+                    " ORDER BY show COLLATE NOCASE, season, episode", args).fetchall()
+                grouped = {}
+                for r in rows:
+                    t = track_dict(r, states.get(r["id"]))
+                    g = grouped.setdefault(t["show"], {
+                        "kind": "show", "name": t["show"], "episodes": [],
+                        "seasons": [], "art_url": t.get("art_url", ""),
+                        "year": t.get("year") or 0, "added_at": t.get("added_at") or 0})
+                    g["episodes"].append(t)
+                    if t.get("season") and t["season"] not in g["seasons"]:
+                        g["seasons"].append(t["season"])
+                    g["added_at"] = max(g["added_at"], t.get("added_at") or 0)
+                items = []
+                for g in grouped.values():
+                    g["seasons"].sort()
+                    g["episode_count"] = len(g["episodes"])
+                    g["unplayed_count"] = sum(1 for e in g["episodes"]
+                                              if not e["played"])
+                    g["favorite"] = any(e["favorite"] for e in g["episodes"])
+                    g["played"] = g["unplayed_count"] == 0
+                    g["first_unplayed_id"] = next(
+                        (e["id"] for e in g["episodes"] if not e["played"]),
+                        g["episodes"][0]["id"] if g["episodes"] else None)
+                    items.append(g)
+            elif kind in ("albums", "artists"):
+                rows = c.execute(
+                    "SELECT * FROM tracks WHERE COALESCE(media_type,'audio')='audio'"
+                    + clause + " ORDER BY artist COLLATE NOCASE,"
+                    " album COLLATE NOCASE, track_no, title", args).fetchall()
+                grouped = {}
+                for r in rows:
+                    t = track_dict(r, states.get(r["id"]))
+                    if kind == "albums":
+                        key = (t.get("artist") or "Unknown artist",
+                               t.get("album") or "Unknown album")
+                        g = grouped.setdefault(key, {
+                            "kind": "album", "name": key[1], "artist": key[0],
+                            "tracks": [], "art_url": t.get("art_url", ""),
+                            "year": t.get("year") or 0,
+                            "added_at": t.get("added_at") or 0})
+                    else:
+                        key = t.get("artist") or "Unknown artist"
+                        g = grouped.setdefault(key, {
+                            "kind": "artist", "name": key, "tracks": [],
+                            "albums": [], "art_url": t.get("art_url", ""),
+                            "added_at": t.get("added_at") or 0})
+                        if t.get("album") and t["album"] not in g["albums"]:
+                            g["albums"].append(t["album"])
+                    g["tracks"].append(t)
+                    if not g["art_url"]:
+                        g["art_url"] = t.get("art_url", "")
+                    g["added_at"] = max(g["added_at"], t.get("added_at") or 0)
+                items = []
+                for g in grouped.values():
+                    g["track_count"] = len(g["tracks"])
+                    g["favorite"] = any(t["favorite"] for t in g["tracks"])
+                    g["played"] = all(t["played"] for t in g["tracks"])
+                    items.append(g)
+            else:
+                return self.send_error_json(400, "Unknown library section")
+        if only == "favorites":
+            items = [i for i in items if i.get("favorite")]
+        elif only == "unplayed":
+            items = [i for i in items if not i.get("played")]
+        keyfns = {
+            "title": lambda i: (i.get("title") or i.get("name") or "").lower(),
+            "year": lambda i: (-(i.get("year") or 0),
+                               (i.get("title") or i.get("name") or "").lower()),
+            "recent": lambda i: -(i.get("added_at") or 0),
+            "artist": lambda i: ((i.get("artist") or i.get("name") or "").lower(),
+                                 (i.get("title") or i.get("name") or "").lower()),
+        }
+        items.sort(key=keyfns.get(sort, keyfns["title"]))
+        return self.send_json({"kind": kind, "items": items, "total": len(items)})
+
+    def api_detail(self, user, qs):
+        kind = qs.get("kind", [""])[0]
+        states = user_states(user["id"])
+        with db() as c:
+            if kind == "movie":
+                tid = qs.get("id", [""])[0]
+                row = c.execute("SELECT * FROM tracks WHERE id=?",
+                                (tid,)).fetchone() if tid.isdigit() else None
+                if not row:
+                    return self.send_error_json(404, "Movie not found")
+                item = track_dict(row, states.get(row["id"]))
+                return self.send_json({"kind": "movie", "item": item,
+                                       "tracks": [item]})
+            if kind == "show":
+                name = qs.get("name", [""])[0]
+                rows = c.execute(
+                    "SELECT * FROM tracks WHERE media_type='video' AND show=?"
+                    " ORDER BY season, episode, title", (name,)).fetchall()
+                if not rows:
+                    return self.send_error_json(404, "Show not found")
+                tracks = [track_dict(r, states.get(r["id"])) for r in rows]
+                seasons = {}
+                for t in tracks:
+                    seasons.setdefault(t.get("season") or 0, []).append(t)
+                return self.send_json({
+                    "kind": "show", "name": name, "tracks": tracks,
+                    "art_url": tracks[0].get("art_url", ""),
+                    "seasons": [{"season": k, "episodes": v}
+                                for k, v in sorted(seasons.items())]})
+            if kind == "album":
+                artist, album = qs.get("artist", [""])[0], qs.get("name", [""])[0]
+                rows = c.execute(
+                    "SELECT * FROM tracks WHERE COALESCE(media_type,'audio')='audio'"
+                    " AND artist=? AND album=? ORDER BY track_no, title",
+                    (artist, album)).fetchall()
+                if not rows:
+                    return self.send_error_json(404, "Album not found")
+                tracks = [track_dict(r, states.get(r["id"])) for r in rows]
+                return self.send_json({
+                    "kind": "album", "name": album, "artist": artist,
+                    "year": tracks[0].get("year") or 0,
+                    "art_url": next((t["art_url"] for t in tracks
+                                     if t.get("art_url")), ""),
+                    "tracks": tracks})
+            if kind == "artist":
+                name = qs.get("name", [""])[0]
+                rows = c.execute(
+                    "SELECT * FROM tracks WHERE COALESCE(media_type,'audio')='audio'"
+                    " AND artist=? ORDER BY album COLLATE NOCASE, track_no, title",
+                    (name,)).fetchall()
+                if not rows:
+                    return self.send_error_json(404, "Artist not found")
+                tracks = [track_dict(r, states.get(r["id"])) for r in rows]
+                albums = {}
+                for t in tracks:
+                    albums.setdefault(t.get("album") or "Unknown album",
+                                      []).append(t)
+                return self.send_json({
+                    "kind": "artist", "name": name, "tracks": tracks,
+                    "art_url": next((t["art_url"] for t in tracks
+                                     if t.get("art_url")), ""),
+                    "albums": [{"name": k, "tracks": v,
+                                "art_url": next((t["art_url"] for t in v
+                                                 if t.get("art_url")), "")}
+                               for k, v in sorted(albums.items(),
+                                                  key=lambda kv: kv[0].lower())]})
+        return self.send_error_json(400, "Unknown detail kind")
+
+    def api_search(self, user, qs):
+        q = qs.get("q", [""])[0].strip()
+        if not q:
+            return self.send_json({"tracks": [], "shows": [], "albums": [],
+                                   "artists": []})
+        like = "%" + q + "%"
+        states = user_states(user["id"])
+        with db() as c:
+            rows = c.execute(
+                "SELECT * FROM tracks WHERE title LIKE ? OR artist LIKE ?"
+                " OR album LIKE ? OR show LIKE ? OR genre LIKE ?"
+                " ORDER BY title COLLATE NOCASE LIMIT 100",
+                (like,) * 5).fetchall()
+            shows = [r[0] for r in c.execute(
+                "SELECT DISTINCT show FROM tracks WHERE show LIKE ?"
+                " ORDER BY show COLLATE NOCASE LIMIT 24", (like,))]
+            albums = [{"artist": r[0], "name": r[1]} for r in c.execute(
+                "SELECT DISTINCT artist, album FROM tracks WHERE album LIKE ?"
+                " AND album<>'' ORDER BY album COLLATE NOCASE LIMIT 24", (like,))]
+            artists = [r[0] for r in c.execute(
+                "SELECT DISTINCT artist FROM tracks WHERE artist LIKE ?"
+                " AND artist<>'' ORDER BY artist COLLATE NOCASE LIMIT 24", (like,))]
+        return self.send_json({
+            "tracks": [track_dict(r, states.get(r["id"])) for r in rows],
+            "shows": shows, "albums": albums, "artists": artists})
+
+
+    def api_tracks(self, qs, user=None):
         where, args = [], []
         q = qs.get("q", [""])[0].strip()
         if q:
-            where.append("(title LIKE ? OR artist LIKE ? OR album LIKE ?)")
-            args += ["%" + q + "%"] * 3
+            where.append("(title LIKE ? OR artist LIKE ? OR album LIKE ?"
+                         " OR show LIKE ?)")
+            args += ["%" + q + "%"] * 4
+        mtype = qs.get("type", [""])[0]
+        if mtype in ("audio", "video"):
+            where.append("COALESCE(media_type,'audio')=?")
+            args.append(mtype)
+        show = qs.get("show", [""])[0]
+        if show:
+            where.append("show=?")
+            args.append(show)
         for param, col in (("artist", "artist"), ("album", "album"),
                            ("genre", "genre")):
             val = qs.get(param, [""])[0]
@@ -1397,7 +2460,10 @@ class Handler(BaseHTTPRequestHandler):
                  "artist": "artist COLLATE NOCASE, album COLLATE NOCASE, track_no, title",
                  "album": "album COLLATE NOCASE, track_no, title",
                  "year": "year DESC, artist COLLATE NOCASE, album COLLATE NOCASE",
-                 "recent": "id DESC"}.get(sort, "artist COLLATE NOCASE")
+                 "recent": "id DESC",
+                 "show": "show COLLATE NOCASE, season, episode, title",
+                 "duration": "duration DESC"}.get(
+                     sort, "artist COLLATE NOCASE")
         limit = min(int(qs.get("limit", ["200"])[0] or 200), 1000)
         offset = int(qs.get("offset", ["0"])[0] or 0)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
@@ -1407,8 +2473,9 @@ class Handler(BaseHTTPRequestHandler):
             rows = c.execute("SELECT * FROM tracks" + clause +
                              " ORDER BY " + order + " LIMIT ? OFFSET ?",
                              args + [limit, offset]).fetchall()
-        return self.send_json({"tracks": [track_dict(r) for r in rows],
-                               "total": total})
+        tracks = (tracks_with_state(user["id"], rows) if user
+                  else [track_dict(r) for r in rows])
+        return self.send_json({"tracks": tracks, "total": total})
 
     # API: POST -----------------------------------------------------------
     def api_post(self, path, body):
@@ -1467,10 +2534,20 @@ class Handler(BaseHTTPRequestHandler):
                 "transcoded": bool(transcode and ffmpeg_path()),
                 "needs_transcode": needs_transcode(track),
                 "ffmpeg": bool(ffmpeg_path())})
+        m = re.match(r"^/api/tracks/(\d+)/transcode$", path)
+        if m:
+            track = get_track(int(m.group(1)))
+            if not track:
+                return self.send_error_json(404, "Track not found")
+            if (track.get("media_type") or "audio") != "video":
+                return self.send_error_json(400, "Only video needs conversion")
+            return self.send_json(start_transcode(track))
         if path == "/api/libraries":
             if not self.require_admin():
                 return
             name = (body.get("name") or "").strip() or "Music"
+            kind = body.get("kind") if body.get("kind") in (
+                "mixed", "music", "movies", "shows") else "mixed"
             lib_path = os.path.normpath(body.get("path") or "")
             if not os.path.isdir(lib_path):
                 return self.send_error_json(
@@ -1478,14 +2555,16 @@ class Handler(BaseHTTPRequestHandler):
                          "folder browser")
             with _db_lock, db() as c:
                 try:
-                    cur = c.execute("INSERT INTO libraries(name,path) VALUES(?,?)",
-                                    (name, lib_path))
+                    cur = c.execute(
+                        "INSERT INTO libraries(name,path,kind) VALUES(?,?,?)",
+                        (name, lib_path, kind))
                     lib_id = cur.lastrowid
                 except sqlite3.IntegrityError:
                     return self.send_error_json(409, "That folder is already "
                                                 "a library")
             audit(user["username"], "library_added", lib_path)
-            return self.send_json({"id": lib_id, "name": name, "path": lib_path})
+            return self.send_json({"id": lib_id, "name": name,
+                                   "path": lib_path, "kind": kind})
         m = re.match(r"^/api/libraries/(\d+)/scan$", path)
         if m:
             if not self.require_admin():
@@ -1510,22 +2589,52 @@ class Handler(BaseHTTPRequestHandler):
             track_id = body.get("track_id")
             if not get_track(track_id or 0):
                 return self.send_error_json(404, "Track not found")
+            pos = float(body.get("position") or 0)
+            dur = float(body.get("duration") or 0)
             with _db_lock, db() as c:
                 c.execute(
                     "INSERT INTO progress VALUES(?,?,?,?,?)"
                     " ON CONFLICT(user_id,track_id) DO UPDATE SET position=?,"
                     "duration=?,played_at=?",
-                    (user["id"], track_id, float(body.get("position") or 0),
-                     float(body.get("duration") or 0), int(time.time()),
-                     float(body.get("position") or 0),
-                     float(body.get("duration") or 0), int(time.time())))
+                    (user["id"], track_id, pos, dur, int(time.time()),
+                     pos, dur, int(time.time())))
+            if dur > 0 and pos >= dur * 0.9:
+                mark_played(user["id"], track_id)
             return self.send_json({"ok": True})
+        m = re.match(r"^/api/tracks/(\d+)/state$", path)
+        if m:
+            track = get_track(int(m.group(1)))
+            if not track:
+                return self.send_error_json(404, "Track not found")
+            with _db_lock, db() as c:
+                c.execute(
+                    "INSERT INTO user_state(user_id,track_id) VALUES(?,?)"
+                    " ON CONFLICT(user_id,track_id) DO NOTHING",
+                    (user["id"], track["id"]))
+                if "favorite" in body:
+                    c.execute("UPDATE user_state SET favorite=? WHERE"
+                              " user_id=? AND track_id=?",
+                              (1 if body.get("favorite") else 0,
+                               user["id"], track["id"]))
+                if "played" in body:
+                    c.execute("UPDATE user_state SET played=?, last_played=?"
+                              " WHERE user_id=? AND track_id=?",
+                              (1 if body.get("played") else 0,
+                               int(time.time()), user["id"], track["id"]))
+            st = user_states(user["id"]).get(track["id"], {})
+            return self.send_json({"ok": True,
+                                   "favorite": bool(st.get("favorite")),
+                                   "played": bool(st.get("played"))})
         if path == "/api/cast/discover":
             found = ssdp_discover()
             for dev in found:
                 remember_device(dev)
             audit(user["username"], "cast_discover", str(len(found)))
-            return self.send_json({"found": len(found)})
+            return self.send_json({
+                "found": len(found),
+                "devices": [{"name": display_name(d),
+                             "kind": d.get("kind", "speaker"),
+                             "model": d.get("model", "")} for d in found]})
         if path == "/api/cast/rooms/manual":
             return self.api_cast_manual(body)
         if path == "/api/cast/kirra-rooms":
@@ -1539,9 +2648,10 @@ class Handler(BaseHTTPRequestHandler):
                 room_id = cur.lastrowid
             audit(user["username"], "kirra_room_create", name)
             return self.send_json({"ok": True, "id": room_id,
-                                   "kirra_rooms": kirra_rooms()})
+                                   "kirra_rooms": kirra_rooms_enriched()})
         m = re.match(r"^/api/cast/kirra-rooms/(\d+)/(members|play|ungroup|"
-                     r"volume|delete|rename)$", path)
+                     r"volume|delete|rename|preset|apply|next|prev|pause|"
+                     r"resume|stop)$", path)
         if m:
             return self.api_kirra_room(user, int(m.group(1)), m.group(2), body)
         m = re.match(r"^/api/cast/rooms/(.+)/rename$", path)
@@ -1557,7 +2667,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True, "speaker_updated": accepted,
                                    "room": poll_room(get_device(dev["id"]))})
         m = re.match(r"^/api/cast/rooms/(.+)/(play|pause|resume|stop|next|"
-                     r"seek|volume|mute|takeover|queue)$", path)
+                     r"prev|seek|volume|mute|takeover|queue|forget)$", path)
         if m:
             return self.api_cast_action(user, urllib.parse.unquote(m.group(1)),
                                         m.group(2), body)
@@ -1603,6 +2713,39 @@ class Handler(BaseHTTPRequestHandler):
                             "InstanceID": 0, "Channel": "Master",
                             "DesiredVolume": volume})
                         room_state(dev["id"])["cache"] = None
+            elif action == "preset":
+                with _db_lock, db() as c:
+                    c.execute("UPDATE kirra_rooms SET preset=? WHERE id=?",
+                              (1 if body.get("preset", True) else 0, room_id))
+            elif action == "apply":
+                if not members:
+                    return self.send_error_json(
+                        400, "Add at least one speaker or TV to this room first")
+                coordinator = members[0]
+                joined, direct = [], []
+                for dev in members[1:]:
+                    if is_sonos(dev) and is_sonos(coordinator):
+                        group_join(coordinator, dev)
+                        joined.append(display_name(dev))
+                    else:
+                        direct.append(display_name(dev))
+                _group_state[room_id] = {
+                    "coordinator": coordinator["id"], "joined": joined,
+                    "direct": direct, "at": int(time.time())}
+                audit(user["username"], "kirra_room_apply", room["name"])
+                return self.send_json({
+                    "ok": True, "coordinator": display_name(coordinator),
+                    "joined": joined, "direct": direct,
+                    "kirra_rooms": kirra_rooms_enriched(
+                        poll_rooms(known_devices()))})
+            elif action in ("next", "prev", "pause", "resume", "stop"):
+                gs = _group_state.get(room_id, {})
+                coord_id = gs.get("coordinator") or (
+                    members[0]["id"] if members else None)
+                if not coord_id:
+                    return self.send_error_json(
+                        400, "Add at least one speaker or TV to this room first")
+                return self.api_cast_action(user, coord_id, action, body)
             elif action == "ungroup":
                 for dev in members:
                     if is_sonos(dev):
@@ -1610,6 +2753,7 @@ class Handler(BaseHTTPRequestHandler):
                             group_leave(dev)
                         except Exception:
                             pass
+                _group_state.pop(room_id, None)
             elif action == "play":
                 if not members:
                     return self.send_error_json(
@@ -1642,17 +2786,23 @@ class Handler(BaseHTTPRequestHandler):
                         dev["description_url"]).hostname or ""
                     cast_play(dev, get_track(track_ids[index]),
                               self.public_base(toward_host=dhost), user["id"])
+                _group_state[room_id] = {
+                    "coordinator": coordinator["id"], "joined": joined,
+                    "direct": [display_name(d) for d in direct],
+                    "at": int(time.time())}
                 audit(user["username"], "kirra_room_play", room["name"])
                 return self.send_json({
-                    "ok": True, "coordinator": coordinator["name"],
+                    "ok": True, "coordinator": display_name(coordinator),
                     "joined": joined,
-                    "direct": [d["name"] for d in direct],
-                    "kirra_rooms": kirra_rooms()})
+                    "direct": [display_name(d) for d in direct],
+                    "kirra_rooms": kirra_rooms_enriched(
+                        poll_rooms(known_devices()))})
         except Exception as exc:
             return self.send_error_json(
                 502, "A speaker in this room did not answer (%s)." % exc)
         audit(user["username"], "kirra_room_" + action, room["name"])
-        return self.send_json({"ok": True, "kirra_rooms": kirra_rooms()})
+        return self.send_json({"ok": True, "kirra_rooms": kirra_rooms_enriched(
+            poll_rooms(known_devices()))})
 
     def api_cast_manual(self, body):
         address = (body.get("address") or "").strip()
@@ -1662,7 +2812,10 @@ class Handler(BaseHTTPRequestHandler):
             "http://%s:1400/xml/device_description.xml" % address,
             "http://%s/description.xml" % address,
             "http://%s:49152/description.xml" % address,
-            "http://%s:7676/description.xml" % address]
+            "http://%s:7676/description.xml" % address,
+            "http://%s:9197/dmr" % address,
+            "http://%s:8080/description.xml" % address,
+            "http://%s:55000/description.xml" % address]
         for url in candidates:
             try:
                 devices = fetch_description(url)
@@ -1671,12 +2824,16 @@ class Handler(BaseHTTPRequestHandler):
             if devices:
                 for dev in devices:
                     remember_device(dev, manual=True)
-                return self.send_json({"found": len(devices),
-                                       "rooms": [d["name"] for d in devices]})
+                return self.send_json({
+                    "found": len(devices),
+                    "rooms": [d["name"] for d in devices],
+                    "devices": [{"name": d["name"],
+                                 "kind": d.get("kind", "speaker")}
+                                for d in devices]})
         return self.send_error_json(
-            404, "No speaker answered at that address. Check the address in "
-                 "your router's device list, and that the speaker is on "
-                 "the same network.")
+            404, "No speaker or TV answered at that address. Check the "
+                 "address in your router's device list, that the device "
+                 "is awake, and that it is on the same network.")
 
     def api_cast_action(self, user, device_id, action, body):
         dev = get_device(device_id)
@@ -1710,6 +2867,17 @@ class Handler(BaseHTTPRequestHandler):
                 st["index"] += 1
                 cast_play(dev, get_track(st["queue"][st["index"]]),
                           self.public_base(toward_host=host), user["id"])
+            elif action == "prev":
+                if st["index"] <= 0:
+                    return self.send_error_json(
+                        400, "Nothing before this in the queue")
+                st["index"] -= 1
+                cast_play(dev, get_track(st["queue"][st["index"]]),
+                          self.public_base(toward_host=host), user["id"])
+            elif action == "forget":
+                forget_device(dev["id"])
+                audit(user["username"], "cast_forget", display_name(dev))
+                return self.send_json({"ok": True, "forgotten": True})
             elif action == "takeover":
                 if not st["queue"] or st["index"] < 0:
                     return self.send_error_json(
@@ -1745,12 +2913,14 @@ class Handler(BaseHTTPRequestHandler):
                 soap_call(dev["rendering_url"], RCS, "SetMute", {
                     "InstanceID": 0, "Channel": "Master",
                     "DesiredMute": 1 if body.get("muted") else 0})
+        except ValueError as exc:
+            return self.send_error_json(400, str(exc))
         except Exception as exc:
             return self.send_error_json(
-                502, "The speaker did not answer (%s). Is it still on the "
+                502, "The device did not answer (%s). Is it still on the "
                      "same network?" % exc)
         st["cache"] = None
-        audit(user["username"], "cast_" + action, dev["name"])
+        audit(user["username"], "cast_" + action, display_name(dev))
         return self.send_json({"ok": True, "room": poll_room(dev)})
 
     # API: PUT / DELETE ---------------------------------------------------
@@ -1806,7 +2976,14 @@ def main():
     parser.add_argument("--port", type=int,
                         default=int(os.environ.get("KIRRAPLAY_PORT", "8771")))
     parser.add_argument("--host", default=os.environ.get("KIRRAPLAY_HOST", "0.0.0.0"))
+    parser.add_argument("--mode", choices=sorted(MODES), default=MODE,
+                        help="suite (default) or a standalone app: "
+                             "play, media or cast")
     args = parser.parse_args()
+    if args.mode != MODE:
+        globals()["MODE"] = args.mode
+        globals()["APP_NAME"], globals()["MODE_AREAS"] = MODES[args.mode]
+        globals()["DEFAULT_AREA"] = MODE_AREAS[0]
     init_db()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print("%s %s listening on http://%s:%s/  (data: %s)" %

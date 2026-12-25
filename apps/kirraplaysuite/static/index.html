@@ -19,7 +19,7 @@
   <button id="menuBtn" class="icon-btn menu-btn" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
   <a class="brand" href="#" id="brandLink">
     <img src="icon-suite-192.png" alt="" width="38" height="38">
-    <span><strong>KirraPlay Suite</strong><small>Your music · no subscription</small></span>
+    <span><strong id="brandName">KirraPlay Suite</strong><small>Your music · no subscription</small></span>
   </a>
   <nav class="top-nav" id="topNav" aria-label="Apps">
     <button type="button" class="nav-btn is-active" data-area="play"><img src="icon-play-192.png" alt="" width="24" height="24"> KirraPlay</button>
@@ -114,13 +114,20 @@
   <div id="appView" hidden>
     <!-- KirraPlay -->
     <section id="area-play" class="area">
-      <div class="area-head"><img src="icon-play-192.png" alt="" width="44" height="44"><div><h1>KirraPlay</h1><p>Play music right here, from your library, a file, or an open stream.</p></div></div>
+      <div class="area-head"><img src="icon-play-192.png" alt="" width="44" height="44"><div><h1>KirraPlay</h1><p>Play music and video right here, from your library, a file, or an open stream.</p></div></div>
 
       <div class="card player-card">
         <p class="now-label">Now playing</p>
         <h2 id="nowTitle">Nothing playing yet</h2>
         <p id="nowArtist" class="muted">Pick a track in KirraMedia, open a file, or resume below.</p>
         <audio id="audioEl" preload="metadata"></audio>
+        <div id="videoWrap" class="video-wrap" hidden>
+          <video id="videoEl" preload="metadata" playsinline controls></video>
+        </div>
+        <div id="transcodeBox" hidden>
+          <p id="transcodeStatus" class="muted" role="status">Converting this video for your browser…</p>
+          <div class="progress" role="progressbar" aria-label="Video conversion progress"><div id="transcodeBar" class="progress-bar"></div></div>
+        </div>
         <div class="seek-row">
           <span id="curTime">0:00</span>
           <input id="seekBar" type="range" min="0" max="1000" value="0" aria-label="Seek">
@@ -133,7 +140,16 @@
           <button id="shuffleBtn" class="btn btn-toggle" type="button" aria-pressed="false" title="Shuffle">⇄ Shuffle</button>
           <button id="repeatBtn" class="btn btn-toggle" type="button" title="Repeat: off, all, or one">↻ Repeat: off</button>
           <button id="playOnBtn" class="btn" type="button">Play on…</button>
+          <label class="speed-label">Speed
+            <select id="speedSelect" aria-label="Playback speed">
+              <option value="0.5">0.5×</option><option value="0.75">0.75×</option>
+              <option value="1" selected>1×</option><option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option><option value="2">2×</option>
+            </select>
+          </label>
+          <button id="fullscreenBtn" class="btn" type="button" hidden>⛶ Full screen</button>
         </div>
+        <p id="castHonestNote" class="muted small" hidden>Speakers play audio only — video stays on this screen. “Play on…” works for music tracks.</p>
         <div class="volume-row">
           <button id="muteBtn" class="icon-btn" type="button" aria-label="Mute (M)">🔊</button>
           <input id="volumeBar" type="range" min="0" max="100" value="90" aria-label="Volume">
@@ -143,9 +159,9 @@
 
       <div class="grid-2">
         <div class="card">
-          <h2>Open music</h2>
-          <p class="muted">Open audio files from this device, or drag &amp; drop them anywhere on this page.</p>
-          <input id="localFileInput" type="file" accept="audio/*,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wav" multiple hidden>
+          <h2>Open media</h2>
+          <p class="muted">Open audio or video files from this device, or drag &amp; drop them anywhere on this page.</p>
+          <input id="localFileInput" type="file" accept="audio/*,video/*,.mp3,.flac,.m4a,.aac,.ogg,.opus,.wav,.mp4,.m4v,.mkv,.webm,.avi,.mov,.wmv" multiple hidden>
           <button id="openFilesBtn" class="btn btn-primary" type="button">Open files…</button>
           <form id="streamForm" class="stream-form">
             <label>Open stream URL
@@ -169,10 +185,56 @@
 
     <!-- KirraMedia -->
     <section id="area-media" class="area" hidden>
-      <div class="area-head"><img src="icon-media-192.png" alt="" width="44" height="44"><div><h1>KirraMedia</h1><p>Your library, folders, search and playlists — stored on your own machine.</p></div></div>
+      <div class="area-head"><img src="icon-media-192.png" alt="" width="44" height="44"><div><h1>KirraMedia</h1><p>Your movies, shows and music — posters and details from your own files, no online lookup needed.</p></div></div>
 
+      <div class="media-tabs" role="tablist" aria-label="KirraMedia sections">
+        <button type="button" class="btn btn-toggle is-on" data-media-tab="home">Home</button>
+        <button type="button" class="btn btn-toggle" data-media-tab="movies">Movies</button>
+        <button type="button" class="btn btn-toggle" data-media-tab="shows">Shows</button>
+        <button type="button" class="btn btn-toggle" data-media-tab="albums">Music · Albums</button>
+        <button type="button" class="btn btn-toggle" data-media-tab="artists">Music · Artists</button>
+        <button type="button" class="btn btn-toggle" data-media-tab="search">Search</button>
+        <button type="button" class="btn btn-toggle" data-media-tab="folders">Folders &amp; playlists</button>
+      </div>
+
+      <div id="mediaDetail" class="card" hidden></div>
+
+      <div id="mediaTab-home">
+        <div class="card"><h2>Continue watching</h2><div id="homeContinueWatching" class="poster-row"><p class="muted">Loading…</p></div></div>
+        <div class="card"><h2>Continue listening</h2><div id="homeContinueListening" class="poster-row"><p class="muted">Loading…</p></div></div>
+        <div class="card"><h2>Recently added</h2><div id="homeRecent" class="poster-row"><p class="muted">Loading…</p></div></div>
+        <div class="card"><h2>Your favourites</h2><div id="homeFavorites" class="poster-row"><p class="muted">Tap ♥ on any movie, episode or song and it will live here.</p></div></div>
+        <div class="card"><h2>Your libraries</h2><div id="homeLibraries"><p class="muted">Loading…</p></div></div>
+      </div>
+
+      <div id="mediaTab-catalog" hidden>
+        <div class="card">
+          <div class="filters">
+            <label class="grow">Search this section <input id="catalogSearch" type="search" placeholder="Title, artist, album, show…"></label>
+            <label>Show <select id="catalogOnly">
+              <option value="">Everything</option><option value="unplayed">Not watched / played</option>
+              <option value="favorites">Favourites only</option></select></label>
+            <label>Sort <select id="catalogSort">
+              <option value="title">Title A–Z</option><option value="recent">Recently added</option>
+              <option value="year">Year, newest first</option><option value="artist">Artist</option></select></label>
+            <label>Library <select id="catalogLibrary"><option value="">All libraries</option></select></label>
+          </div>
+          <p id="catalogTotal" class="muted"></p>
+          <div id="catalogGrid" class="poster-grid"><p class="muted">Loading…</p></div>
+        </div>
+      </div>
+
+      <div id="mediaTab-search" hidden>
+        <div class="card">
+          <label class="grow">Search everything <input id="globalSearch" type="search" placeholder="Movies, shows, albums, artists, songs…"></label>
+          <div id="searchResults"><p class="muted">Start typing — search covers every library on this server.</p></div>
+        </div>
+      </div>
+
+      <div id="mediaTab-folders" hidden>
       <div class="card">
-        <div class="row space-between wrap"><h2>Music folders</h2><button id="addLibraryBtn" class="btn btn-primary" type="button">Add music folder…</button></div>
+        <div class="row space-between wrap"><h2>Media folders</h2><button id="addLibraryBtn" class="btn btn-primary" type="button">Add media folder…</button></div>
+        <p class="muted small">Browse and select — never type a path. Choose what the folder mostly holds (music, movies, shows, or mixed) so it lands in the right section. Scanning shows progress and lists any file that could not be read.</p>
         <div id="librariesList"><p class="muted">Loading folders…</p></div>
       </div>
 
@@ -182,9 +244,14 @@
       </div>
 
       <div class="card">
-        <h2>Tracks</h2>
+        <h2>All tracks</h2>
+        <div class="row wrap" role="group" aria-label="Filter by type">
+          <button type="button" class="btn btn-toggle is-on" data-type-filter="">All</button>
+          <button type="button" class="btn btn-toggle" data-type-filter="audio">Music</button>
+          <button type="button" class="btn btn-toggle" data-type-filter="video">Video</button>
+        </div>
         <div class="filters">
-          <label class="grow">Search <input id="searchInput" type="search" placeholder="Title, artist or album…"></label>
+          <label class="grow">Search <input id="searchInput" type="search" placeholder="Title, artist, album or show…"></label>
           <label>Artist <select id="filterArtist"><option value="">All artists</option></select></label>
           <label>Album <select id="filterAlbum"><option value="">All albums</option></select></label>
           <label>Genre <select id="filterGenre"><option value="">All genres</option></select></label>
@@ -198,7 +265,7 @@
         </div>
         <p id="tracksTotal" class="muted"></p>
         <div id="tracksList" class="track-list"><p class="muted">Loading tracks…</p></div>
-        <button id="loadMoreBtn" class="btn" type="button" hidden>Load more tracks</button>
+        <button id="loadMoreBtn" class="btn" type="button" hidden>Load more</button>
       </div>
 
       <div class="grid-2">
@@ -230,27 +297,28 @@
           <div id="playlistTracks" class="track-list"></div>
         </div>
       </div>
+      </div>
     </section>
 
     <!-- KirraCast -->
     <section id="area-cast" class="area" hidden>
-      <div class="area-head"><img src="icon-cast-192.png" alt="" width="44" height="44"><div><h1>KirraCast</h1><p>Play your library to speakers and rooms on your home network.</p></div></div>
+      <div class="area-head"><img src="icon-cast-192.png" alt="" width="44" height="44"><div><h1>KirraCast</h1><p>Play music to speakers, and music or video to TVs, on your home network.</p></div></div>
       <div class="card">
         <div class="row wrap">
-          <button id="discoverBtn" class="btn btn-primary" type="button">Discover speakers</button>
+          <button id="discoverBtn" class="btn btn-primary" type="button">Discover speakers &amp; TVs</button>
           <span id="castStatus" class="muted" role="status"></span>
         </div>
         <form id="manualAddForm" class="row wrap manual-form">
-          <label class="grow">Add a speaker by address
+          <label class="grow">Add a speaker or TV by address
             <input id="manualAddress" placeholder="192.168.1.50" autocomplete="off">
           </label>
-          <button class="btn" type="submit">Add speaker</button>
+          <button class="btn" type="submit">Add device</button>
         </form>
-        <p class="muted small">Use this if discovery finds nothing: enter the speaker's IP address from your router or its app. A full device description address also works.</p>
+        <p class="muted small">Use this if discovery finds nothing: enter the device's IP address from your router. A full device description address also works. Remembered devices reconnect automatically when they come back.</p>
       </div>
       <div class="card">
         <h2>Your rooms</h2>
-        <p class="muted small">Create your own room and group speakers into it — for example “Downstairs” with the kitchen and living speakers together. Sonos speakers in a room play in true sync; other speakers get the same stream. Rooms are yours: they live in KirraCast, not in any vendor app.</p>
+        <p class="muted small">Create your own room and group speakers/TVs into it — for example “Downstairs” with the kitchen and living speakers together. Save a room as a ★ preset and tap <strong>Apply preset</strong> to group it again any time. Sonos speakers in a room play in true sync; other devices get the same stream, and the sync state is shown on each room. Rooms are yours: they live in KirraCast, not in any vendor app.</p>
         <form id="kirraRoomForm" class="row wrap manual-form">
           <label class="grow">New room name
             <input id="kirraRoomName" placeholder="Downstairs" autocomplete="off">
@@ -259,9 +327,10 @@
         </form>
         <div id="kirraRoomsList"><p class="muted">No rooms of your own yet.</p></div>
       </div>
+      <div id="castDiagnostics" class="card" hidden></div>
       <div id="roomsList" class="rooms-grid"><p class="muted">Loading rooms…</p></div>
       <div id="noRooms" class="card" hidden>
-        <h2>No speakers found yet</h2>
+        <h2>No speakers or TVs found yet</h2>
         <p>Work through this checklist — in plain words, most “no speakers” problems are one of these:</p>
         <ul id="diagnosticsList" class="checklist"></ul>
         <ul class="checklist">
@@ -278,14 +347,20 @@
     <section id="area-help" class="area" hidden>
       <div class="area-head"><span class="help-mark big" aria-hidden="true">?</span><div><h1>Help</h1><p>How KirraPlay Suite works, and its honest limits.</p></div></div>
       <div class="card prose">
+        <h2>Browse your library</h2>
+        <p><strong>KirraMedia → Home</strong> shows Continue watching/listening with your progress, Recently added, and your favourites. <strong>Movies, Shows, Albums and Artists</strong> are poster walls — tap a poster for details, episodes or tracks, then play or queue. ♥ marks a favourite; ✓ marks watched/played; both are per user, so everyone keeps their own place. Search covers everything at once.</p>
         <h2>Add your music</h2>
         <p>Go to <strong>KirraMedia → Add music folder…</strong> and browse to a folder on this machine or NAS — you never type a path. Tap <strong>Scan</strong> and watch the progress; files that could not be read are listed with the reason. Add as many folders as you like.</p>
         <h2>Play in this app</h2>
         <p>In <strong>KirraMedia</strong>, tap ▶ on any track, or add tracks to the queue. In <strong>KirraPlay</strong> you can also open audio files from this device, drag &amp; drop them onto the page, or open an open stream URL. Recently played tracks remember where you stopped, so Resume picks up mid-track.</p>
-        <h2>Play on speakers</h2>
-        <p><strong>Your rooms:</strong> in KirraCast, create a room (for example “Downstairs”), tick the speakers that belong in it, then press <strong>Group &amp; play</strong> — Sonos speakers join together in sync, and <strong>Ungroup</strong> splits them again. You can also rename any speaker with its <strong>Rename</strong> button; for Sonos the new name is set on the speaker itself. No vendor app needed for any of this.</p>
-        <p>Use <strong>Play on…</strong> on a track, playlist or the current queue, then choose a room. In <strong>KirraCast</strong> you can pause, skip, seek, set volume, see each room's queue, and add tracks to play next or at the end. If a room says it is being controlled elsewhere, tap <strong>Take over</strong> to control it from here.</p>
-        <h2>No speakers found?</h2>
+        <h2>Watch video</h2>
+        <p>Add a folder with videos the same way as music — KirraMedia scans both. In <strong>Movies &amp; shows</strong>, episodes are grouped by show and season from folder and file names (S01E02). Tap ▶ and KirraPlay plays it here with seek, speed, full screen and next/previous; where you stopped is remembered. Subtitle files sitting beside the video (same name, .srt or .vtt) are offered in the player's subtitle menu. Formats a browser cannot play directly are converted on the server first, with progress shown — the first play takes a little longer, after that it is ready instantly.</p>
+        <p>Speakers are audio-only. Video goes to a <strong>TV</strong>: use <strong>Play on…</strong> on a movie or episode and pick a TV — speakers are greyed out for video so nothing is sent where it cannot play.</p>
+        <h2>Play on speakers &amp; TVs</h2>
+        <p><strong>Your rooms:</strong> in KirraCast, create a room (for example “Downstairs”), tick the devices that belong in it, then press <strong>Group &amp; play</strong> — Sonos speakers join together in sync, and <strong>Ungroup</strong> splits them again. Save a room as a ★ preset and <strong>Apply preset</strong> regroups it without changing what is playing. Each room shows its sync state, coordinator and queue. Rename any device with its <strong>Rename</strong> button (for Sonos the new name is set on the speaker itself; your name is remembered even after rediscovery), or <strong>Forget</strong> a device you no longer use. No vendor app needed for any of this.</p>
+        <p>Use <strong>Play on…</strong> on any track, movie, episode, detail page, playlist or the current queue, then choose a room, speaker or TV. In <strong>KirraCast</strong> you can pause, skip forward/back, seek, set volume, see artwork and progress, see each queue, and add items to play next or at the end. If a room says it is being controlled elsewhere, tap <strong>Take over</strong> to control it from here.</p>
+        <p class="muted">Honest limits: KirraCast talks to speakers and TVs over your local network using the standard media-renderer protocol. It does not claim the proprietary phone-to-TV casting protocols — those are research-gated for a later phase. Some TVs must be awake with network media sharing enabled before they appear.</p>
+        <h2>No speakers or TVs found?</h2>
         <ul>
           <li>Server and speakers on the <strong>same network</strong> (not guest Wi-Fi).</li>
           <li>Speakers on a <strong>separate VLAN</strong> will not be discovered across it.</li>
@@ -334,6 +409,11 @@
       <button id="folderSelectBtn" class="btn btn-primary" type="button" disabled>Select this folder</button>
     </div>
     <label>Library name <input id="folderNameInput" placeholder="e.g. Music"></label>
+    <label>This folder mostly holds
+      <select id="folderKindInput">
+        <option value="mixed">Mixed media</option><option value="music">Music</option>
+        <option value="movies">Movies</option><option value="shows">TV shows</option>
+      </select></label>
     <div id="folderList" class="folder-list"><p class="muted">Loading folders…</p></div>
   </div>
 </div>
