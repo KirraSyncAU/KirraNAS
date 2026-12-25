@@ -23,7 +23,7 @@ Welcome! KirraNAS is your home for files, photos, documents and apps — one log
 
 
 
-### Install KirraNAS — both ways (live portal graphical, or boot menu)
+### Install KirraNAS — all ways (live portal graphical, boot menu, or existing Debian)
 
 Full illustrated guide: [INSTALL.md](INSTALL.md). Two ways from the ISO — same installer, same safety checks, only the disk you choose + confirm is erased:
 
@@ -60,6 +60,13 @@ Booted the KirraNAS ISO? You are in **LIVE MODE** — nothing is installed yet a
 
 **Way B — Direct install from the boot menu (console)**
 Boot the USB and choose **Install KirraNAS to disk (erases chosen disk only)** in the boot menu (menu waits 10 seconds, then auto-boots Live — choose promptly). The console installer lists disks with model/serial/size and prompts: disk (`sda` or `/dev/sda`) → type exactly `ERASE /dev/<disk>` → hostname → admin username/password. Wrong entries re-prompt; Ctrl+C cancels safely before partitioning. Then remove USB, reboot, sign in at `https://<machine-ip>:8768`.
+
+**Way C — Existing Debian/Ubuntu/Mint (no ISO)**
+Already running Debian, Ubuntu or Mint? Run one command in a terminal: `curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash`
+
+![Way C shell output: installer progress, Portal answering, KirraNAS installed](install-wayc-shell.svg)
+
+Success in the shell: stages print `==> …`, the installer proves `Portal answering on https://127.0.0.1:8768/`, and it ends `KirraNAS installed.` with your Dashboard address. Then sign in at `https://<machine-ip>:8768` with your Linux account. Re-running repairs/upgrades in place.
 
 ![Boot menu: Live / Install / failsafe](install-boot-menu.svg)
 

@@ -65,6 +65,12 @@ itself, not bolted on per app:
 curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
 ```
 
+![Way C shell output: installer progress, Portal answering, KirraNAS installed](docs/install-wayc-shell.svg)
+
+*Way C shell output (illustration, sample address): stages print
+`==> …`, then `Portal answering`, ending `KirraNAS installed.` with
+your dashboard address.*
+
 Then open `https://<your-nas>:8768` and sign in with your admin/Linux
 account. 32-bit machines install NAS-only mode (no Docker) with
 Directory/AD and native apps where supported.

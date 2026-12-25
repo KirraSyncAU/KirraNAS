@@ -241,6 +241,16 @@ On a machine or VM that already runs Debian, Ubuntu or Mint:
 curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
 ```
 
+![Way C shell output: installer progress, Portal answering, KirraNAS installed with dashboard address](install-wayc-shell.svg)
+
+*Way C shell output (illustration, sample address). What success looks
+like: each stage prints `==> …`, the installer proves the portal is
+answering (`Portal answering on https://127.0.0.1:8768/`), and it ends
+with `KirraNAS installed.` plus your Dashboard / CasaOS / Webmin
+addresses, service and log commands. If the portal does not answer,
+the installer fails loudly with status/log commands instead of
+claiming success.*
+
 Then open `https://<your-nas>:8768` and sign in with your Linux account.
 Re-running the same command repairs/upgrades in place and preserves
 config and data. Add `--dry-run` to preview, `--no-panels` to skip the

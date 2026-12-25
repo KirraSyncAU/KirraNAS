@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="980" viewBox="0 0 1600 980" role="img" aria-label="Way C existing Debian install shell output">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#171233"/><stop offset="1" stop-color="#2b1b5e"/></linearGradient></defs>
+<rect width="1600" height="980" fill="url(#bg)"/>
+<rect x="60" y="50" width="1480" height="840" rx="18" fill="#0d0a24" stroke="#4a3a8a" stroke-width="2"/>
+<circle cx="105" cy="92" r="11" fill="#ff6b6b"/><circle cx="140" cy="92" r="11" fill="#f5d67b"/><circle cx="175" cy="92" r="11" fill="#51cf66"/>
+<text x="215" y="101" font-family="sans-serif" font-size="24" font-weight="bold" fill="#f5d67b">Terminal — Way C: install on existing Debian / Ubuntu / Mint (sample output)</text>
+<text x="100" y="160" font-family="monospace" font-size="21" font-weight="bold" fill="#fff">$ curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash</text>
+<text x="100" y="194" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing packages (python3 + ffmpeg ...) via apt</text>
+<text x="100" y="228" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Downloading KirraNAS from https://github.com/KirraSyncAU/KirraNAS/archive/refs/heads/main.tar.gz</text>
+<text x="100" y="262" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing to /opt/kirranas</text>
+<text x="100" y="296" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Writing systemd service kirranas.service</text>
+<text x="100" y="330" font-family="monospace" font-size="21" font-weight="normal" fill="#9fe8b1">  Portal answering on https://127.0.0.1:8768/ (after 3s)</text>
+<text x="100" y="364" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing PAM service (portal login = OS user)</text>
+<text x="100" y="398" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing alternative panels by default: CasaOS + Webmin (use --no-panels to skip)</text>
+<text x="100" y="432" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Panels summary:</text>
+<text x="100" y="466" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing login banner (portal address)</text>
+<text x="100" y="500" font-family="monospace" font-size="21" font-weight="normal" fill="#9fe8b1">  Portal answering on https://127.0.0.1:8768/ (after 1s)</text>
+<text x="100" y="568" font-family="monospace" font-size="21" font-weight="bold" fill="#f5d67b">KirraNAS installed.</text>
+<text x="100" y="602" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  Dashboard : https://192.168.1.50:8768/  (self-signed certificate - accept the browser warning once)</text>
+<text x="100" y="636" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  CasaOS    : https://192.168.1.50:8447/  (KirraNAS HTTPS proxy, same certificate)</text>
+<text x="100" y="670" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  Webmin    : https://192.168.1.50:10000/</text>
+<text x="100" y="704" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Service   : systemctl status kirranas</text>
+<text x="100" y="738" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Logs      : journalctl -u kirranas -f</text>
+<text x="100" y="772" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Update    : re-run this installer (config/state are preserved)</text>
+<text x="100" y="840" font-family="monospace" font-size="21" font-weight="normal" fill="#9fe8b1">Sign in with your OS user (root or a sudo user), or create a portal admin on first open.</text>
+<text x="100" y="874" font-family="monospace" font-size="21" font-weight="normal" fill="#ffb3b3">LAN only - never port-forward port 8768; use the Remote Access wizard instead.</text>
+<text x="100" y="908" font-family="monospace" font-size="21" font-weight="bold" fill="#fff">$</text>
+<text x="800" y="945" font-family="sans-serif" font-size="22" fill="#cfc6ff" text-anchor="middle">Illustration with sample address 192.168.1.50 — your shell shows your machine IP. Success = “Portal answering” + “KirraNAS installed.”</text>
+</svg>
