@@ -1546,6 +1546,22 @@ class IsoConsoleTests(unittest.TestCase):
         banner=(root/"scripts/kirranas-banner.sh").read_text()
         self.assertIn("Live console login: user / live",banner)
 
+    def test_iso_grub_packages_and_preflight(self):
+        # Rasel 25 Dec 2026: install died at bootloader step,
+        # grub-install/update-grub not found (grub-common only in ISO).
+        root=Path(__file__).resolve().parent.parent
+        iso=(root/"build-iso.sh").read_text()
+        for pkg in ("grub2-common","grub-pc","grub-pc-bin","grub-efi-amd64"):
+            self.assertIn(pkg,iso)
+        inst=(root/"scripts/kirranas-install.sh").read_text()
+        self.assertIn("command -v grub-install",inst)
+        self.assertIn("apt-get install -y grub-pc grub2-common",inst)
+        # preflight must run before partitioning/erasing
+        self.assertLess(inst.index("command -v grub-install"),
+                        inst.index("progress 10"))
+        # live /run must not be bind-mounted into the target chroot
+        self.assertNotIn("for d in dev dev/pts proc sys run",inst)
+
 
 class LiveInstallTests(unittest.TestCase):
     """Rasel 25 Dec 2026: graphical step-by-step installer in the live

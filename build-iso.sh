@@ -137,6 +137,10 @@ done
 # cpio archive in the bootloader dir; provide a valid empty one.
 printf '' | cpio --quiet -o > config/bootloaders/isolinux/bootlogo
 
+# GRUB: grub-common alone has no grub-install/update-grub and no i386-pc
+# modules -- Rasel's 32-bit NAS install died at the bootloader step with
+# 'grub-install: not found' (25 Dec 2026). grub-pc+grub-pc-bin+grub2-common
+# are required on BOTH arches; amd64 adds grub-efi-amd64 below.
 cat > config/package-lists/kirranas.list.chroot <<EOF
 python3
 python3-cryptography
@@ -178,6 +182,10 @@ util-linux
 keepassxc
 squashfs-tools
 grub-common
+grub2-common
+grub-pc
+grub-pc-bin
+initramfs-tools
 isolinux
 syslinux
 syslinux-common
@@ -190,8 +198,8 @@ if [ "$ARCH" = amd64 ]; then
   cat >> config/package-lists/kirranas.list.chroot <<'EOF'
 docker.io
 docker-compose
+grub-efi-amd64
 grub-efi-amd64-bin
-grub-pc-bin
 EOF
 fi
 # ZFS: zfsutils alone ships no kernel module. zfs-dkms must build it in the

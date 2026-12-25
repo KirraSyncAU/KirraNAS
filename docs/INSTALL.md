@@ -310,3 +310,14 @@ ISO build details: [ISO.md](ISO.md).
 Live-patch without waiting for a new ISO — in the live portal Shell (or console), run:
 `sudo sed -i 's/systemctl enable "$u"/systemctl enable "\$u"/' /usr/local/sbin/kirranas-install`
 then re-run the graphical installer (Back to summary & retry). To skip UEFI on an old BIOS/32-bit NAS in newer builds choose **BIOS / legacy only** in Step 2 (console: answer `bios` at the Bootloader prompt); on the old ISO the UEFI step is harmless once patched (`|| true`).
+
+### Installer failed: `grub-install: not found` / `update-grub: not found` (0.3.5.1 ISO, fixed in newer builds)
+The 0.3.5.1 ISO shipped `grub-common` only, so the bootloader tools did not
+exist in the live system or the copied target. **No new ISO needed** — in the
+live portal Shell (or console), install them into the live system, then
+Back to summary & retry (the copy carries them to the target disk):
+`sudo apt-get update && sudo apt-get install -y grub-pc grub2-common`
+Newer ISOs include `grub-pc`, `grub-pc-bin` and `grub2-common` on both
+architectures (amd64 also `grub-efi-amd64`), and the installer now checks
+for the tools *before* partitioning and tries this install automatically,
+failing with the disk untouched if it cannot.

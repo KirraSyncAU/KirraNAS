@@ -193,6 +193,25 @@ if [ "$NONINTERACTIVE" != "1" ]; then
 fi
 case "$BOOTLOADER" in both|bios|uefi) ;; *) echo "Invalid bootloader: $BOOTLOADER (both, bios or uefi)" >&2; exit 1;; esac
 
+# Bootloader preflight BEFORE anything is erased: the 0.3.5.1 i386 ISO
+# shipped grub-common only, so grub-install/update-grub did not exist and
+# the install failed at 85% after copying (Rasel, 25 Dec 2026). If the
+# tools are missing, try installing them into the live system (network);
+# the copy step then carries them to the target. Fail here, disk untouched,
+# rather than after partitioning.
+if ! command -v grub-install >/dev/null 2>&1 || ! command -v update-grub >/dev/null 2>&1; then
+  echo "==> Bootloader tools missing in live system; installing grub-pc + grub2-common..."
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update && apt-get install -y grub-pc grub2-common || true
+fi
+if ! command -v grub-install >/dev/null 2>&1 || ! command -v update-grub >/dev/null 2>&1; then
+  echo "ERROR: grub-install/update-grub not available and could not be installed." >&2
+  echo "Nothing was erased. Connect network, then run:" >&2
+  echo "  sudo apt-get update && sudo apt-get install -y grub-pc grub2-common" >&2
+  echo "then re-run the installer." >&2
+  exit 1
+fi
+
 part() { case "$DISK" in *nvme*|*mmcblk*) echo "${DISK}p$1";; *) echo "${DISK}$1";; esac; }
 MNT="$(mktemp -d /tmp/kirranas-install.XXXXXX)"
 cleanup() {
@@ -279,9 +298,14 @@ rm -f "$MNT/opt/kirranas/config.json" "$MNT/opt/kirranas/cert.pem" \
 
 progress 85 "Installing bootloader ($BOOTLOADER)"
 echo "==> Installing bootloader ($BOOTLOADER)"
-for d in dev dev/pts proc sys run; do
+# NOTE: do NOT bind-mount the live /run into the chroot -- update-initramfs
+# then sees the live system and refuses ("update-initramfs is disabled"),
+# leaving the installed system with the live initrd (Rasel, 25 Dec 2026).
+for d in dev dev/pts proc sys; do
   mkdir -p "$MNT/$d"; mount --bind "/$d" "$MNT/$d"
 done
+mkdir -p "$MNT/run"
+cp -L /etc/resolv.conf "$MNT/etc/resolv.conf" 2>/dev/null || true
 chroot "$MNT" /bin/sh -c "id '$ADMIN_USER' >/dev/null 2>&1 || useradd -m -s /bin/bash -G sudo '$ADMIN_USER'"
 printf '%s:%s\n' "$ADMIN_USER" "$ADMIN_PW" | chroot "$MNT" chpasswd
 chroot "$MNT" /bin/sh -c "
