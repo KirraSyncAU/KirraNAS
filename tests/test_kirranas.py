@@ -934,6 +934,68 @@ class HostChangeRepairTests(unittest.TestCase):
         self.assertIn("repair_host_change_async()", src)
         self.assertIn("repair_host_change(host, app_id=app_id)", src)
 
+    def test_repair_covers_native_units_env_catalog_and_bare_hosts(self):
+        """Audit 25 Dec 2026 (all apps): native units for every
+        bundle, .env files, catalog-only ports, bare trusted-domain
+        values and custom-app env must repair too — detected even
+        with no last_known_host remembered."""
+        old = "192.168.11.50"
+        def put(rel, text):
+            q = app.APPS_DIR / rel; q.parent.mkdir(parents=True, exist_ok=True)
+            q.write_text(text); return q
+        # catalog-only app: old host only in a WordPress-style URL
+        put("wordpress/docker-compose.yml",
+            f'      - "WORDPRESS_SITEURL=http://{old}:8086"\n')
+        # native units (KirraPhotos/KirraTeam Vault carry SSO env)
+        put("kirraphotos/native/kirraphotos.service",
+            f"Environment=PHOTOPRISM_OIDC_URI=https://{old}:8768\n"
+            f"Environment=PHOTOPRISM_SITE_URL=https://{old}:8446/\n")
+        put("kirrateam-vault/native/kirrateam-vault.service",
+            f"Environment=DOMAIN=http://{old}:8222\n"
+            f"Environment=SSO_AUTHORITY=https://{old}:8768\n")
+        put("jellyfin/native/jellyfin.service",
+            f"Environment=KIRRANAS_ISSUER=https://{old}:8768\n")
+        # .env + bare trusted domain in Nextcloud config.php
+        put("duplicati/.env", f"KIRRANAS_URL=https://{old}:8768\n")
+        put("nextcloud-onlyoffice/config/config.php",
+            f"<?php $CONFIG=['trusted_domains'=>['localhost','{old}'],"
+            f"'overwrite.cli.url'=>'https://{old}:8443/'];\n")
+        # Tailscale address must never be rewritten to the LAN IP
+        put("grafana/docker-compose.yml",
+            '      - "GF_AUTH_GENERIC_OAUTH_AUTH_URL=https://100.95.1.2:8768/oidc/authorize"\n')
+        cfg = json.loads(app.CONFIG_PATH.read_text())
+        cfg.pop("last_known_host", None)  # detection from files alone
+        cfg["custom_apps"] = [{"id": "custom-x", "name": "X", "port": 9999,
+                               "env": [f"CALLBACK=https://{old}:8768/hook"]}]
+        app.CONFIG_PATH.write_text(json.dumps(cfg))
+        rep = app.repair_host_change("192.168.11.99", restart=False,
+                                     unit_paths=[])
+        self.assertEqual(rep["old_hosts"], [old])
+        for rel in ("wordpress/docker-compose.yml",
+                    "kirraphotos/native/kirraphotos.service",
+                    "kirrateam-vault/native/kirrateam-vault.service",
+                    "jellyfin/native/jellyfin.service",
+                    "duplicati/.env",
+                    "nextcloud-onlyoffice/config/config.php"):
+            text = (app.APPS_DIR / rel).read_text()
+            self.assertNotIn(old, text, rel)
+            self.assertIn("192.168.11.99", text, rel)
+        self.assertIn("100.95.1.2",
+                      (app.APPS_DIR / "grafana/docker-compose.yml").read_text())
+        cfg = json.loads(app.CONFIG_PATH.read_text())
+        self.assertEqual(cfg["custom_apps"][0]["env"],
+                         ["CALLBACK=https://192.168.11.99:8768/hook"])
+
+    def test_pikistudio_has_no_stored_host_to_repair(self):
+        # Built-in app: relative URL behind the portal session, so an
+        # IP change cannot break it and repair must not rewrite its
+        # shipped static files.
+        self.assertEqual(
+            app.gate_url(app.gate_app("pikistudio"), "192.168.11.99", "sso"),
+            "/apps/pikistudio/")
+        targets = [str(t) for t in app._repair_target_files(app.APPS_DIR, [])]
+        self.assertFalse(any("pikistudio" in t for t in targets))
+
 
 class KirraNVRDaySummaryTests(unittest.TestCase):
     def test_coverage_gaps(self):

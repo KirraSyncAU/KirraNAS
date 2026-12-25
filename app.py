@@ -1010,7 +1010,9 @@ def update_hosts():
             out.append(line)
         if not done:
             out.append(f"{ip} {name} kirranas")
-        hosts.write_text("\n".join(out)+"\n")
+        new_text="\n".join(out)+"\n"
+        if new_text!=hosts.read_text():
+            hosts.write_text(new_text)
     except Exception:
         pass
 
@@ -1314,17 +1316,56 @@ def gate_oidc_heal(app, host):
 # Rasel 25 Dec 2026: changing the Mint VM IP broke KirraNVR and the
 # gate/landing flow — the gate used the new IP, but the app container
 # still had KIRRANVR_OIDC_ISSUER=https://<old-ip>:8768 baked into its
-# compose env, so login bounced to the old address. Same stale host
-# lives in PhotoPrism SITE_URL/OIDC_URI, Vaultwarden DOMAIN/
-# SSO_AUTHORITY, catalog SSO env, the native kirranvr unit, Jellyfin
-# SSO-Auth.xml, OIDC redirect_uris, saved system links and the TLS
-# cert SAN. Repair runs on portal startup (background, full) and on
-# every gate open (clicked app only): stored old hosts are rewritten
-# to the current address and affected containers/services recreated
-# so the new env actually takes effect. No reinstall needed.
+# compose env, so login bounced to the old address. Audit (same day,
+# all apps): the stale host can live in EVERY bundle/catalog compose
+# (SSO issuer, SITE_URL, DOMAIN, root_url…), .env files, custom-app
+# env in config, EVERY native systemd unit (apps/<id>/native/*.service
+# + /etc/systemd/system/<id>.service — KirraPhotos/KirraTeam Vault
+# native units carry OIDC_URI/DOMAIN), Jellyfin SSO-Auth.xml,
+# Nextcloud config.php trusted_domains, Cosmos config, OIDC
+# redirect_uris, saved system links, /etc/hosts and the TLS cert SAN.
+# PikiStudio needs none: built-in, relative /apps/pikistudio/ URLs
+# behind the portal session, no stored host. Immich keeps its OAuth
+# issuer in its own database (no file to rewrite) — repair notes it.
+# Repair runs on portal startup (background, full), on every gate
+# open (clicked app only) and after Network IP change: stored old
+# hosts are rewritten to the current address and affected
+# containers/native services recreated/restarted so the new env
+# actually takes effect. No reinstall needed. Tailscale addresses
+# (100.64.0.0/10, *.ts.net) and the configured remote-access domain
+# are never rewritten to the LAN IP.
 _HOST_REPAIR_LOCK=threading.Lock()
 # Ports whose URLs in compose/native files point back at this NAS.
-_NAS_URL_PORTS={8768,8443,8445,8446,8447,8770,10000,3868,8080,8082,8096,8222,2342,3000}
+# Static floor; _nas_url_ports() adds every bundle/catalog/gate/
+# native/panel port so a catalog-only app (Paperless 8000, Grafana
+# 3004, WordPress 8086…) is detected too, not just the SSO bundles.
+_NAS_URL_PORTS={8768,8443,8444,8445,8446,8447,8770,10000,3868,8080,
+                8082,8096,8222,2342,3000,2283,8083,8200,55414}
+
+def _nas_url_ports(cfg=None):
+    ports=set(_NAS_URL_PORTS)
+    try: ports|={int(a["port"]) for a in CATALOG if a.get("port")}
+    except Exception: pass
+    for name in ("BUNDLES","GATE_PANELS"):
+        try: ports|={int(a["port"]) for a in globals().get(name,[]) if a.get("port")}
+        except Exception: pass
+    try: ports|={int(v[0]) for v in globals().get("GATE_PORTS",{}).values()}
+    except Exception: pass
+    try: ports|={int(v["port"]) for v in globals().get("NATIVE_SPECS",{}).values()}
+    except Exception: pass
+    try:
+        ports|={int(a["port"]) for a in (cfg or {}).get("custom_apps",[])
+                if isinstance(a,dict) and a.get("port")}
+    except Exception: pass
+    return ports
+
+# Gate id -> on-disk app folder names (bundle vs catalog twin).
+_HOST_REPAIR_ALIASES={"kirraphotos":{"kirraphotos","photoprism"},
+    "photoprism":{"kirraphotos","photoprism"},
+    "kirrateam-vault":{"kirrateam-vault","vaultwarden"},
+    "vaultwarden":{"kirrateam-vault","vaultwarden"},
+    "nextcloud":{"nextcloud","nextcloud-onlyoffice"},
+    "nextcloud-onlyoffice":{"nextcloud","nextcloud-onlyoffice"}}
 
 def _is_ip(host):
     try:
@@ -1332,14 +1373,51 @@ def _is_ip(host):
     except Exception:
         return False
 
-def _replace_stored_host(text, old, new):
-    """Rewrite NAS URLs host old->new; only in URL position (://old)
-    or as a bare trusted-domain value, never camera/other IPs that
-    merely share a file."""
-    text=re.sub(r"(?<=://)"+re.escape(old)+r"(?=[:/\"'\s\]]|$)", new, text)
-    return text
+def _is_tailscale_host(host):
+    h=str(host).lower()
+    if h.endswith(".ts.net"): return True
+    try:
+        import ipaddress
+        return ipaddress.ip_address(h) in ipaddress.ip_network("100.64.0.0/10")
+    except Exception:
+        return False
 
-def _stored_nas_hosts(cfg, apps_dir):
+def _replace_stored_host(text, old, new):
+    """Rewrite the exact old NAS host old->new wherever it is stored
+    as an address: URL position (://old), host:port, or a bare value
+    (trusted_domains entry, DOMAIN=old, 'old' in config.php). Only
+    the exact previous NAS address is touched, so camera/other IPs
+    sharing the file are never rewritten."""
+    return re.sub(r"(?<![A-Za-z0-9._-])"+re.escape(old)+
+                  r"(?=(?::\d+)?(?:[/\"'\s,;\])}>]|$))", new, text)
+
+def _repair_target_files(base, unit_paths=None):
+    """Every file that can hold a baked-in NAS address. Shipped
+    static app files (PikiStudio) are deliberately not targets."""
+    targets=[]
+    for pattern in ("*/docker-compose.yml","*/docker-compose.yaml",
+                    "*/native/*.service","*/.env","*/*.env",
+                    "*/config.php","*/*/config.php"):
+        try: targets+=sorted(base.glob(pattern))
+        except Exception: pass
+    targets+=[base/"jellyfin"/"config"/"plugins"/"configurations"/"SSO-Auth.xml"]
+    try:
+        for f in sorted((base/"cosmos"/"config").rglob("*")):
+            if f.is_file() and f.suffix.lower() in (".json",".yml",".yaml",".toml",".conf") \
+                    and f.stat().st_size<1048576:
+                targets.append(f)
+    except Exception: pass
+    if unit_paths is None:
+        ids={"kirranvr"}|set(globals().get("NATIVE_SPECS",{}))
+        unit_paths=[Path(f"/etc/systemd/system/{i}.service") for i in sorted(ids)]
+    targets+=[Path(p) for p in unit_paths]
+    seen=set(); out=[]
+    for t in targets:
+        if str(t) not in seen:
+            seen.add(str(t)); out.append(t)
+    return out
+
+def _stored_nas_hosts(cfg, apps_dir, unit_paths=None):
     hosts=set()
     last=str(cfg.get("last_known_host") or "").strip()
     if last: hosts.add(last)
@@ -1351,13 +1429,17 @@ def _stored_nas_hosts(cfg, apps_dir):
     for link in (cfg.get("system_links") or {}).values():
         h=urlparse(str(link).replace("{host}","placeholder")).hostname
         if h and h!="placeholder": hosts.add(h)
-    try: folders=sorted(Path(apps_dir).glob("*/docker-compose.yml"))
-    except Exception: folders=[]
-    for compose in folders:
-        try: text=compose.read_text()
-        except Exception: continue
+    ports=_nas_url_ports(cfg)
+    def scan(text):
         for h,port in re.findall(r"://([A-Za-z0-9._-]+):(\d+)", text):
-            if int(port) in _NAS_URL_PORTS: hosts.add(h)
+            if int(port) in ports: hosts.add(h)
+    for app in cfg.get("custom_apps",[]) or []:
+        if isinstance(app,dict):
+            for v in list(app.get("env",[]) or [])+list(app.get("environment",[]) or []):
+                scan(str(v))
+    for path in _repair_target_files(Path(apps_dir), unit_paths):
+        try: scan(path.read_text())
+        except Exception: continue
     return hosts
 
 def repair_host_change(request_host="", app_id=None, restart=True,
@@ -1389,19 +1471,14 @@ def repair_host_change(request_host="", app_id=None, restart=True,
             domain=str((cfg.get("remote_access") or {}).get("domain") or "")
             if domain: keep.add(domain.lower())
         except Exception: pass
-        old_hosts=sorted(h for h in _stored_nas_hosts(cfg,base)
-                         if h.lower() not in keep)
+        old_hosts=sorted(h for h in _stored_nas_hosts(cfg,base,unit_paths)
+                         if h.lower() not in keep
+                         and not _is_tailscale_host(h))
         report["old_hosts"]=old_hosts
-        changed_compose=[]; cfg_changed=False
+        changed_compose=[]; changed_units=[]; cfg_changed=False
+        jellyfin_xml_changed=False
         if old_hosts:
-            targets=[]
-            try: targets+=sorted(base.glob("*/docker-compose.yml"))
-            except Exception: pass
-            targets+=[base/"jellyfin"/"config"/"plugins"/"configurations"/"SSO-Auth.xml",
-                      base/"kirranvr"/"native"/"kirranvr.service"]
-            if unit_paths is None:
-                unit_paths=[Path("/etc/systemd/system/kirranvr.service")]
-            targets+=[Path(p) for p in unit_paths]
+            targets=_repair_target_files(base, unit_paths)
             for path in targets:
                 try: text=path.read_text()
                 except Exception: continue
@@ -1412,8 +1489,12 @@ def repair_host_change(request_host="", app_id=None, restart=True,
                     try:
                         path.write_text(fixed)
                         report["changed_files"].append(str(path))
-                        if path.name=="docker-compose.yml":
+                        if path.name in ("docker-compose.yml","docker-compose.yaml"):
                             changed_compose.append(path)
+                        elif path.suffix==".service":
+                            changed_units.append(path)
+                        elif path.name=="SSO-Auth.xml":
+                            jellyfin_xml_changed=True
                     except Exception as ex:
                         report["notes"].append(f"{path}: {ex}")
             # config: redirect URIs + saved links + remembered address
@@ -1434,18 +1515,44 @@ def repair_host_change(request_host="", app_id=None, restart=True,
                     for old in old_hosts:
                         fixed=_replace_stored_host(fixed,old,new)
                     if fixed!=v: links[k]=fixed; cfg_changed=True
+            for app in cfg.get("custom_apps",[]) or []:
+                if not isinstance(app,dict): continue
+                for key in ("env","environment"):
+                    vals=app.get(key)
+                    if not isinstance(vals,list): continue
+                    fixed_vals=[]
+                    for v in vals:
+                        fixed=str(v)
+                        for old in old_hosts:
+                            fixed=_replace_stored_host(fixed,old,new)
+                        fixed_vals.append(fixed)
+                    if fixed_vals!=vals:
+                        app[key]=fixed_vals; cfg_changed=True
+            if (base/"immich"/"docker-compose.yml").exists():
+                report["notes"].append(
+                    "Immich keeps its OAuth issuer in its own database: "
+                    "if KirraNAS sign-in fails there, update it in "
+                    f"Immich Administration > Settings > OAuth to https://{new}:8768")
         if cfg.get("last_known_host")!=new:
             cfg["last_known_host"]=new; cfg_changed=True
         if cfg_changed and _config_file_readable():
             save_json(CONFIG_PATH,cfg)
-        if old_hosts:
+        if old_hosts or cfg_changed:
             try: update_hosts()
+            except Exception: pass
+            # Re-issue the TLS leaf for the new address (same CA, real
+            # user certs untouched). The running portal serves the new
+            # leaf after its next restart; apps mounting ca.pem keep
+            # trusting it either way.
+            try:
+                if (ROOT/"cert.pem").exists(): ensure_tls()
             except Exception: pass
             audit("host.repair",f"{','.join(old_hosts)} -> {new}; "
                   f"files={len(report['changed_files'])}")
         if restart and old_hosts and shutil.which("docker"):
             for compose in changed_compose:
-                if app_id and compose.parent.name!=app_id:
+                if app_id and compose.parent.name not in \
+                        _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
                     continue  # gate click: only the clicked app waits
                 try:
                     r=subprocess.run(["docker","compose","-f",str(compose),
@@ -1459,6 +1566,18 @@ def repair_host_change(request_host="", app_id=None, restart=True,
                             f"{(r.stderr or r.stdout).strip()[:200]}")
                 except Exception as ex:
                     report["notes"].append(f"{compose.parent.name}: {ex}")
+            if jellyfin_xml_changed and not any(
+                    c.parent.name=="jellyfin" for c in changed_compose):
+                jf=base/"jellyfin"/"docker-compose.yml"
+                if jf.exists() and (app_id is None or app_id=="jellyfin"):
+                    try:
+                        r=subprocess.run(["docker","compose","-f",str(jf),
+                                          "up","-d","--force-recreate"],
+                                         capture_output=True,text=True,timeout=300)
+                        if r.returncode==0:
+                            report["restarted"].append("jellyfin")
+                    except Exception as ex:
+                        report["notes"].append(f"jellyfin recreate: {ex}")
             if app_id is None:
                 # DB-held OIDC settings (not in compose): re-run the
                 # idempotent configurators so they pick up the new host.
@@ -1470,17 +1589,21 @@ def repair_host_change(request_host="", app_id=None, restart=True,
                             fn(); report["restarted"].append(folder+"-config")
                         except Exception as ex:
                             report["notes"].append(f"{folder} config: {ex}")
-        if restart and old_hosts and any(
-                p.endswith("kirranvr.service") for p in report["changed_files"]):
+        if restart and old_hosts and changed_units:
             try:
                 subprocess.run(["systemctl","daemon-reload"],
                                capture_output=True,timeout=30)
-                if _svc_active("kirranvr"):
-                    subprocess.run(["systemctl","restart","kirranvr"],
-                                   capture_output=True,timeout=60)
-                    report["restarted"].append("kirranvr-native")
-            except Exception as ex:
-                report["notes"].append(f"kirranvr native restart: {ex}")
+            except Exception: pass
+            for unit in sorted({u.stem for u in changed_units}):
+                if app_id and unit not in _HOST_REPAIR_ALIASES.get(app_id,{app_id}):
+                    continue  # gate click: only the clicked app waits
+                try:
+                    if _svc_active(unit):
+                        subprocess.run(["systemctl","restart",unit],
+                                       capture_output=True,timeout=60)
+                        report["restarted"].append(unit+"-native")
+                except Exception as ex:
+                    report["notes"].append(f"{unit} native restart: {ex}")
     return report
 
 def repair_host_change_async():
