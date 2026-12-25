@@ -75,6 +75,15 @@ Status key: ✅ included (v0.5.0 unless noted) · 🔜 deferred (planned) · ⛔
   fallback with visible note where MP4 encoding is unsupported — file is
   never a renamed WebM; audio AAC or Opus depending on browser)
 - ✅ Export progress bar with cancel (v0.2.0)
+- ✅ Live export estimates (v0.5.2): dialog panel with project length,
+  output dims/fps/format (honest MP4→WebM fallback), frame count,
+  estimated render time (about realtime, range adjusted by
+  resolution/fps/effects/clip load + a per-device factor learned from
+  past exports in localStorage) and file size ((bitrate + ~192 kbps
+  audio) × length; PNG rough from dimensions), updating on any
+  setting/destination/ratio change; elapsed + time-left during
+  export; actual time/size vs estimate afterwards (Device, share
+  presets and KirraNAS)
 
 ## KirraNAS integration (v0.5.0)
 - ✅ Built-in KirraNAS app: App Store card + Installed Apps, zero-setup

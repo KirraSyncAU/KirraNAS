@@ -560,7 +560,7 @@
 
   <!-- EXPORT MODAL -->
   <div id="modal-export" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-    <div class="bg-surface-900 border border-surface-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+    <div class="bg-surface-900 border border-surface-700 rounded-2xl w-full max-w-md shadow-2xl overflow-y-auto" style="max-height:94vh">
       <div class="px-5 py-4 border-b border-surface-700/80 flex items-center justify-between">
         <div class="flex items-center gap-2">
           <i data-lucide="download" class="w-5 h-5 text-yellow-400"></i>
@@ -678,6 +678,22 @@
           <input id="export-bitrate" type="range" min="4" max="80" step="2" value="12" class="w-full" />
         </div>
 
+        <!-- Live export estimate (v0.5.2): updates with every setting -->
+        <div id="export-estimate" class="px-3 py-2.5 rounded-xl bg-surface-800 border border-yellow-400/30 space-y-1.5" aria-live="polite">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-yellow-300">Estimated export</span>
+            <span id="export-estimate-time" class="font-mono font-bold text-yellow-200 text-[12px]">—</span>
+          </div>
+          <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+            <span class="text-zinc-400">Project length</span><span id="export-estimate-duration" class="text-right font-mono text-zinc-100">—</span>
+            <span class="text-zinc-400">Output</span><span id="export-estimate-output" class="text-right font-mono text-zinc-100">—</span>
+            <span class="text-zinc-400">Frames</span><span id="export-estimate-frames" class="text-right font-mono text-zinc-100">—</span>
+            <span class="text-zinc-400">File size</span><span id="export-estimate-size" class="text-right font-mono text-zinc-100">—</span>
+          </div>
+          <p id="export-estimate-note" class="text-[10px] text-zinc-500 leading-snug">About realtime on this device; heavy effects/high resolution may drop frames.</p>
+        </div>
+        <div id="export-result" class="hidden px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[11px] leading-relaxed" aria-live="polite"></div>
+
         <p class="text-[11px] text-zinc-500 leading-relaxed">
           All rendering happens 100% locally in your browser—your media never leaves your device. 4K/8K video encoding performance depends on your device's GPU &amp; RAM; if a device limits real-time 8K video encoding, try 4K WebM or 8K PNG frame export.
         </p>
@@ -764,7 +780,7 @@
           <img src="assets/logo.svg" alt="PikiStudio logo" class="w-8 h-8 rounded-lg" />
           <div>
             <h2 class="font-extrabold text-base leading-tight">PikiStudio Studio</h2>
-            <p class="text-[11px] text-yellow-300 font-medium">Open Source • MIT License • v0.5.1</p>
+            <p class="text-[11px] text-yellow-300 font-medium">Open Source • MIT License • v0.5.2</p>
           </div>
         </div>
         <button data-close="modal-about" class="p-1 rounded-lg hover:bg-surface-700 text-zinc-400"><i data-lucide="x" class="w-4 h-4"></i></button>
@@ -5257,7 +5273,146 @@
         note.className = 'text-[11px] text-zinc-500 leading-relaxed';
       }
     }
-    window.PikiStudioExport = { pickExportMime };
+    /* ---------------- EXPORT ESTIMATES (v0.5.2) ----------------
+       Browser export captures the canvas in realtime, so render time is
+       about the project length. The estimate says so honestly: a range
+       widened by resolution/fps/effects/clip load, plus a per-device
+       factor learned from this device's past exports (localStorage).
+       File size is bitrate maths: (video bitrate + ~192 kbps audio)
+       x duration. PNG size is a rough dimensions-based guess. */
+    const EXPORT_AUDIO_BPS = 192000;
+    const EXPORT_FACTOR_KEY = 'pikistudio-export-device-factor';
+    let lastExportEstimate = null;
+
+    function formatExportDuration(sec) {
+      sec = Math.max(0, Math.round(sec || 0));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), ss = sec % 60;
+      if (h) return `${h}h ${String(m).padStart(2, '0')}m`;
+      if (m) return `${m}m ${String(ss).padStart(2, '0')}s`;
+      return `${ss}s`;
+    }
+    function formatExportBytes(bytes) {
+      if (!isFinite(bytes) || bytes < 0) return '—';
+      if (bytes < 1024) return `${Math.round(bytes)} B`;
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let v = bytes / 1000, i = 0;
+      while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
+      return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+    }
+    function getExportDeviceFactor() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(EXPORT_FACTOR_KEY) || 'null');
+        if (raw && isFinite(raw.factor)) return Math.min(1.6, Math.max(0.7, raw.factor));
+      } catch (_) {}
+      return 1;
+    }
+    function recordExportActual(estimate, actualSec) {
+      // Learn this device's speed: rolling actual/estimated ratio,
+      // clamped so one odd export cannot skew future estimates.
+      if (!estimate || estimate.format === 'png' || !(estimate.estSec > 0) || !(actualSec > 0)) return getExportDeviceFactor();
+      if (estimate.durationSec < 3) return getExportDeviceFactor();
+      const ratio = Math.min(1.6, Math.max(0.7, actualSec / estimate.estSec));
+      let prev = null;
+      try { prev = JSON.parse(localStorage.getItem(EXPORT_FACTOR_KEY) || 'null'); } catch (_) {}
+      const samples = (prev && prev.samples) || 0;
+      const factor = samples
+        ? Math.min(1.6, Math.max(0.7, getExportDeviceFactor() * 0.6 + ratio * 0.4))
+        : ratio;
+      try { localStorage.setItem(EXPORT_FACTOR_KEY, JSON.stringify({ factor, samples: samples + 1, updatedAt: Date.now() })); } catch (_) {}
+      return factor;
+    }
+    function computeEffectsLoad(clips, captions) {
+      let load = 0;
+      for (const c of clips || []) {
+        if (c.chromaEnabled) load += 2;
+        if (c.effect && c.effect !== 'none') load += 1;
+        if (c.filter && c.filter !== 'none') load += 0.5;
+        if ((c.blur || 0) > 0) load += 1;
+        if (c.reversed) load += 1;
+        if (c.noiseReduction) load += 0.5;
+        if (c.motionPath || c.customPath || c.keyframeZoom) load += 0.5;
+      }
+      if ((captions || []).length) load += 0.5;
+      return load;
+    }
+    function estimateExport(opts) {
+      const o = opts || {};
+      const durationSec = Math.max(0, +o.durationSec || 0);
+      const width = Math.max(2, Math.round(+o.width || 1920));
+      const height = Math.max(2, Math.round(+o.height || 1080));
+      const fps = Math.max(1, +o.fps || 30);
+      const format = o.format || 'mp4';
+      const bitrateMbps = Math.max(0.1, +o.bitrateMbps || 12);
+      const clipCount = Math.max(0, +o.clipCount || 0);
+      const effectsLoad = Math.max(0, +o.effectsLoad || 0);
+      const deviceFactor = Math.min(1.6, Math.max(0.7, +o.deviceFactor || 1));
+      const pixels = width * height;
+      const stress = (pixels / (1920 * 1080)) * (fps / 30); // 1080p30 = 1
+      if (format === 'png') {
+        const estSec = Math.max(0.2, 0.2 + pixels / 8000000) * deviceFactor;
+        const sizeBytes = pixels * 0.5; // rough: typical graphic/photo PNG
+        return { format, durationSec, width, height, fps, bitrateMbps, clipCount, effectsLoad, deviceFactor,
+          frames: 1, estSec, lowSec: estSec * 0.5, highSec: estSec * 2.5,
+          sizeBytes, sizeLowBytes: pixels * 0.15, sizeHighBytes: pixels * 1.2, stress };
+      }
+      const frames = Math.round(durationSec * fps);
+      const sizeBytes = (bitrateMbps * 1000000 + EXPORT_AUDIO_BPS) / 8 * durationSec;
+      const finaliseSec = Math.min(8, Math.max(0.5, 0.5 + stress * 0.25));
+      const estSec = durationSec * deviceFactor + finaliseSec;
+      const loadExtra = Math.min(0.5, 0.03 + 0.05 * Math.log2(1 + stress)
+        + Math.min(0.2, effectsLoad * 0.02) + Math.min(0.1, Math.max(0, clipCount - 6) * 0.01));
+      const lowSec = durationSec * deviceFactor * 0.98;
+      const highSec = durationSec * deviceFactor * (1 + loadExtra) + finaliseSec;
+      return { format, durationSec, width, height, fps, bitrateMbps, clipCount, effectsLoad, deviceFactor,
+        frames, estSec, lowSec, highSec, sizeBytes,
+        sizeLowBytes: sizeBytes * 0.6, sizeHighBytes: sizeBytes * 1.05, stress, finaliseSec };
+    }
+    function currentExportEstimate() {
+      const targetH = parseInt(document.getElementById('export-resolution').value, 10) || 1080;
+      const fps = parseInt(document.getElementById('export-fps').value, 10) || 30;
+      const format = document.getElementById('export-format').value;
+      const bitrateMbps = parseInt(document.getElementById('export-bitrate').value, 10) || 12;
+      const dims = getPreviewDimensions(targetH);
+      const est = estimateExport({
+        durationSec: getTotalDuration(), width: dims.w, height: dims.h, fps, format, bitrateMbps,
+        clipCount: state.clips.length, effectsLoad: computeEffectsLoad(state.clips, state.captions),
+        deviceFactor: getExportDeviceFactor(),
+      });
+      est.pick = format === 'png' ? { label: 'PNG', ext: 'png', fallback: false } : pickExportMime(format);
+      est.destination = exportDestination;
+      return est;
+    }
+    function updateExportEstimate() {
+      try {
+        const est = currentExportEstimate();
+        lastExportEstimate = est;
+        const $ = id => document.getElementById(id);
+        if (!$('export-estimate')) return est;
+        $('export-estimate-time').textContent = est.format === 'png'
+          ? `~${formatExportDuration(est.estSec)}`
+          : `~${formatExportDuration(est.estSec)} (${formatExportDuration(est.lowSec)}–${formatExportDuration(est.highSec)})`;
+        $('export-estimate-duration').textContent = est.format === 'png'
+          ? '1 frame' : formatExportDuration(est.durationSec);
+        $('export-estimate-output').textContent = est.format === 'png'
+          ? `${est.width.toLocaleString()}×${est.height.toLocaleString()} PNG`
+          : `${est.width.toLocaleString()}×${est.height.toLocaleString()} @ ${est.fps}fps · ${est.pick.label}${est.pick.fallback ? ' (MP4 unavailable here)' : ''} · ${est.bitrateMbps} Mbps`;
+        $('export-estimate-frames').textContent = est.frames.toLocaleString();
+        $('export-estimate-size').textContent = `~${formatExportBytes(est.sizeBytes)} (${formatExportBytes(est.sizeLowBytes)}–${formatExportBytes(est.sizeHighBytes)})`;
+        $('export-estimate-note').textContent = est.format === 'png'
+          ? 'PNG size is a rough guess from the dimensions; photos vary a lot.'
+          : 'About realtime on this device; heavy effects/high resolution may drop frames. Size = (video bitrate + ~192 kbps audio) × length; the encoder may use less on simple/static scenes.';
+        return est;
+      } catch (_) { return lastExportEstimate; }
+    }
+    function showExportResultLine(estimate, actualSec, actualBytes, where) {
+      const el = document.getElementById('export-result');
+      const msg = `Done in ${formatExportDuration(actualSec)} (estimated ~${formatExportDuration(estimate.estSec)}) · ${formatExportBytes(actualBytes)} (estimated ~${formatExportBytes(estimate.sizeBytes)})${where ? ' · ' + where : ''}`;
+      if (el) { el.textContent = '✅ ' + msg; el.classList.remove('hidden'); }
+      return msg;
+    }
+    window.PikiStudioExport = { pickExportMime, estimateExport, currentExportEstimate, updateExportEstimate,
+      formatExportDuration, formatExportBytes, getExportDeviceFactor, recordExportActual, computeEffectsLoad,
+      get lastEstimate() { return lastExportEstimate; } };
     let exportDestination = 'device'; // 'device' | 'youtube' | 'shorts' | 'tiktok'
 
     const SOCIAL_DEST_CONFIG = {
@@ -5304,9 +5459,10 @@
     });
     document.querySelectorAll('.export-dest-btn').forEach(btn => {
         const active = btn.dataset.dest === dest;
-        btn.className = active
+        btn.className = (active
           ? 'export-dest-btn px-2 py-2 rounded-lg bg-yellow-400/15 text-yellow-300 border border-yellow-400/45 font-bold text-[11px] flex flex-col items-center gap-0.5 transition'
-          : 'export-dest-btn px-2 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 text-zinc-300 border border-surface-700 font-semibold text-[11px] flex flex-col items-center gap-0.5 transition';
+          : 'export-dest-btn px-2 py-2 rounded-lg bg-surface-800 hover:bg-surface-700 text-zinc-300 border border-surface-700 font-semibold text-[11px] flex flex-col items-center gap-0.5 transition')
+          + (btn.id === 'export-dest-kirranas' && !(window.PikiNAS && window.PikiNAS.enabled) ? ' hidden' : '');
       });
       const socialFields = document.getElementById('export-social-fields');
       const startBtn = document.getElementById('btn-start-export');
@@ -5340,6 +5496,7 @@
       }
       startBtn.innerHTML = `<i data-lucide="sparkles" class="w-3.5 h-3.5"></i> ${cfg.label}`;
       lucide.createIcons();
+      updateExportEstimate();
     }
     function syncExportARPills() {
       const note = document.getElementById('export-ar-note');
@@ -5364,6 +5521,7 @@
       const h = parseInt(document.getElementById('export-resolution').value, 10) || 1080;
       const dims = getPreviewDimensions(h);
       document.getElementById('export-dimensions-hint').textContent = `Output dimensions: ${dims.w.toLocaleString()} × ${dims.h.toLocaleString()} px (No watermark)`;
+      updateExportEstimate();
     }
 
     async function runExport() {
@@ -5380,6 +5538,9 @@
       const format = document.getElementById('export-format').value;
       const bitrateMbps = parseInt(document.getElementById('export-bitrate').value, 10) || 12;
       const dims = getPreviewDimensions(targetH);
+      const estimate = updateExportEstimate() || currentExportEstimate();
+      const exportStartMs = performance.now();
+      document.getElementById('export-result')?.classList.add('hidden');
 
       const expCanvas = document.createElement('canvas');
       expCanvas.width = dims.w;
@@ -5397,12 +5558,17 @@
             document.getElementById('export-status-text').textContent = 'Saving PNG to KirraNAS…';
           });
           window.PikiNAS.showExportResult(res);
+          if (res && res.ok) {
+            const msg = showExportResultLine(estimate, (performance.now() - exportStartMs) / 1000, blob ? blob.size : res.size, 'saved to KirraNAS');
+            document.getElementById('export-nas-result').textContent += ' ' + msg + '.';
+          }
           return;
         }
         const url = expCanvas.toDataURL('image/png');
         triggerDownload(url, `${safeFilename()}-${targetH}p.png`);
-        showToast(`Exported ${dims.w}×${dims.h} PNG snapshot!`, 'success');
-        document.getElementById('modal-export').classList.add('hidden');
+        const pngBytes = Math.round((url.length - url.indexOf(',') - 1) * 3 / 4);
+        const pngMsg = showExportResultLine(estimate, (performance.now() - exportStartMs) / 1000, pngBytes);
+        showToast(`Exported ${dims.w}×${dims.h} PNG snapshot! ${pngMsg}`, 'success');
         return;
       }
 
@@ -5475,6 +5641,13 @@
           });
           isExporting = false; startBtn.disabled = false;
           window.PikiNAS.showExportResult(res);
+          if (res && res.ok) {
+            const actualSec = (performance.now() - exportStartMs) / 1000;
+            recordExportActual(estimate, actualSec);
+            const msg = showExportResultLine(estimate, actualSec, blob.size, 'saved to KirraNAS');
+            document.getElementById('export-nas-result').textContent += ' ' + msg + '.';
+            updateExportEstimate();
+          }
           return;
         }
         let sharedViaNative = false;
@@ -5500,13 +5673,16 @@
         isExporting = false;
         startBtn.disabled = false;
         progressWrap.classList.add('hidden');
-        document.getElementById('modal-export').classList.add('hidden');
+        const actualSec = (performance.now() - exportStartMs) / 1000;
+        recordExportActual(estimate, actualSec);
+        const doneMsg = showExportResultLine(estimate, actualSec, blob.size);
+        updateExportEstimate();
         if (exportDestination === 'device') {
-          showToast(`Export complete! ${dims.w}×${dims.h} ${pick.label} (0 watermark)`, 'success');
+          showToast(`Export complete! ${dims.w}×${dims.h} ${pick.label} (0 watermark). ${doneMsg}`, 'success');
         } else if (sharedViaNative) {
-          showToast(`Shared to ${exportDestination.toUpperCase()}! Caption copied.`, 'success');
+          showToast(`Shared to ${exportDestination.toUpperCase()}! Caption copied. ${doneMsg}`, 'success');
         } else {
-          showToast(`Saved video & copied caption — opening ${exportDestination.toUpperCase()} upload!`, 'success');
+          showToast(`Saved video & copied caption — opening ${exportDestination.toUpperCase()} upload! ${doneMsg}`, 'success');
         }
       };
 
@@ -5531,6 +5707,9 @@
         const pct = Math.min(100, Math.round((elapsed / total) * 100));
         progressBar.style.width = `${pct}%`;
         pctTxt.textContent = `${pct}%`;
+        const etaSec = Math.max(0, total - elapsed, estimate.estSec - elapsed);
+        const etaText = `Rendering ${pick.label} ${dims.w}×${dims.h} @ ${fps}fps… ${formatExportDuration(elapsed)} elapsed · about ${formatExportDuration(etaSec)} left`;
+        if (statusTxt.textContent !== etaText) statusTxt.textContent = etaText;
         if (elapsed >= total) {
           recorder.stop();
           return;
@@ -5663,8 +5842,9 @@
     document.getElementById('btn-zoom-out').onclick = () => { state.zoom = Math.max(35, state.zoom - 20); document.getElementById('timeline-zoom').value = state.zoom; renderTimeline(); };
 
     // Modals
-    document.getElementById('btn-open-export').onclick = () => { updateExportHint(); updateExportFormatNote(); document.getElementById('modal-export').classList.remove('hidden'); };
-    document.getElementById('export-format').addEventListener('change', updateExportFormatNote);
+    document.getElementById('btn-open-export').onclick = () => { updateExportHint(); updateExportFormatNote(); updateExportEstimate(); document.getElementById('modal-export').classList.remove('hidden'); };
+    document.getElementById('export-format').addEventListener('change', () => { updateExportFormatNote(); updateExportEstimate(); });
+    document.getElementById('export-fps').addEventListener('change', updateExportEstimate);
     document.getElementById('btn-cancel-export').onclick = () => {
       if (isExporting && activeRecorder) {
         exportCancelRequested = true;
@@ -5685,6 +5865,7 @@
     document.getElementById('export-resolution').addEventListener('change', updateExportHint);
     document.getElementById('export-bitrate').addEventListener('input', e => {
       document.getElementById('export-bitrate-label').textContent = `${e.target.value} Mbps`;
+      updateExportEstimate();
     });
     document.querySelectorAll('.export-dest-btn').forEach(btn => {
       btn.addEventListener('click', () => selectExportDestination(btn.dataset.dest));

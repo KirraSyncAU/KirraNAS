@@ -8,7 +8,7 @@ account — your media stays on your device (or on your own KirraNAS).
 PikiSpace / PikiCut project and is developed as a
 [KirraSyncAU](https://github.com/KirraSyncAU) project. Licence: MIT.
 
-> Screenshots in this guide are the real current app (v0.5.1) captured
+> Screenshots in this guide are the real current app (v0.5.2) captured
 > in a desktop/phone-width browser using the built-in demo project and
 > sample file names only — no personal media. The KirraNAS picker
 > screenshot uses a sample listing with a `demo` user so no real NAS,
@@ -41,7 +41,7 @@ macOS, Linux, ChromeOS, Android or iOS. Nothing to install to try it.
 **Ways to open PikiStudio**
 
 1. **Live web app:** <https://kirrasyncau.github.io/PikiStudio/>
-   > ⚠️ **Status at v0.5.1: GitHub Pages is not enabled yet**, so that
+   > ⚠️ **Status at v0.5.2: GitHub Pages is not enabled yet**, so that
    > link may not load until a maintainer does the one-time step below.
    > Until then use KirraNAS (below), a local copy, or the standalone
    > download from inside the app.
@@ -302,10 +302,25 @@ Tap **Export** in the top bar:
    > `.mp4`. If you specifically need MP4, export in Chrome/Edge/
    > Safari, or convert the WebM afterwards.
 5. **Target bitrate:** higher = better quality, bigger file.
-6. **Start Export** — progress bar with **Cancel**. Rendering happens
-   100% locally in your browser; keep the tab open and the device
-   awake until it finishes. Export takes roughly the length of the
-   video (longer at 4K/8K or on slower devices).
+6. **Estimated export** panel (v0.5.2): before you start, PikiStudio
+   estimates the render time and file size from your settings and
+   updates live as you change destination, ratio, resolution, frame
+   rate, format or bitrate. It shows project length, output
+   dimensions/fps/format (if your browser cannot encode MP4 it says
+   the file will be WebM), frame count, estimated time and size.
+   Browser export records in realtime, so the time estimate is about
+   the length of the video, shown as a range — heavy effects or high
+   resolution may drop frames on slower devices. File size is
+   (video bitrate + ~192 kbps audio) × length; for PNG it is a rough
+   guess from the dimensions. PikiStudio also learns your device's
+   speed from past exports (stored only on that device) to refine
+   later estimates. Example: a 60-second 1080p30 video at 12 Mbps
+   estimates about 1 minute and about 91 MB.
+7. **Start Export** — progress bar with **Cancel**, elapsed time and
+   time left. Rendering happens 100% locally in your browser; keep
+   the tab open and the device awake until it finishes. When it
+   finishes, the dialog and a message show the actual time and file
+   size next to the estimate (also when saving to KirraNAS).
 
 Captions, text, stickers, chroma, transitions and the full audio mix
 (imported audio, voiceover, video sound, music/SFX) are included in
@@ -503,6 +518,11 @@ the editor top bar shows this list in-app.
 *About (tap the PikiStudio logo in the editor): version, licence,
 credit — **Concept and creation: Arib Mahmud** — and a link back to
 this guide.*
+
+*Coming later (planned, not in the app yet): an optional render engine
+for KirraNAS/desktop for faster background exports and local AI
+features — the editor and browser export you use today stay as they
+are. See the [roadmap](ROADMAP.md).*
 
 *PikiStudio — concept and creation by **Arib Mahmud**; a KirraSyncAU
 project. Free and open source (MIT). See also the
