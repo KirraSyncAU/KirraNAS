@@ -368,6 +368,56 @@ class KirraNVRTests(unittest.TestCase):
             app.config=orig
         app.DEMO=True
         self.assertIsNone(app.start_casaos_https_proxy())
+
+    def test_https_all_apps_gate_and_proxy(self):
+        # Rasel 25 Dec 2026: everything HTTPS, especially Kirra apps.
+        expect={"kirranvr":8448,"immich":8449,"jellyfin":8450,
+                "dockhand":8451,"adguard":8452,"duplicati":8453,
+                "urbackup":8454,"grafana":8472,"gitea":8469,
+                "paperless":8460,"openwebui":8475,"kirrabackup":8478,
+                "nextcloud":8480,"photoprism":8446,"vaultwarden":8445,
+                "nextcloud-onlyoffice":8443,"kirraphotos":8446,
+                "kirrateam-vault":8445,"cosmos":8444,"webmin":10000,
+                "casaos":8447}
+        for app_id,port in expect.items():
+            gate=app.gate_app(app_id)
+            self.assertIsNotNone(gate,app_id)
+            self.assertEqual((gate["port"],gate["scheme"]),(port,"https"),app_id)
+            self.assertTrue(app.gate_url(gate,"nas","app").startswith(
+                f"https://nas:{port}"),app_id)
+        # every catalog/bundle web app is https; non-web excluded
+        for a in app.CATALOG+app.BUNDLES:
+            if a["id"] in app.NON_WEB_APPS or a.get("builtin"): continue
+            self.assertEqual(app.app_https_endpoint(a)[1],"https",a["id"])
+        for app_id in app.NON_WEB_APPS:
+            self.assertEqual(app.gate_app(app_id)["scheme"],"http",app_id)
+        # registry: unique https ports except catalog/bundle twins
+        reg=app.https_proxy_registry(cfg={"custom_apps":[
+            {"id":"custom-x","name":"X","port":9999,"custom":True}]})
+        self.assertEqual(reg["kirranvr"]["backends"],[8770])
+        self.assertEqual(reg["custom-x"]["https_port"],8500)
+        self.assertEqual(reg["custom-x"]["backends"],[9999])
+        ports=[v["https_port"] for v in reg.values()]
+        self.assertEqual(len(ports),len(set(ports)))
+        # proxy rewrite: backend redirect + cookie -> https proxy
+        req,up=app._rewrite_proxy_request(
+            b"GET /login HTTP/1.1\r\nHost: nas:8448\r\nConnection: keep-alive",
+            "10.0.0.5",8770)
+        self.assertIn(b"Host: 127.0.0.1:8770",req)
+        resp=app._rewrite_proxy_response(
+            b"HTTP/1.1 302 Found\r\nLocation: http://nas:8770/login\r\nSet-Cookie: a=b",
+            [8770],8448)
+        self.assertIn(b"Location: https://nas:8448/login",resp)
+        self.assertIn(b"Secure",resp)
+        # KirraNVR compose/native redirect is https 8448
+        self.assertIn("https://",app.bundle_compose("kirranvr"))
+        src=open(app.__file__).read()
+        self.assertNotIn("http://{host}:8770/oidc/callback",src)
+        self.assertNotIn("http://{lan_ip()}:8770/oidc/callback",src)
+        # IP repair knows https proxy ports
+        self.assertTrue({8448,8450,8472,8500} <= app._nas_url_ports())
+        app.DEMO=True
+        self.assertIsNone(app.start_https_proxies())
     def test_help_topic(self):
         self.assertTrue(any(t[0]=="kirranvr" for t in app.HELP_TOPICS))
     def test_dashboard_shows_kirranvr_before_install(self):
@@ -755,7 +805,7 @@ class OidcHealTests(unittest.TestCase):
         clients = self._saved_clients()
         self.assertIn("kirranvr", clients)
         self.assertEqual(clients["kirranvr"]["redirect_uris"],
-                         ["http://192.168.11.50:8770/oidc/callback"])
+                         ["https://192.168.11.50:8448/oidc/callback"])
         # secret in compose is the registered secret, and stable
         self.assertIn(clients["kirranvr"]["client_secret"], compose)
         again = app.ensure_oidc_client("kirranvr")
@@ -792,8 +842,9 @@ class OidcHealTests(unittest.TestCase):
             "kirranvr",
             redirect_uri="http://192.168.11.50:8770/oidc/callback")
         app.gate_oidc_heal(app.gate_app("kirranvr"), "192.168.11.99")
+        # HTTPS upgrade: http callback superseded by https://host:8448
         self.assertEqual(self._saved_clients()["kirranvr"]["redirect_uris"],
-                         ["http://192.168.11.99:8770/oidc/callback"])
+                         ["https://192.168.11.99:8448/oidc/callback"])
 
     def test_authorize_rejects_unknown_and_foreign(self):
         entry, err = app.oidc_authorize_client(
@@ -902,7 +953,7 @@ class HostChangeRepairTests(unittest.TestCase):
         # gate/landing now points at the new address
         self.assertEqual(
             app.gate_url(app.gate_app("kirranvr"), "192.168.11.99", "sso"),
-            "http://192.168.11.99:8770/oidc/login")
+            "https://192.168.11.99:8448/oidc/login")
         # idempotent: second run changes nothing
         rep2 = app.repair_host_change("192.168.11.99", restart=False,
                                       unit_paths=[])

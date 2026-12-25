@@ -191,6 +191,7 @@ Clicking an installed app opens a choice page with the app icon:
 - **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.
 - **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.
 This gives flexibility: family uses KirraNAS login, guests can use app accounts.
+- Every app opens over HTTPS (KirraNAS certificate): apps that only serve HTTP, like KirraNVR (HTTPS 8448), Jellyfin (8450) and Dockhand (8451), are fronted by a KirraNAS HTTPS proxy — plain HTTP ports are LAN fallback only, never port-forward them. Custom apps get an HTTPS proxy port from 8500.
 - Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience.
 
 

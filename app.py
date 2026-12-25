@@ -307,7 +307,7 @@ def install_app(app_id, apps_dir=None):
         if r.returncode == 0:
             s["apps"][app_id]["running"] = True; save_state(s)
             extra = configure_gitea() if app_id == "gitea" else ""
-            return {"ok": True, "message": f"{app['name']} installed and started on port {app['port']}." + sso_note + extra}
+            return {"ok": True, "message": f"{app['name']} installed and started — open via Installed Apps (HTTPS gate; HTTP port {app['port']} is LAN fallback)." + sso_note + extra}
         return {"ok": True, "message": f"Compose written to {compose}; docker compose failed: {r.stderr.strip()[:200]}"}
     return {"ok": True, "message": f"Compose written to {compose}. Docker not available here — run: docker compose -f {compose} up -d"}
 
@@ -1233,6 +1233,12 @@ def ensure_oidc_client(app_id, redirect_uri=""):
                 if (old.scheme,old.port,old.path)==(new.scheme,new.port,new.path) \
                         and old.hostname!=new.hostname:
                     continue
+                # HTTPS upgrade (Rasel 25 Dec 2026: everything HTTPS,
+                # especially Kirra apps): an http callback for the same
+                # path is superseded by the https proxy callback.
+                if new.scheme=="https" and old.scheme=="http" \
+                        and old.path==new.path:
+                    continue
                 kept.append(u)
             if redirect_uri not in kept: kept.append(redirect_uri)
             if kept!=uris:
@@ -1350,6 +1356,10 @@ def _nas_url_ports(cfg=None):
         try: ports|={int(a["port"]) for a in globals().get(name,[]) if a.get("port")}
         except Exception: pass
     try: ports|={int(v[0]) for v in globals().get("GATE_PORTS",{}).values()}
+    except Exception: pass
+    try: ports|={int(v[0]) for v in globals().get("HTTPS_PROXY_PORTS",{}).values()}
+    except Exception: pass
+    try: ports|=set(range(8448,8600))  # https proxy + custom-app range
     except Exception: pass
     try: ports|={int(v["port"]) for v in globals().get("NATIVE_SPECS",{}).values()}
     except Exception: pass
@@ -1749,7 +1759,7 @@ def ensure_app_host_current(app_id,host,apps_dir=None):
 SSO_ENV_TEMPLATES={
  "photoprism":{"PHOTOPRISM_OIDC_URI":"{issuer}","PHOTOPRISM_OIDC_CLIENT":"{client_id}",
                "PHOTOPRISM_OIDC_SECRET":"{client_secret}","PHOTOPRISM_OIDC_SCOPES":"openid profile email",
-               "PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_OIDC_REGISTER":"true",
+               "PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_SITE_URL":"https://{host}:8446/","PHOTOPRISM_OIDC_REGISTER":"true",
                "PHOTOPRISM_OIDC_PROVIDER":"KirraNAS","PHOTOPRISM_OIDC_USERNAME":"preferred_username",
                "PHOTOPRISM_INDEX_SCHEDULE":"@every 3h"},
  "vaultwarden":{"SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"{issuer}",
@@ -3377,6 +3387,7 @@ def create_custom_app(form):
            "description": form.get("description", [""])[0].strip() or "Custom Docker app",
            "volumes": volumes, "env": env, "custom": True}
     cfg = config()
+    _custom_https_port(app, cfg)  # stable HTTPS proxy port (8500+)
     cfg["custom_apps"] = [a for a in cfg.get("custom_apps", []) if a["id"] != app_id] + [app]
     if not DEMO:
         save_json(CONFIG_PATH, cfg)
@@ -3403,6 +3414,7 @@ def create_custom_yaml(form):
     if m: port = int(m.group(1))
     app = {"id": app_id, "name": name, "category": "Custom", "port": port,
            "image": "compose", "description": "Custom Docker Compose app", "custom": True}
+    if port: _custom_https_port(app, cfg)
     cfg["custom_apps"] = [a for a in cfg.get("custom_apps", []) if a["id"] != app_id] + [app]
     if not DEMO: save_json(CONFIG_PATH, cfg)
     audit("app.custom.yaml", app_id)
@@ -4192,7 +4204,7 @@ def bundle_compose(bundle_id):
         # front; gate/authorize self-heal it later if config is lost or
         # the NAS address changes (invalid_client, Rasel 25 Dec 2026).
         client=oidc_client_for("kirranvr",
-                               redirect_uri=f"http://{host}:8770/oidc/callback")
+                               redirect_uri=f"https://{host}:8448/oidc/callback")
         return f"""services:
   kirranvr:
     build: https://github.com/KirraSyncAU/KirraNVR.git
@@ -4318,6 +4330,88 @@ CASAOS_HTTPS_PORT=8447
 GATE_PORTS={"nextcloud-onlyoffice":(8443,"https"),"kirrateam-vault":(8445,"https"),
     "kirraphotos":(8446,"https"),"cosmos":(8444,"https"),
     "webmin":(10000,"https"),"casaos":(CASAOS_HTTPS_PORT,"https")}
+# Everything HTTPS (Rasel, 25 Dec 2026: "we should have everything on
+# https specially kirra apps"). Apps that only serve HTTP get a
+# KirraNAS in-process HTTPS reverse proxy (KirraNAS certificate, same
+# engine as CasaOS 8447) on a stable assigned port; the gate and
+# Installed Apps always link HTTPS. Plain HTTP backend ports stay as
+# LAN fallback only — never port-forward either. Already-HTTPS apps:
+# portal 8768, KirraOffice 8443, Cosmos 8444, KirraTeam Vault 8445,
+# KirraPhotos 8446, CasaOS proxy 8447, Webmin 10000, PikiStudio via
+# portal. Non-web services (databases, Redis, Tailscale) have no web
+# UI to proxy and keep their native protocol ports.
+# id -> (https_port, [backend http ports in preference order])
+HTTPS_PROXY_PORTS={
+ "kirranvr":(8448,[8770]),"immich":(8449,[2283]),"jellyfin":(8450,[8096]),
+ "dockhand":(8451,[3000]),"adguard":(8452,[8083,3000,8088]),
+ "duplicati":(8453,[8200]),"urbackup":(8454,[55414]),
+ "plex":(8455,[32400]),"emby":(8456,[8097]),"metube":(8457,[8087]),
+ "onlyoffice":(8458,[8082]),"filebrowser":(8459,[8084]),
+ "paperless":(8460,[8000]),"syncthing":(8461,[8384]),"pihole":(8462,[8081]),
+ "wazuh":(8463,[5601]),"homeassistant":(8464,[8123]),
+ "qbittorrent":(8465,[8085]),"sonarr":(8466,[8989]),"radarr":(8467,[7878]),
+ "prowlarr":(8468,[9696]),"gitea":(8469,[3002]),"wordpress":(8470,[8086]),
+ "uptimekuma":(8471,[3003]),"grafana":(8472,[3004]),"portainer":(8473,[9000]),
+ "ollama":(8474,[11434]),"openwebui":(8475,[3006]),
+ "anythingllm":(8476,[3005]),"kirraencode":(8477,[8765]),
+ "kirrabackup":(8478,[8766]),"kirrawatch":(8479,[8767]),
+ "nextcloud":(8480,[8080]),"photoprism":(8446,[2342]),
+ "vaultwarden":(8445,[8083,8222])}
+NON_WEB_APPS={"mariadb","postgresql","redis","tailscale"}
+# Backends that themselves speak HTTPS (self-signed): proxy wraps TLS
+# to them without verification (same NAS, loopback only).
+HTTPS_BACKEND_TLS={"wazuh"}
+CUSTOM_HTTPS_BASE=8500
+
+def _custom_https_port(app, cfg=None):
+    """Stable HTTPS proxy port for a custom app, allocated + persisted."""
+    if app.get("https_port"):
+        return int(app["https_port"])
+    cfg=cfg if cfg is not None else config()
+    used={int(a["https_port"]) for a in cfg.get("custom_apps",[])
+          if isinstance(a,dict) and a.get("https_port")}
+    port=CUSTOM_HTTPS_BASE
+    while port in used: port+=1
+    app["https_port"]=port
+    if not DEMO:
+        try:
+            apps=[a for a in cfg.get("custom_apps",[]) if a.get("id")!=app["id"]]+[app]
+            cfg["custom_apps"]=apps; save_json(CONFIG_PATH,cfg)
+        except Exception: pass
+    return port
+
+def https_proxy_registry(cfg=None):
+    """{app_id: {https_port, backends, name}} for every proxied app,
+    including custom apps. CasaOS (8447) is included for uniformity;
+    its supervisor remains the same engine."""
+    reg={}
+    names={}
+    try:
+        for a in all_apps()+BUNDLES+GATE_PANELS: names.setdefault(a["id"],a["name"])
+    except Exception: pass
+    for app_id,(https_port,backends) in HTTPS_PROXY_PORTS.items():
+        reg[app_id]={"https_port":https_port,"backends":list(backends),
+                     "name":names.get(app_id,app_id),
+                     "backend_tls":app_id in HTTPS_BACKEND_TLS}
+    reg["casaos"]={"https_port":CASAOS_HTTPS_PORT,"backends":[CASAOS_HTTP_PORT],
+                   "name":"CasaOS","backend_tls":False}
+    cfg=cfg if cfg is not None else config()
+    for a in cfg.get("custom_apps",[]) or []:
+        if isinstance(a,dict) and a.get("port"):
+            reg[a["id"]]={"https_port":_custom_https_port(a,cfg),
+                          "backends":[int(a["port"])],
+                          "name":a.get("name",a["id"]),"backend_tls":False}
+    return reg
+
+def app_https_endpoint(app):
+    """(port, scheme) the gate should link for an app dict."""
+    app_id=app["id"]
+    if app_id in GATE_PORTS: return GATE_PORTS[app_id]
+    reg=https_proxy_registry()
+    if app_id in reg: return (reg[app_id]["https_port"],"https")
+    if app.get("custom") and app.get("port"):
+        return (_custom_https_port(app),"https")
+    return (app["port"],"http")  # non-web services only
 GATE_PANELS=[{"id":"webmin","name":"Webmin","port":10000},
              {"id":"casaos","name":"CasaOS","port":3868},
              {"id":"cosmos","name":"Cosmos Cloud","port":8444}]
@@ -4395,16 +4489,28 @@ def app_icon_svg(app_id="", name="", category="", size=18):
             f'{paths}</svg>')
 
 def gate_app(app_id):
-    for a in all_apps()+BUNDLES+GATE_PANELS:
-        if a["id"]==app_id:
-            port,scheme=GATE_PORTS.get(app_id,(a["port"],"http"))
-            return {"id":app_id,"name":a["name"],"port":port,"scheme":scheme,
-                    "builtin":bool(a.get("builtin")),
-                    "logo":a.get("logo_url",""),
-                    "icon":app_icon_name(app_id,a["name"],a.get("category","")),
-                    "icon_svg":app_icon_svg(app_id,a["name"],a.get("category",""),44),
-                    "sso_path":SSO_OPEN_PATHS.get(app_id)}
-    return None
+    candidates=[a for a in all_apps()+BUNDLES+GATE_PANELS if a["id"]==app_id]
+    if not candidates: return None
+    a=candidates[0]
+    if len(candidates)>1:
+        # Bundle/catalog twins (adguard, immich, jellyfin…): prefer the
+        # bundle when it is the installed one (its backend port differs
+        # for AdGuard: bundle UI 8083 vs catalog setup 3000).
+        try:
+            st=(state().get("apps",{}) or {}).get(app_id,{})
+            bundle=next((c for c in candidates if c in BUNDLES),None)
+            if bundle and (st.get("bundle") or
+                           (APPS_DIR/app_id/"native"/"installed.json").exists()):
+                a=bundle
+        except Exception: pass
+    port,scheme=app_https_endpoint(a)
+    return {"id":app_id,"name":a["name"],"port":port,"scheme":scheme,
+            "backend_port":a["port"],
+            "builtin":bool(a.get("builtin")),
+            "logo":a.get("logo_url",""),
+            "icon":app_icon_name(app_id,a["name"],a.get("category","")),
+            "icon_svg":app_icon_svg(app_id,a["name"],a.get("category",""),44),
+            "sso_path":SSO_OPEN_PATHS.get(app_id)}
 
 APP_LOGIN_PATHS={"kirraphotos":"/library/login","photoprism":"/library/login"}
 def gate_url(app, host, go, username=""):
@@ -4657,7 +4763,7 @@ def _read_http_head(sock, limit=65536):
     head,sep,rest=buf.partition(b"\r\n\r\n")
     return head,rest
 
-def _rewrite_proxy_request(head, client_ip):
+def _rewrite_proxy_request(head, client_ip, backend_port=CASAOS_HTTP_PORT):
     lines=head.decode("iso-8859-1").split("\r\n")
     out=[lines[0]]; host=""; upgrade=False
     for line in lines[1:]:
@@ -4668,24 +4774,24 @@ def _rewrite_proxy_request(head, client_ip):
             if "upgrade" in low: upgrade=True
             continue
         out.append(line)
-    out.append(f"Host: 127.0.0.1:{CASAOS_HTTP_PORT}")
+    out.append(f"Host: 127.0.0.1:{backend_port}")
     if host: out.append(f"X-Forwarded-Host: {host}")
     out += ["X-Forwarded-Proto: https", f"X-Forwarded-For: {client_ip}",
             "Connection: Upgrade" if upgrade else "Connection: close"]
     return "\r\n".join(out).encode("iso-8859-1")+b"\r\n\r\n", upgrade
 
-def _rewrite_proxy_response(head):
+def _rewrite_proxy_response(head, backend_ports=(CASAOS_HTTP_PORT,),
+                            https_port=CASAOS_HTTPS_PORT):
     lines=head.decode("iso-8859-1").split("\r\n")
     status=lines[0]; out=[status]
     for line in lines[1:]:
         low=line.lower()
         if low.startswith("location:"):
-            # CasaOS redirects to its own http://<host>:3868 — send the
-            # browser back through the HTTPS proxy instead.
-            line=re.sub(r"http://([^/:\s]+):3868\b",
-                        r"https://\1:"+str(CASAOS_HTTPS_PORT), line)
-            line=re.sub(r"http://(127\.0\.0\.1|localhost):3868\b",
-                        "https://\\1:"+str(CASAOS_HTTPS_PORT), line)
+            # App redirects to its own http://<host>:<backend> — send
+            # the browser back through the HTTPS proxy instead.
+            for _bp in backend_ports:
+                line=re.sub(r"https?://([^/:\s]+):"+str(_bp)+r"\b",
+                            r"https://\1:"+str(https_port), line)
         elif low.startswith("set-cookie:") and "secure" not in low:
             line=line.rstrip()+"; Secure"
         elif low.startswith("connection:") and " 101 " not in status:
@@ -4707,33 +4813,46 @@ def _relay(a, b):
         try: b.shutdown(socket.SHUT_WR)
         except Exception: pass
 
-def _casaos_proxy_conn(client, client_ip):
+def _https_proxy_conn(client, client_ip, app_id, spec):
     backend=None
     try:
         client.settimeout(120)
         head,rest=_read_http_head(client)
         if not head:
             return
-        req,upgrade=_rewrite_proxy_request(head, client_ip)
-        try:
-            backend=socket.create_connection(("127.0.0.1",CASAOS_HTTP_PORT),timeout=10)
-        except Exception:
-            body=(b"CasaOS is not answering on port 3868 yet. Start it from "
-                  b"KirraNAS Installed Apps (green/red dot), or use the LAN "
-                  b"fallback http://<nas>:3868. Never port-forward CasaOS.")
+        # First backend port that answers (AdGuard setup vs UI ports).
+        backend_port=None
+        for bp in spec["backends"]:
+            try:
+                backend=socket.create_connection(("127.0.0.1",bp),timeout=3)
+                backend_port=bp; break
+            except Exception:
+                backend=None
+        if backend is None:
+            body=(f"{spec['name']} is not answering on port "
+                  f"{'/'.join(str(b) for b in spec['backends'])} yet. "
+                  f"Start it from KirraNAS Installed Apps (green/red "
+                  f"dot), or use the LAN fallback "
+                  f"http://<nas>:{spec['backends'][0]}. "
+                  f"Never port-forward app ports.").encode()
             client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\n"
                            b"Content-Length: "+str(len(body)).encode()+
                            b"\r\nConnection: close\r\n\r\n"+body)
             return
+        if spec.get("backend_tls"):
+            import ssl as _ssl
+            _ctx=_ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
+            _ctx.check_hostname=False; _ctx.verify_mode=_ssl.CERT_NONE
+            backend=_ctx.wrap_socket(backend,server_hostname="127.0.0.1")
+        req,upgrade=_rewrite_proxy_request(head, client_ip, backend_port)
         backend.settimeout(120)
         backend.sendall(req+rest)
-        # Request body / websocket frames: relay client->backend in a thread
-        # while this thread handles the response head, then backend->client.
         up=threading.Thread(target=_relay,args=(client,backend),daemon=True)
         up.start()
         rhead,rrest=_read_http_head(backend)
         if rhead:
-            client.sendall(_rewrite_proxy_response(rhead)+rrest)
+            client.sendall(_rewrite_proxy_response(
+                rhead, spec["backends"], spec["https_port"])+rrest)
         _relay(backend,client)
     except Exception:
         pass
@@ -4743,49 +4862,96 @@ def _casaos_proxy_conn(client, client_ip):
                 if sock: sock.close()
             except Exception: pass
 
+def _casaos_proxy_conn(client, client_ip):
+    return _https_proxy_conn(client, client_ip, "casaos",
+        {"https_port":CASAOS_HTTPS_PORT,"backends":[CASAOS_HTTP_PORT],
+         "name":"CasaOS","backend_tls":False})
+
 def _casaos_present():
     return _port_open(CASAOS_HTTP_PORT) or _unit_state("casaos-gateway")["load"] not in ("not-found","error")
 
-def start_casaos_https_proxy(host="0.0.0.0"):
-    """Supervisor thread: bind 8447 (KirraNAS cert) once CasaOS exists.
+def _https_proxy_present(app_id, spec):
+    """Bind the HTTPS proxy once the app exists: backend answering,
+    installed state, compose file, or native install. CasaOS keeps its
+    unit check. Already-HTTPS nginx bundles (KirraOffice/KirraPhotos/
+    KirraTeam Vault/Cosmos/Webmin) are not in the registry, so no
+    double-bind; catalog twins sharing their port bind only when the
+    bundle nginx is absent (bind clash = that nginx is serving)."""
+    if app_id=="casaos":
+        return _casaos_present()
+    if any(_port_open(bp) for bp in spec["backends"]):
+        return True
+    try:
+        if (state().get("apps",{}) or {}).get(app_id,{}).get("installed"):
+            return True
+    except Exception: pass
+    return ((APPS_DIR/app_id/"docker-compose.yml").exists() or
+            (APPS_DIR/app_id/"native"/"installed.json").exists())
 
-    Returns the thread, or None in demo/NAS-only (no CasaOS on 32-bit).
-    A port clash logs a warning and retries — never crashes the portal;
-    HTTP 3868 remains the LAN fallback either way.
-    """
-    if DEMO or NAS_ONLY:
+def start_https_proxies(host="0.0.0.0"):
+    """Supervisor thread: HTTPS reverse proxy for every HTTP-only app
+    (KirraNVR 8448, Jellyfin 8450, … custom apps 8500+), KirraNAS
+    certificate. Runs in NAS-only mode too — native KirraNVR/AdGuard
+    on 32-bit still get HTTPS. A port clash (app nginx already
+    serving that HTTPS port) logs once and skips; never crashes the
+    portal; HTTP backend remains LAN fallback either way."""
+    if DEMO:
         return None
     def run():
+        listeners={}   # https_port -> app_id
+        warned=set()
         while True:
             try:
-                if not _casaos_present():
-                    time.sleep(30); continue
                 cert,key=ROOT/"cert.pem",ROOT/"key.pem"
                 if not (cert.exists() and key.exists()):
                     time.sleep(30); continue
                 import ssl as _ssl
                 ctx=_ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
                 ctx.load_cert_chain(cert,key)
-                srv=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
-                srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-                srv.bind((host,CASAOS_HTTPS_PORT)); srv.listen(64)
-                print(f"CasaOS HTTPS proxy on https://{host}:{CASAOS_HTTPS_PORT}/ "
-                      f"-> http://127.0.0.1:{CASAOS_HTTP_PORT}/ (HTTP fallback kept)",
-                      file=sys.stderr)
-                while True:
-                    raw,addr=srv.accept()
+                for app_id,spec in https_proxy_registry().items():
+                    hp=spec["https_port"]
+                    if hp in listeners: continue
+                    if not _https_proxy_present(app_id,spec): continue
                     try:
-                        conn=ctx.wrap_socket(raw,server_side=True)
-                    except Exception:
-                        raw.close(); continue
-                    threading.Thread(target=_casaos_proxy_conn,
-                                     args=(conn,addr[0]),daemon=True).start()
+                        srv=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+                        srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                        srv.bind((host,hp)); srv.listen(64)
+                    except Exception as e:
+                        if hp not in warned:
+                            warned.add(hp)
+                            print(f"HTTPS proxy {app_id} :{hp}: {e} — "
+                                  f"another HTTPS service may already "
+                                  f"serve it; HTTP fallback kept",
+                                  file=sys.stderr)
+                        continue
+                    listeners[hp]=app_id
+                    print(f"HTTPS proxy {spec['name']} https://{host}:{hp}/ "
+                          f"-> http://127.0.0.1:{spec['backends'][0]}/ "
+                          f"(HTTP fallback kept)",file=sys.stderr)
+                    def accept_loop(srv=srv,app_id=app_id,spec=dict(spec)):
+                        while True:
+                            try: raw,addr=srv.accept()
+                            except Exception: return
+                            try:
+                                conn=ctx.wrap_socket(raw,server_side=True)
+                            except Exception:
+                                raw.close(); continue
+                            threading.Thread(target=_https_proxy_conn,
+                                args=(conn,addr[0],app_id,spec),
+                                daemon=True).start()
+                    threading.Thread(target=accept_loop,daemon=True,
+                                     name=f"https-proxy-{app_id}").start()
             except Exception as e:
-                print(f"CasaOS HTTPS proxy: {e} — retrying in 60s "
-                      f"(HTTP {CASAOS_HTTP_PORT} fallback still works)",file=sys.stderr)
-                time.sleep(60)
-    t=threading.Thread(target=run,daemon=True,name="casaos-https-proxy")
+                print(f"HTTPS proxies: {e} — retrying in 60s",file=sys.stderr)
+            time.sleep(15)
+    t=threading.Thread(target=run,daemon=True,name="https-proxies")
     t.start(); return t
+
+def start_casaos_https_proxy(host="0.0.0.0"):
+    """Back-compat: CasaOS is one entry in the all-apps registry."""
+    if DEMO or NAS_ONLY:
+        return None
+    return start_https_proxies(host)
 
 def configure_kirraoffice():
     """Auto-configure KirraOffice: install Nextcloud, wire ONLYOFFICE,
@@ -4969,7 +5135,7 @@ def configure_dockhand():
             _http_json("http://127.0.0.1:3000/api/auth/oidc", {
                 "name":"KirraNAS","enabled":True,"issuerUrl":f"https://{host}:8768",
                 "clientId":client["client_id"],"clientSecret":client["client_secret"],
-                "redirectUri":f"http://{host}:3000/api/auth/oidc/callback",
+                "redirectUri":f"https://{host}:8451/api/auth/oidc/callback",
                 "scopes":"openid profile email groups","usernameClaim":"preferred_username",
                 "emailClaim":"email","displayNameClaim":"name"})
         if isinstance(settings, dict) and not settings.get("authEnabled"):
@@ -5078,12 +5244,12 @@ NATIVE_SPECS={
    "apt":"ca-certificates curl tar ffmpeg exiftool libheif-examples",
    "script":"mkdir -p /opt/photoprism && curl -fsSL https://dl.photoprism.app/pkg/linux/{arch}/photoprism.tar.gz | tar -xz -C /opt/photoprism",
    "exec":"/opt/photoprism/bin/photoprism start",
-   "env":{"PHOTOPRISM_HTTP_PORT":"2342","PHOTOPRISM_STORAGE_PATH":"{home}","PHOTOPRISM_ORIGINALS_PATH":"/srv","PHOTOPRISM_AUTH_MODE":"password","PHOTOPRISM_SITE_TITLE":"KirraPhotos","PHOTOPRISM_OIDC_URI":"https://{host}:8768","PHOTOPRISM_OIDC_PROVIDER":"KirraNAS","PHOTOPRISM_OIDC_REGISTER":"true","PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_INDEX_SCHEDULE":"@every 3h"}},
+   "env":{"PHOTOPRISM_HTTP_PORT":"2342","PHOTOPRISM_STORAGE_PATH":"{home}","PHOTOPRISM_ORIGINALS_PATH":"/srv","PHOTOPRISM_AUTH_MODE":"password","PHOTOPRISM_SITE_TITLE":"KirraPhotos","PHOTOPRISM_OIDC_URI":"https://{host}:8768","PHOTOPRISM_OIDC_PROVIDER":"KirraNAS","PHOTOPRISM_OIDC_REGISTER":"true","PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_SITE_URL":"https://{host}:8446/","PHOTOPRISM_INDEX_SCHEDULE":"@every 3h"}},
  "kirrateam-vault":{"port":8222,"arches":{"x86_64":"amd64","aarch64":"arm64"},
    "apt":"ca-certificates curl",
    "script":"apt-get install -y vaultwarden || (echo 'No vaultwarden apt package on this distro release; use Docker install.' >&2; exit 1)",
    "exec":"/usr/bin/vaultwarden",
-   "env":{"DATA_FOLDER":"{home}","ROCKET_PORT":"8222","ROCKET_ADDRESS":"0.0.0.0","DOMAIN":"http://{host}:8222","SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"https://{host}:8768"}},
+   "env":{"DATA_FOLDER":"{home}","ROCKET_PORT":"8222","ROCKET_ADDRESS":"0.0.0.0","DOMAIN":"https://{host}:8445","SSO_ENABLED":"true","SSO_ONLY":"false","SSO_AUTHORITY":"https://{host}:8768"}},
  "duplicati":{"port":8200,"arches":{"x86_64":"amd64","aarch64":"arm64"},
    "apt":"ca-certificates curl libicu-dev",
    "script":"curl -fsSL -o /tmp/duplicati.deb https://updates.duplicati.com/beta/duplicati-2.1.0.5_beta_2025-03-04-linux-x64-gui.deb && apt-get install -y /tmp/duplicati.deb || apt-get install -y duplicati",
@@ -5183,7 +5349,7 @@ def install_bundle_native(bundle_id, job_id=None):
         if job_id: _job_update(job_id,pct=pct,stage=stage,log=list(log[-40:]))
     host=lan_ip(); folder=APPS_DIR/bundle_id; home=folder/"data"
     home.mkdir(parents=True,exist_ok=True)
-    client=oidc_client_for("kirranvr",redirect_uri=f"http://{host}:8770/oidc/callback")
+    client=oidc_client_for("kirranvr",redirect_uri=f"https://{host}:8448/oidc/callback")
     unit=_kirranvr_native_unit(home,host,client)
     native_dir=folder/"native"; native_dir.mkdir(parents=True,exist_ok=True)
     (native_dir/"kirranvr.service").write_text(unit)
@@ -5279,7 +5445,7 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         _key=OIDC_CLIENT_ALIASES.get(bundle_id,bundle_id)
         _cb=OIDC_CALLBACK_PATHS.get(_key)
         _meta=next((b for b in BUNDLES if b["id"]==bundle_id),{})
-        _port,_scheme=GATE_PORTS.get(bundle_id,(_meta.get("port"),"http"))
+        _port,_scheme=app_https_endpoint(_meta) if _meta else (None,"https")
         _redirect=(f"{_scheme}://{lan_ip()}:{_port}{_cb}"
                    if _cb and _port else "")
         ensure_oidc_client(bundle_id,redirect_uri=_redirect)
@@ -6452,7 +6618,7 @@ def sync_nvr_to_bundle(nvr, create=False):
         # A config file without OIDC would disable Continue-with-KirraNAS
         # in the bundle (env defaults only apply when no file exists).
         client=oidc_client_for("kirranvr",
-            redirect_uri=f"http://{lan_ip()}:8770/oidc/callback")
+            redirect_uri=f"https://{lan_ip()}:8448/oidc/callback")
         bundle["oidc"]={"issuer":f"https://{lan_ip()}:8768",
             "client_id":client["client_id"],
             "client_secret":client["client_secret"],
@@ -6571,7 +6737,7 @@ def nvr_action(form, role="admin"):
     return {"ok":False,"error":"Unknown KirraNVR action"}
 
 
-HELP_TOPICS = [('getting-started', 'Start here', 'Getting started with KirraNAS', 'first setup login portal address install', 'Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.\n1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).\n2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.\n3. The Desktop shows system widgets and Installed Apps. The dock on the left opens every module.\n4. New NAS? Follow this order: create users → create a storage pool → add shares → install apps → set up backup.\n**Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.'), ('desktop', 'Start here', 'Desktop, widgets and windows', 'dashboard widgets theme minimise maximise', '- **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.\n- **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.\n- **Task bar (bottom):** every job (app start, service, pool, backup) appears with time and status — running/done/error; click a row to expand its output, like a task log.\n- **Installed Apps:** green dot = running, red dot = stopped (click ▶ Start). Clicking a running app opens the KirraNAS sign-in choice page (gatekeeper).\n- **Themes:** pick an accent in My Profile; the portal remembers it.\n- **Phone:** open the portal in your phone browser and choose **Add to Home Screen** — KirraNAS installs as a full-screen app (PWA).'), ('users', 'People', 'Users and roles', 'create user admin password host smb ssh', 'KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.\n1. Open **Users** (admin only).\n2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.\n3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).\n- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.\n- Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.'), ('security', 'People', 'Security: 2FA, passkeys, lockout', 'totp authenticator passkey essential eight audit', 'KirraNAS is Essential Eight aligned. Protect your login:\n1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.\n2. **Passkey:** My Profile → Register passkey, then use **Sign in with passkey** (fingerprint/face/PIN). Needs HTTPS on this NAS address.\n3. **Lockout:** 5 failed logins = 5-minute lock for that user/address. Sessions expire after 12 hours.\n4. **Audit Log** (dock) records logins and changes; admins can export it.\n- SSO apps inherit this protection: one strong KirraNAS login guards everything.\n- Keep automatic security updates on (System Tools) and check the Audit Log weekly if the portal is reachable remotely.'), ('pools', 'Storage', 'Creating a storage pool', 'btrfs zfs raid mirror raidz format wizard', 'A pool combines disks into one storage space with protection if a disk dies.\n1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.\n2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).\n3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).\n4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.\n- Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.\n- Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.'), ('zfs-manager', 'Storage', 'ZFS Manager: datasets, snapshots, scrub', 'zfs snapshot rollback clone dataset compression quota scrub schedule health', 'Storage module, ZFS Manager section (inspired by modern ZFS web managers, clean-room KirraNAS implementation):\n- **Pool health:** ONLINE/errors, capacity, fragmentation, last scrub result; schedule scrubs weekly/monthly.\n- **Datasets:** create pool/name datasets; set compression (lz4 default, zstd), quota, recordsize (1M for media), atime.\n- **Snapshots:** Snapshot now with a label; schedule hourly/daily/weekly with keep-count retention; clone to a new dataset; rollback/destroy need typed confirmation. Snapshots are instant and space-efficient — but they live on the same pool, so keep KirraBackup off-site too.\n- **Rollback warning:** returns dataset to snapshot time; newer data and snapshots are lost.'), ('btrfs-manager', 'Storage', 'Btrfs Manager: subvolumes, snapshots, compression', 'btrfs subvolume snapshot rollback compression zstd quota scrub balance replicate send receive', 'Storage module, Btrfs Manager section (parity with ZFS Manager):\n- **Subvolumes:** create per-folder subvolumes (photos, documents) so each snapshots separately. Delete needs typed path confirmation.\n- **Snapshots:** Snapshot now (readonly, stored in `.kirra-snapshots`), schedule hourly/daily/weekly with keep-count retention, rollback (previous version kept as `.pre-rollback`), delete. Snapshots are instant/space-efficient but live on the same pool — keep KirraBackup off-site too.\n- **Compression:** zstd:3 default on KirraNAS pools; set per subvolume up to zstd:15 (more CPU), lzo (fast), or none. Defrag recompresses existing files.\n- **Quota:** enable quotas and set per-subvolume limits (500G, 2T).\n- **Scrub/balance:** status shown; schedule scrub weekly and balance monthly (balance reclaims space after adding/removing disks).\n- **Disks:** Add disk (formats it into pool, then Balance), Remove disk, Replace disk — typed confirmation, never the system disk.\n- **Replication:** send/receive a snapshot to another pool or mounted NAS folder under `/srv` or `/mnt` for a second copy.'), ('disk-manager', 'Storage', 'Disk Manager: partitions and health', 'partition format wipe smart mount fsck label', "Disk Manager is the one place for individual disks (Storage module, lower half).\n1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.\n2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.\n3. **Mount/unmount** partitions; mounts persist across reboots.\n4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.\n- SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.\n- New disk not visible? Check cables/power, then Refresh. USB disks appear here too."), ('shares', 'Storage', 'Shares: SMB and NFS', 'samba windows mac linux share readonly', 'Shares make a folder available to other computers on your network.\n1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.\n2. **Edit permissions:** click **🔐 Edit permissions** on Photos/Media/any share — set each user/group to read/write, read only or deny, toggle guest access, list NFS clients (address + rw/ro), then **Save & apply**. KirraNAS reloads Samba + NFS and mirrors the rules into folder ACLs (recursive optional). Delete share keeps the folder.\n3. Connect from Windows: `\\<nas-address>\\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.\n- SMB uses mandatory signing and encryption where supported.\n- Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.'), ('acl', 'Storage', 'Folder permissions (ACLs)', 'permissions access rwx family group', 'ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.\n1. Open **Users → ACL setup**. Browse to the folder.\n2. Who: `u:username` or `g:groupname`. Permissions: `rwx` full, `r-x` read+enter, `rw-` read/write files, `---` no access.\n3. Tick **recursive** to apply to existing contents, **default** so new files inherit it → **Set ACL**.\n4. **View ACL** shows current entries; **Remove entry** deletes one.\n- Tip: share the folder (Shares) + ACL per user = private family folders on one share.'), ('files', 'Files & apps', 'File Manager', 'upload download drag drop viewer editor rename', "Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).\n- **Upload:** drag & drop files or whole folders anywhere in the grid (folder structure kept, progress window shows each file), or use Upload files / Upload folder. **Download/rename/delete** from each file tile.\n- **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.\n- **New folder** and inline rename — windows stay open, nothing reloads.\n- Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user."), ('app-store', 'Files & apps', 'App Store and bundles', 'install apps catalog docker bundle zero config', '- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.\n- **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.\n- Installs can take a few minutes (image downloads). Green dot on the Desktop = running.\n- Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.\n- 32-bit NAS-only mode has no App Store/Docker (see that topic).'), ('gatekeeper', 'Files & apps', 'KirraNAS sign-in choice (gatekeeper)', 'continue with kirranas sso login app account mounts', "Clicking an installed app opens a choice page with the app icon:\n- **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.\n- **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.\nThis gives flexibility: family uses KirraNAS login, guests can use app accounts.\n- Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience."), ('kirraoffice', 'Files & apps', 'KirraOffice (documents & files)', 'nextcloud onlyoffice documents pdf home folder', "KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.\n1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.\n2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.\n3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.\n4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.\n- Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps."), ('photos-media', 'Files & apps', 'KirraPhotos and Jellyfin', 'photoprism photos jellyfin movies music', '- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other KirraPhotos users; keep private photos out of `~/Photos` or restrict KirraPhotos accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.\n- **No images / how to add folders?** There is no add-folder step inside PhotoPrism — KirraNAS already mounts pools and homes as its library. Put photos in a pool folder (`/srv/<pool>/…`) or `~/Photos` (`~/Pictures` also works), KirraPhotos indexes automatically on install and every 3 hours; to index right now, click **🔍 Scan / Index photos** on the App Store KirraPhotos card (progress in a window + task bar), then open KirraPhotos and photos appear in Search/Library. Inside PhotoPrism, Library → Index does the same scan.\n- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).\n- New media not showing? Jellyfin → Dashboard → Scan library; KirraPhotos indexes every 3 hours automatically; for immediate indexing use **🔍 Scan / Index photos** on the App Store KirraPhotos card (or PhotoPrism Library → Index).'), ('vault', 'Files & apps', 'KirraVault (personal passwords)', 'keepass kdbx master password entries', 'Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.\n1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.\n2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.\n3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).\n- Back up the .kdbx file with KirraBackup like any important file.'), ('team-vault', 'Files & apps', 'KirraTeam Vault (shared passwords)', 'vaultwarden organisations collections emergency', 'KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.\n1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).\n2. First time: create your **master password** — SSO proves who you are; the master password encrypts your vault. Never share it.\n3. Create an **Organisation** + collections, invite members, assign who sees what. Admins can manage members and recovery.\n4. Browser/mobile Bitwarden-compatible apps connect to `https://<nas>:8445`.\n- Stuck on login page? See Troubleshooting: login & SSO (cache/redirect).'), ('backup', 'Backup', 'KirraBackup & Sync', 'rclone duplicati urbackup windows encrypted versioned essential eight restore', 'One backup centre combining three upstream engines (credited, never forked): rclone sync/mount to 70+ clouds, Duplicati encrypted deduplicated versioned backup, UrBackup PC file+whole-disk image backup.\n1. Unified job: name, source and destination via 📁 Browse (floating window: pools, mounted shares, home folders and cloud-remote folders — click through, Select this folder; optional new sub-folder name for destination), engine, encryption (rclone crypt remote), retention, schedule - Add, Run, Verify (restore test).\n2. Bundles: install Duplicati/UrBackup from App Store; open via gate front door.\n3. Windows agent: PowerShell download installs rclone, versioned copy + daily Scheduled Task; optional mount K: (WinFsp).\n- Essential Eight: regular scheduled, versioned/encrypted, offline/immutable copy, test restores. 3-2-1: 3 copies, 2 media, 1 off-site.'), ('connect-share', 'Backup', 'Connect another NAS / network share', 'smb nfs sftp webdav mount wizard remote', 'Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).\n1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.\n2. Enter server IP/hostname, username, password → **1️⃣ Test connection** (status shows while testing) → available shares are listed in a window → pick one → **2️⃣ Connect / Mount**. Success shows the /mnt path. No shares listed? Check credentials and that SMB is enabled on that server.\n3. Mount persists across reboots; credentials are stored root-only.\n- Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.'), ('network', 'System', 'Network settings', 'hostname static ip dhcp dns gateway', 'Open **Network** to see interfaces, IP, MAC, DNS and gateway.\n- **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.\n- **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.\n- **After an IP change** KirraNAS repairs itself: on startup and when you open an app it rewrites the old address in app sign-in URLs, recreates those apps, updates SSO redirects and re-issues its certificate for the new IP. No reinstall — open the app from Installed Apps, Continue with KirraNAS (first open may take a few seconds).\n- Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.'), ('services', 'System', 'Services', 'systemd start stop restart enable smbd', "Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).\n- Enable = starts at boot. Restart after config changes if an app asks.\n- Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.\n- Status icons: 🟢 running, 🟠 starting/degraded, 🔴 stopped/failed. Start/Stop/Restart opens a progress window with process status (PID, boot state, memory) or the error + journal. Every task also appears in the bottom task bar — click a row to expand its output. Service keeps failing? Check Logs for that unit."), ('scheduler', 'System', 'Scheduler (tasks & cron)', 'cron schedule script run command', 'Open **Scheduler** to automate jobs.\n1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.\n2. **Run script/command now** tests a command immediately and shows output.\n- Backup jobs scheduled in KirraBackup appear here too.\n- Commands run as root — double-check paths; test manually first.'), ('logs-audit', 'System', 'Logs and Audit Log', 'journalctl search errors audit history', '- **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.\n- **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.\n- Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.'), ('shell', 'System', 'Web Shell', 'terminal command line ssh admin', 'Admin-only terminal in the browser (real shell on the NAS).\n- Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.\n- Use for advanced tasks only — the portal covers normal work safely. Destructive commands (`rm`, `mkfs`, `dd`) have no undo.\n- Prefer SSH from your computer for long jobs; the shell is for quick fixes.'), ('docker', 'System', 'Docker Manager & custom apps', 'containers images logs compose yaml custom', "- **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.\n- **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.\n- SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.\n- Container won't start? Docker logs first — usually port clash or missing volume folder."), ('panels', 'System', 'Alternative panels', 'casaos webmin cosmos dockhand recommended', 'KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):\n- **CasaOS ★ Recommended** (HTTPS port 8447 via KirraNAS proxy; CasaOS itself is HTTP 3868, kept as LAN fallback — never port-forward either): friendly app store for most users.\n- **Webmin** (10000): deep system administration.\n- **Dockhand** (3000): Docker management with native **Continue with KirraNAS** login.\n- **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.\nWebmin and CasaOS are systemd services (not Docker) and are enabled to start at boot; their green/red dot reflects the real service + port, and ▶ Start runs systemctl with a progress window showing status or the error. Panels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.'), ('remote-access', 'System', 'Remote Access (from anywhere)', 'tailscale cloudflare tunnel ssl domain ddns vpn', "Settings → 🌐 Remote Access wizard. Safest first:\n1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.\n2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.\n3. **Real SSL:** Let's Encrypt DNS-01 or bring-your-own certificate — removes browser warnings.\n4. **DDNS + port forward:** last resort only, with real SSL + 2FA/passkeys + updates.\nStatus is readable by all users; changes are admin only. Full guide: docs/REMOTE-ACCESS.md in the repo."), ('settings-updates', 'System', 'Settings, updates and about', 'portal port theme version upgrade install', '- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.\n- **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.\n- Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.\n- About shows version, GitHub/releases links and KirraSyncAU credit.'), ('nas-only', 'System', '32-bit NAS-only mode', 'i386 old pc no docker limitations', "On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:\n- **Available:** users, Directory & Domain (Active Directory — Samba AD DC runs natively on 32-bit, no Docker needed), disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.\n- **Hidden:** App Store, bundles, Docker, alternative panels.\nEverything else — including SSO identity for other machines — works the same. Perfect second life for an old PC."), ('trouble-login', 'Troubleshooting', 'Troubleshooting: login problems', 'password locked cache certificate 2fa passkey', "- **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.\n- **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.\n- **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.\n- **Certificate warning:** expected with self-signed on LAN — accept once, or install real SSL (Remote Access).\n- **Page stuck/old:** hard-refresh (Ctrl+Shift+R). KirraNAS login now clears its own cache; one manual clear may be needed after very old versions.\n- **Can't reach portal:** NAS powered? Same network/VPN? Correct IP:8768? Try the IP from the boot banner/console."), ('trouble-sso', 'Troubleshooting', 'Troubleshooting: app sign-in / SSO', 'gate continue kirranas redirect vaultwarden nextcloud 504', "- **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.\n- **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).\n- **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.\n- **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.\n- **SSO broke after IP/domain/port change / invalid_client:** open the app from Installed Apps and choose **Continue with KirraNAS** — KirraNAS re-registers the app login and updates its redirect address automatically. If it persists, reinstall the bundle from the App Store (data kept). Keep the NAS address stable (DHCP reservation) where possible."), ('trouble-storage', 'Troubleshooting', 'Troubleshooting: disks, pools, shares', 'smart failing mount share not visible permission full', "- **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.\n- **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.\n- **Pool not mounted:** Storage → mount; if it refuses, check Logs (disk errors) before forcing anything.\n- **Share not visible/connect fails:** same network, `\\\\\\\\<nas>\\<share>` spelling, KirraNAS username/password (SMB password set at user create/reset), service `smbd` running.\n- **Permission denied:** ACL/share read-only setting; check Users → View ACL on the folder.\n- **Pool full:** File Manager largest folders, empty app trash (Nextcloud), expand pool with larger disks per filesystem rules — backup first."), ('kirranvr', 'Files & apps', 'KirraNVR cameras', 'camera nvr onvif rtsp discover record motion ai frigate', 'KirraNVR finds and records your cameras — no RTSP path hunting, no YAML.\n1. Open **KirraNVR** in the dock → **Discover cameras**. It searches ONVIF, mDNS and your network.\n2. Pick a suggestion (brand + confidence shown), enter the camera username/password, **Test**, then **Add this camera**.\n3. Recording: **Record to** folder via 📁 Browse (a `kirranvr` folder is added under the folder you pick), per camera always/schedule (tap hours)/motion/off and **Quality** — Original copy (~15–25 GB/day), H.265 compressed (~6–14 GB/day) or Web 720p (~3–7 GB/day). Cameras added in the bundle appear here automatically, and saving here syncs to the bundle recording engine (that camera restarts at the new quality within a minute). The top **Default keep days** is only for new cameras — the per-camera **Keep days** overrides it; use **Apply keep-days to all cameras** to set them all at once. Install/open the KirraNVR bundle for live view grid and the recording engine; it opens through the gate with **Continue with KirraNAS**.\n4. Playback: in the KirraNVR module or bundle Playback tab, pick camera + date, click a gold timeline bar or a recording to play it in the preview window (prev/next, speed, download). **▶ Play full day** plays continuously across every segment (gaps skipped, moving playhead + day clock, coverage shown). **⚡ Quick summary** makes a timelapse of the whole recorded day — 60× (~24 min), 300× (~5 min) or 900× (~1½ min) — with progress, then plays it and offers ⬇ Export summary (MP4). Motion-only highlights arrive with AI detection (phase 2). Empty failed segments are cleaned up automatically; a recording problem shows on the camera tile with the reason.\n- Motion/person/vehicle AI detection is phase 2 (local, Frigate-style).\n- Safety: only record cameras you own; put cameras on a separate VLAN with no internet where possible; change default camera passwords; never port-forward cameras — use Remote Access.'), ('directory', 'People', 'Directory & Domain (Active Directory)', 'active directory ad domain samba kerberos ldap gpo rsat join windows zentyal', 'KirraNAS can be your Active Directory domain controller (Samba AD DC: DNS, Kerberos, LDAP, Group Policy), managed in the portal — no Windows Server needed. RSAT also works.\n1. Open **Directory** (admin only). Read the warnings: domain/realm and hostname cannot be renamed later; use a subdomain you control (ad.example.com, not .local), static/reserved IP, client DNS pointing to this NAS.\n2. Wizard: domain, NetBIOS name, DNS forwarder, strong Administrator password, type the domain to confirm. Progress shows in the task bar. Existing smb.conf is backed up; local SMB users/shares do not become AD objects automatically.\n3. Manage domain users (create/enable/disable/reset/delete), groups + members, OUs, computers, password policy and DNS records in the portal.\n4. Join Windows: DNS = NAS IP, then join domain ad.example.com as Administrator. Linux workstations: realmd/SSSD; Samba file servers: Winbind.\n5. Group Policy: author in RSAT GPMC on a joined Windows PC; Samba delivers via SYSVOL.\n- Larger sites: run the DC on its own VM/host and join the NAS as member file server (recommended). Keep a local break-glass admin. Back up the domain (samba-tool domain backup) and test restores. Full guide: docs/DIRECTORY.md.'), ('trouble-apps', 'Troubleshooting', 'Troubleshooting: apps and Docker', 'container stopped port logs install failed update', '- **Red dot / stopped:** click ▶ Start on Desktop — a progress window shows each step, live container status, and the exact error + logs with Retry if it fails.\n- **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.\n- **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.\n- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.\n- **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.'), ('pikistudio', 'Files & apps', 'PikiStudio (video editor)', 'video editor pikistudio export import media timeline captions', 'PikiStudio is a free open-source video editor (concept and creation: Arib Mahmud) built into KirraNAS — no Docker, no setup, no separate account, works in NAS-only mode.\n1. Installed Apps → **PikiStudio** → **Continue with KirraNAS** (or open `https://<nas>:8768/apps/pikistudio/` — direct access asks for your KirraNAS login first).\n2. **Import from NAS** (Media tab / NAS button): browse your home, pools, mounts and shares you can access; tap media to add it to the timeline.\n3. **Save project to NAS** and **Export → KirraNAS** save the project file / rendered video to a folder you pick, with progress and the exact saved path shown. Rendering is in your browser by default; in Export you can also pick **KirraNAS engine** (Python/FFmpeg on the NAS, built in, up to 2160p): preflight lists any approximations for you to confirm, then progress/ETA/cancel show while the NAS renders in the background and saves to your chosen folder. Jobs are private to you; browser export always stays available.\n- Normal users see only their own home; share read-only rules are honoured; saved files are owned by you and visible in File Manager/shares.')]
+HELP_TOPICS = [('getting-started', 'Start here', 'Getting started with KirraNAS', 'first setup login portal address install', 'Welcome! KirraNAS is your home for files, photos, documents and apps — one login for everything, no subscription.\n1. Open `https://<your-nas-address>:8768` in your browser. Accept the certificate warning once (self-signed on your home network; see Remote Access for a real certificate).\n2. Sign in with your KirraNAS/OS username and password. Root/sudo users are admins; everyone else is a normal user.\n3. The Desktop shows system widgets and Installed Apps. The dock on the left opens every module.\n4. New NAS? Follow this order: create users → create a storage pool → add shares → install apps → set up backup.\n**Golden rule:** test with spare disks first. Creating pools and partitions formats disks — KirraNAS always asks you to type a confirmation, and never formats anything by itself.'), ('desktop', 'Start here', 'Desktop, widgets and windows', 'dashboard widgets theme minimise maximise', '- **Widgets:** click **Add widget** to add CPU, memory, storage, network, GPU, services, Docker and history charts. Remove a widget with its ✕.\n- **Windows:** modules open as windows you can move, minimise, maximise and close. They stay open while you work — no page reloads.\n- **Task bar (bottom):** every job (app start, service, pool, backup) appears with time and status — running/done/error; click a row to expand its output, like a task log.\n- **Installed Apps:** green dot = running, red dot = stopped (click ▶ Start). Clicking a running app opens the KirraNAS sign-in choice page (gatekeeper).\n- **Themes:** pick an accent in My Profile; the portal remembers it.\n- **Phone:** open the portal in your phone browser and choose **Add to Home Screen** — KirraNAS installs as a full-screen app (PWA).'), ('users', 'People', 'Users and roles', 'create user admin password host smb ssh', 'KirraNAS uses your system (Debian/Ubuntu) accounts — the same username/password works for the portal, SMB shares and SSH. Portal-only users are marked in the list.\n1. Open **Users** (admin only).\n2. **Create user:** username, password (also sets the SMB password), role `user` or `admin`. Admins get sudo and full portal control.\n3. **Edit:** change groups, shell or password; lock/unlock an account; delete (home folder is kept).\n- Give every family member their own account — shares, KirraOffice home folders and vaults are per-user.\n- Forgot a password? An admin can reset it in Users. Locked out after failed logins? Wait 5 minutes (login lockout) or ask an admin.'), ('security', 'People', 'Security: 2FA, passkeys, lockout', 'totp authenticator passkey essential eight audit', 'KirraNAS is Essential Eight aligned. Protect your login:\n1. **2FA (authenticator app):** My Profile → Two-factor authentication → Set up 2FA, scan/enter the secret in your authenticator app, then Enable with a 6-digit code. Login then asks for the code.\n2. **Passkey:** My Profile → Register passkey, then use **Sign in with passkey** (fingerprint/face/PIN). Needs HTTPS on this NAS address.\n3. **Lockout:** 5 failed logins = 5-minute lock for that user/address. Sessions expire after 12 hours.\n4. **Audit Log** (dock) records logins and changes; admins can export it.\n- SSO apps inherit this protection: one strong KirraNAS login guards everything.\n- Keep automatic security updates on (System Tools) and check the Audit Log weekly if the portal is reachable remotely.'), ('pools', 'Storage', 'Creating a storage pool', 'btrfs zfs raid mirror raidz format wizard', 'A pool combines disks into one storage space with protection if a disk dies.\n1. Open **Storage**. In the guided wizard, drag disks into **New pool** (or tap to select). Disks in use are greyed out with the reason.\n2. Choose filesystem: **btrfs** (flexible, snapshots, compression on), **ZFS** (checksums, raidz, compression on, optional encryption) or **ext4** (simple single disk).\n3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).\n4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.\n- Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.\n- Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.'), ('zfs-manager', 'Storage', 'ZFS Manager: datasets, snapshots, scrub', 'zfs snapshot rollback clone dataset compression quota scrub schedule health', 'Storage module, ZFS Manager section (inspired by modern ZFS web managers, clean-room KirraNAS implementation):\n- **Pool health:** ONLINE/errors, capacity, fragmentation, last scrub result; schedule scrubs weekly/monthly.\n- **Datasets:** create pool/name datasets; set compression (lz4 default, zstd), quota, recordsize (1M for media), atime.\n- **Snapshots:** Snapshot now with a label; schedule hourly/daily/weekly with keep-count retention; clone to a new dataset; rollback/destroy need typed confirmation. Snapshots are instant and space-efficient — but they live on the same pool, so keep KirraBackup off-site too.\n- **Rollback warning:** returns dataset to snapshot time; newer data and snapshots are lost.'), ('btrfs-manager', 'Storage', 'Btrfs Manager: subvolumes, snapshots, compression', 'btrfs subvolume snapshot rollback compression zstd quota scrub balance replicate send receive', 'Storage module, Btrfs Manager section (parity with ZFS Manager):\n- **Subvolumes:** create per-folder subvolumes (photos, documents) so each snapshots separately. Delete needs typed path confirmation.\n- **Snapshots:** Snapshot now (readonly, stored in `.kirra-snapshots`), schedule hourly/daily/weekly with keep-count retention, rollback (previous version kept as `.pre-rollback`), delete. Snapshots are instant/space-efficient but live on the same pool — keep KirraBackup off-site too.\n- **Compression:** zstd:3 default on KirraNAS pools; set per subvolume up to zstd:15 (more CPU), lzo (fast), or none. Defrag recompresses existing files.\n- **Quota:** enable quotas and set per-subvolume limits (500G, 2T).\n- **Scrub/balance:** status shown; schedule scrub weekly and balance monthly (balance reclaims space after adding/removing disks).\n- **Disks:** Add disk (formats it into pool, then Balance), Remove disk, Replace disk — typed confirmation, never the system disk.\n- **Replication:** send/receive a snapshot to another pool or mounted NAS folder under `/srv` or `/mnt` for a second copy.'), ('disk-manager', 'Storage', 'Disk Manager: partitions and health', 'partition format wipe smart mount fsck label', "Disk Manager is the one place for individual disks (Storage module, lower half).\n1. Pick a disk — model, size, serial and **SMART health/temperature** are shown.\n2. **Create partition:** choose size; then **Format** as ext4/btrfs/xfs/ntfs/vfat with a label.\n3. **Mount/unmount** partitions; mounts persist across reboots.\n4. **Wipe whole disk** needs you to type the disk name. The system disk is protected and cannot be wiped or formatted.\n- SMART warning or failing health? Back up that disk's data now and plan replacement — see Troubleshooting: storage.\n- New disk not visible? Check cables/power, then Refresh. USB disks appear here too."), ('shares', 'Storage', 'Shares: SMB and NFS', 'samba windows mac linux share readonly', 'Shares make a folder available to other computers on your network.\n1. Open **Shares** → name (e.g. `photos`), path (Browse to pick, usually under `/srv/<pool>`), protocol **SMB** (Windows/Mac) or **NFS** (Linux), read-only if needed → **Add share**. Samba reloads automatically.\n2. **Edit permissions:** click **🔐 Edit permissions** on Photos/Media/any share — set each user/group to read/write, read only or deny, toggle guest access, list NFS clients (address + rw/ro), then **Save & apply**. KirraNAS reloads Samba + NFS and mirrors the rules into folder ACLs (recursive optional). Delete share keeps the folder.\n3. Connect from Windows: `\\<nas-address>\\photos` with your KirraNAS username/password. Mac: Finder → Go → Connect to Server → `smb://<nas-address>/photos`. Linux: `smb://` in Files, or NFS mount.\n- SMB uses mandatory signing and encryption where supported.\n- Share not visible? Same network? Correct username (SMB password is set when the user is created/reset)? See Troubleshooting.'), ('acl', 'Storage', 'Folder permissions (ACLs)', 'permissions access rwx family group', 'ACLs give fine-grained access beyond owner/group/other — e.g. family can read photos, only you can write.\n1. Open **Users → ACL setup**. Browse to the folder.\n2. Who: `u:username` or `g:groupname`. Permissions: `rwx` full, `r-x` read+enter, `rw-` read/write files, `---` no access.\n3. Tick **recursive** to apply to existing contents, **default** so new files inherit it → **Set ACL**.\n4. **View ACL** shows current entries; **Remove entry** deletes one.\n- Tip: share the folder (Shares) + ACL per user = private family folders on one share.'), ('files', 'Files & apps', 'File Manager', 'upload download drag drop viewer editor rename', "Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).\n- **Upload:** drag & drop files or whole folders anywhere in the grid (folder structure kept, progress window shows each file), or use Upload files / Upload folder. **Download/rename/delete** from each file tile.\n- **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.\n- **New folder** and inline rename — windows stay open, nothing reloads.\n- Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user."), ('app-store', 'Files & apps', 'App Store and bundles', 'install apps catalog docker bundle zero config', '- **Zero-config Bundles** (top): KirraOffice, KirraPhotos, Jellyfin, KirraTeam Vault, Dockhand and more — install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup wizards.\n- **All Apps:** search/filter the catalog, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.\n- Installs can take a few minutes (image downloads). Green dot on the Desktop = running.\n- Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.\n- 32-bit NAS-only mode has no App Store/Docker (see that topic).'), ('gatekeeper', 'Files & apps', 'KirraNAS sign-in choice (gatekeeper)', 'continue with kirranas sso login app account mounts', "Clicking an installed app opens a choice page with the app icon:\n- **Continue with KirraNAS** — sign in once with your KirraNAS account (SSO). Your home folder, pools and shares are visible inside the app. Admins get admin rights in the app too.\n- **Continue with <App> login** — the app's own login page. Use an app-only account; no KirraNAS user needed — but NAS folders/mounts are **not** visible to that account.\nThis gives flexibility: family uses KirraNAS login, guests can use app accounts.\n- Every app opens over HTTPS (KirraNAS certificate): apps that only serve HTTP, like KirraNVR (HTTPS 8448), are fronted by a KirraNAS HTTPS proxy — plain HTTP ports are LAN fallback only, never port-forward them. Apps without SSO (CasaOS, Cosmos, Webmin) still pass the KirraNAS front door first, then their own login — use the same username/password there for a smooth experience."), ('kirraoffice', 'Files & apps', 'KirraOffice (documents & files)', 'nextcloud onlyoffice documents pdf home folder', "KirraOffice is Nextcloud + OnlyOffice, auto-configured with KirraNAS SSO.\n1. Install the bundle in App Store, then open via Installed Apps → **Continue with KirraNAS**. No separate password.\n2. Documents (Word/Excel/PowerPoint) edit in the browser via OnlyOffice; PDFs open in the viewer.\n3. **Home (<username>)** folder = your NAS home folder. **KirraNAS Storage (Pools & Shares)** = your pools. Files saved there are real NAS files, also visible in File Manager/shares.\n4. Phone/desktop sync: use the Nextcloud app with this server address and KirraNAS login.\n- Fallback admin exists for emergencies (App Store notes). Document won't open? See Troubleshooting: apps."), ('photos-media', 'Files & apps', 'KirraPhotos and Jellyfin', 'photoprism photos jellyfin movies music', '- **KirraPhotos** (PhotoPrism): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other KirraPhotos users; keep private photos out of `~/Photos` or restrict KirraPhotos accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.\n- **No images / how to add folders?** There is no add-folder step inside PhotoPrism — KirraNAS already mounts pools and homes as its library. Put photos in a pool folder (`/srv/<pool>/…`) or `~/Photos` (`~/Pictures` also works), KirraPhotos indexes automatically on install and every 3 hours; to index right now, click **🔍 Scan / Index photos** on the App Store KirraPhotos card (progress in a window + task bar), then open KirraPhotos and photos appear in Search/Library. Inside PhotoPrism, Library → Index does the same scan.\n- **Jellyfin**: movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).\n- New media not showing? Jellyfin → Dashboard → Scan library; KirraPhotos indexes every 3 hours automatically; for immediate indexing use **🔍 Scan / Index photos** on the App Store KirraPhotos card (or PhotoPrism Library → Index).'), ('vault', 'Files & apps', 'KirraVault (personal passwords)', 'keepass kdbx master password entries', 'Your personal KeePass vault, behind your KirraNAS login + 2FA/passkey.\n1. Open **KirraVault**, choose a strong master password (10+ characters) → **Create vault**. The master password is never stored — if you forget it, the vault cannot be opened.\n2. **Unlock / list entries** with the master password; **Add entry** for title/username/password/URL.\n3. Vault file `KirraVault.kdbx` lives in your home folder — desktop/mobile KeePass apps can open the same file (sync via KirraOffice/share).\n- Back up the .kdbx file with KirraBackup like any important file.'), ('team-vault', 'Files & apps', 'KirraTeam Vault (shared passwords)', 'vaultwarden organisations collections emergency', 'KirraTeam Vault (Vaultwarden) is for teams/families sharing logins.\n1. Install bundle; open via gate → **Continue with KirraNAS** (identifier looks like `username@kirranas.local` if asked).\n2. First time: create your **master password** — SSO proves who you are; the master password encrypts your vault. Never share it.\n3. Create an **Organisation** + collections, invite members, assign who sees what. Admins can manage members and recovery.\n4. Browser/mobile Bitwarden-compatible apps connect to `https://<nas>:8445`.\n- Stuck on login page? See Troubleshooting: login & SSO (cache/redirect).'), ('backup', 'Backup', 'KirraBackup & Sync', 'rclone duplicati urbackup windows encrypted versioned essential eight restore', 'One backup centre combining three upstream engines (credited, never forked): rclone sync/mount to 70+ clouds, Duplicati encrypted deduplicated versioned backup, UrBackup PC file+whole-disk image backup.\n1. Unified job: name, source and destination via 📁 Browse (floating window: pools, mounted shares, home folders and cloud-remote folders — click through, Select this folder; optional new sub-folder name for destination), engine, encryption (rclone crypt remote), retention, schedule - Add, Run, Verify (restore test).\n2. Bundles: install Duplicati/UrBackup from App Store; open via gate front door (HTTPS: Duplicati 8453, UrBackup 8454; HTTP ports are LAN fallback only).\n3. Windows agent: PowerShell download installs rclone, versioned copy + daily Scheduled Task; optional mount K: (WinFsp).\n- Essential Eight: regular scheduled, versioned/encrypted, offline/immutable copy, test restores. 3-2-1: 3 copies, 2 media, 1 off-site.'), ('connect-share', 'Backup', 'Connect another NAS / network share', 'smb nfs sftp webdav mount wizard remote', 'Mount shares from another NAS/server into KirraNAS (they appear under `/mnt` in File Manager, apps and backup jobs).\n1. KirraBackup & Sync → **Connect a network share** → SMB / NFS / SFTP / WebDAV.\n2. Enter server IP/hostname, username, password → **1️⃣ Test connection** (status shows while testing) → available shares are listed in a window → pick one → **2️⃣ Connect / Mount**. Success shows the /mnt path. No shares listed? Check credentials and that SMB is enabled on that server.\n3. Mount persists across reboots; credentials are stored root-only.\n- Great for migrating from an old NAS: connect it, then sync jobs copy everything to your new pool.'), ('network', 'System', 'Network settings', 'hostname static ip dhcp dns gateway', 'Open **Network** to see interfaces, IP, MAC, DNS and gateway.\n- **Hostname:** set a friendly name (e.g. `kirranas`); KirraNAS updates `/etc/hosts` so SSO addresses stay correct.\n- **Static IP:** interface + address like `192.168.1.50/24` + gateway/DNS → Apply. Or **Use DHCP**. Changing IP disconnects this session — reconnect at the new address:8768.\n- **After an IP change** KirraNAS repairs itself: on startup and when you open an app it rewrites the old address in app sign-in URLs, recreates those apps, updates SSO redirects and re-issues its certificate for the new IP. No reinstall — open the app from Installed Apps, Continue with KirraNAS (first open may take a few seconds).\n- Recommendation: reserve the NAS address in your router (DHCP reservation) so it never changes — apps and SSO stay stable.'), ('services', 'System', 'Services', 'systemd start stop restart enable smbd', "Open **Services**, filter by name, and Start/Stop/Restart/Enable/Disable system services (smbd, nfs, docker, kirranas…).\n- Enable = starts at boot. Restart after config changes if an app asks.\n- Don't stop `kirranas`, `ssh` or networking unless you have console access — you could lock yourself out.\n- Status icons: 🟢 running, 🟠 starting/degraded, 🔴 stopped/failed. Start/Stop/Restart opens a progress window with process status (PID, boot state, memory) or the error + journal. Every task also appears in the bottom task bar — click a row to expand its output. Service keeps failing? Check Logs for that unit."), ('scheduler', 'System', 'Scheduler (tasks & cron)', 'cron schedule script run command', 'Open **Scheduler** to automate jobs.\n1. Add scheduled task: cron schedule + command. Examples: `0 3 * * *` daily 03:00; `30 2 * * 0` Sundays 02:30; `*/15 * * * *` every 15 minutes.\n2. **Run script/command now** tests a command immediately and shows output.\n- Backup jobs scheduled in KirraBackup appear here too.\n- Commands run as root — double-check paths; test manually first.'), ('logs-audit', 'System', 'Logs and Audit Log', 'journalctl search errors audit history', '- **Logs:** pick a service (optional, e.g. `smbd`), search text, line count → View logs. Start here when something misbehaves.\n- **Audit Log:** who logged in and what changed in KirraNAS (users, shares, apps, security). Export for records.\n- Sharing logs for support? Remove passwords/tokens first — KirraNAS never prints secrets, but commands you ran might.'), ('shell', 'System', 'Web Shell', 'terminal command line ssh admin', 'Admin-only terminal in the browser (real shell on the NAS).\n- Type commands, Enter to run; Ctrl+C interrupts; Restart shell starts fresh. Actions are audit-logged.\n- Use for advanced tasks only — the portal covers normal work safely. Destructive commands (`rm`, `mkfs`, `dd`) have no undo.\n- Prefer SSH from your computer for long jobs; the shell is for quick fixes.'), ('docker', 'System', 'Docker Manager & custom apps', 'containers images logs compose yaml custom', "- **Docker Manager:** containers/images list, start/stop/restart/remove, and logs in a maximised searchable window.\n- **Custom Docker App** (App Store): form (name/image/ports/volumes/env) or paste YAML compose → install. Mount pool folders like `/srv/tank/myapp:/data`.\n- SSO-capable apps: KirraNAS creates the login client; finish OIDC in the app's settings with the client details if the bundle doesn't prewire it.\n- Container won't start? Docker logs first — usually port clash or missing volume folder."), ('panels', 'System', 'Alternative panels', 'casaos webmin cosmos dockhand recommended', 'KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):\n- **CasaOS ★ Recommended** (HTTPS port 8447 via KirraNAS proxy; CasaOS itself is HTTP 3868, kept as LAN fallback — never port-forward either): friendly app store for most users.\n- **Webmin** (10000): deep system administration.\n- **Dockhand** (HTTPS 8451 via KirraNAS proxy; HTTP 3000 LAN fallback): Docker management with native **Continue with KirraNAS** login.\n- **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.\nWebmin and CasaOS are systemd services (not Docker) and are enabled to start at boot; their green/red dot reflects the real service + port, and ▶ Start runs systemctl with a progress window showing status or the error. Panels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.'), ('remote-access', 'System', 'Remote Access (from anywhere)', 'tailscale cloudflare tunnel ssl domain ddns vpn', "Settings → 🌐 Remote Access wizard. Safest first:\n1. **Tailscale (recommended):** admin installs + connects once; every user then opens the portal via MagicDNS/`100.x` address from anywhere. No open ports.\n2. **Cloudflare Tunnel:** your own hostname (e.g. `nas.example.com`), token stored securely, no port forwarding. Add a Cloudflare Access policy.\n3. **Real SSL:** Let's Encrypt DNS-01 or bring-your-own certificate — removes browser warnings.\n4. **DDNS + port forward:** last resort only, with real SSL + 2FA/passkeys + updates.\nStatus is readable by all users; changes are admin only. Full guide: docs/REMOTE-ACCESS.md in the repo."), ('settings-updates', 'System', 'Settings, updates and about', 'portal port theme version upgrade install', '- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.\n- **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.\n- Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.\n- About shows version, GitHub/releases links and KirraSyncAU credit.'), ('nas-only', 'System', '32-bit NAS-only mode', 'i386 old pc no docker limitations', "On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:\n- **Available:** users, Directory & Domain (Active Directory — Samba AD DC runs natively on 32-bit, no Docker needed), disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.\n- **Hidden:** App Store, bundles, Docker, alternative panels.\nEverything else — including SSO identity for other machines — works the same. Perfect second life for an old PC."), ('trouble-login', 'Troubleshooting', 'Troubleshooting: login problems', 'password locked cache certificate 2fa passkey', "- **Password rejected:** Caps Lock? Correct username? 5 failures = 5-min lockout — wait, or admin reset in Users.\n- **2FA code rejected:** phone clock must be automatic/time-synced; codes rotate every 30s.\n- **Passkey fails:** use the exact HTTPS NAS address you registered on; accept/trust the certificate; try password login, re-register passkey.\n- **Certificate warning:** expected with self-signed on LAN — accept once, or install real SSL (Remote Access).\n- **Page stuck/old:** hard-refresh (Ctrl+Shift+R). KirraNAS login now clears its own cache; one manual clear may be needed after very old versions.\n- **Can't reach portal:** NAS powered? Same network/VPN? Correct IP:8768? Try the IP from the boot banner/console."), ('trouble-sso', 'Troubleshooting', 'Troubleshooting: app sign-in / SSO', 'gate continue kirranas redirect vaultwarden nextcloud 504', "- **App asks its own login:** you chose **Continue with <App> login** at the gate — go back and choose **Continue with KirraNAS** for SSO + NAS folders.\n- **Redirect loop / stuck on KirraNAS login:** hard-refresh once; ensure you open apps via the gate/Installed Apps (same NAS address everywhere — don't mix IP and hostname).\n- **Vaultwarden master password page:** normal after SSO — SSO = identity, master password = vault encryption.\n- **Nextcloud 504/timeout:** NAS busy or app starting — wait a minute, retry; check Docker logs; heavy first-sync/indexing slows small VMs.\n- **SSO broke after IP/domain/port change / invalid_client:** open the app from Installed Apps and choose **Continue with KirraNAS** — KirraNAS re-registers the app login and updates its redirect address automatically. If it persists, reinstall the bundle from the App Store (data kept). Keep the NAS address stable (DHCP reservation) where possible."), ('trouble-storage', 'Troubleshooting', 'Troubleshooting: disks, pools, shares', 'smart failing mount share not visible permission full', "- **Disk missing:** cables/power, Refresh in Disk Manager; check Logs for errors.\n- **SMART warning:** back up now, replace disk, rebuild mirror/raidz. Don't ignore reallocated/pending sectors.\n- **Pool not mounted:** Storage → mount; if it refuses, check Logs (disk errors) before forcing anything.\n- **Share not visible/connect fails:** same network, `\\\\\\\\<nas>\\<share>` spelling, KirraNAS username/password (SMB password set at user create/reset), service `smbd` running.\n- **Permission denied:** ACL/share read-only setting; check Users → View ACL on the folder.\n- **Pool full:** File Manager largest folders, empty app trash (Nextcloud), expand pool with larger disks per filesystem rules — backup first."), ('kirranvr', 'Files & apps', 'KirraNVR cameras', 'camera nvr onvif rtsp discover record motion ai frigate', 'KirraNVR finds and records your cameras — no RTSP path hunting, no YAML.\n1. Open **KirraNVR** in the dock → **Discover cameras**. It searches ONVIF, mDNS and your network.\n2. Pick a suggestion (brand + confidence shown), enter the camera username/password, **Test**, then **Add this camera**.\n3. Recording: **Record to** folder via 📁 Browse (a `kirranvr` folder is added under the folder you pick), per camera always/schedule (tap hours)/motion/off and **Quality** — Original copy (~15–25 GB/day), H.265 compressed (~6–14 GB/day) or Web 720p (~3–7 GB/day). Cameras added in the bundle appear here automatically, and saving here syncs to the bundle recording engine (that camera restarts at the new quality within a minute). The top **Default keep days** is only for new cameras — the per-camera **Keep days** overrides it; use **Apply keep-days to all cameras** to set them all at once. Install/open the KirraNVR bundle for live view grid and the recording engine; it opens through the gate with **Continue with KirraNAS** over HTTPS (8448; HTTP 8770 is LAN fallback only).\n4. Playback: in the KirraNVR module or bundle Playback tab, pick camera + date, click a gold timeline bar or a recording to play it in the preview window (prev/next, speed, download). **▶ Play full day** plays continuously across every segment (gaps skipped, moving playhead + day clock, coverage shown). **⚡ Quick summary** makes a timelapse of the whole recorded day — 60× (~24 min), 300× (~5 min) or 900× (~1½ min) — with progress, then plays it and offers ⬇ Export summary (MP4). Motion-only highlights arrive with AI detection (phase 2). Empty failed segments are cleaned up automatically; a recording problem shows on the camera tile with the reason.\n- Motion/person/vehicle AI detection is phase 2 (local, Frigate-style).\n- Safety: only record cameras you own; put cameras on a separate VLAN with no internet where possible; change default camera passwords; never port-forward cameras — use Remote Access.'), ('directory', 'People', 'Directory & Domain (Active Directory)', 'active directory ad domain samba kerberos ldap gpo rsat join windows zentyal', 'KirraNAS can be your Active Directory domain controller (Samba AD DC: DNS, Kerberos, LDAP, Group Policy), managed in the portal — no Windows Server needed. RSAT also works.\n1. Open **Directory** (admin only). Read the warnings: domain/realm and hostname cannot be renamed later; use a subdomain you control (ad.example.com, not .local), static/reserved IP, client DNS pointing to this NAS.\n2. Wizard: domain, NetBIOS name, DNS forwarder, strong Administrator password, type the domain to confirm. Progress shows in the task bar. Existing smb.conf is backed up; local SMB users/shares do not become AD objects automatically.\n3. Manage domain users (create/enable/disable/reset/delete), groups + members, OUs, computers, password policy and DNS records in the portal.\n4. Join Windows: DNS = NAS IP, then join domain ad.example.com as Administrator. Linux workstations: realmd/SSSD; Samba file servers: Winbind.\n5. Group Policy: author in RSAT GPMC on a joined Windows PC; Samba delivers via SYSVOL.\n- Larger sites: run the DC on its own VM/host and join the NAS as member file server (recommended). Keep a local break-glass admin. Back up the domain (samba-tool domain backup) and test restores. Full guide: docs/DIRECTORY.md.'), ('trouble-apps', 'Troubleshooting', 'Troubleshooting: apps and Docker', 'container stopped port logs install failed update', '- **Red dot / stopped:** click ▶ Start on Desktop — a progress window shows each step, live container status, and the exact error + logs with Retry if it fails.\n- **Install failed:** internet/DNS on NAS, disk space, port already used by another app — logs name the cause.\n- **App opens blank/502:** still starting (give it a minute), or wrong scheme — open via Installed Apps/gate, not a typed http/https guess.\n- **OnlyOffice document error:** reopen via KirraOffice SSO; ensure NAS address unchanged since install.\n- **Update an app:** App Store reinstall/update keeps data volumes; backup first for important apps.'), ('pikistudio', 'Files & apps', 'PikiStudio (video editor)', 'video editor pikistudio export import media timeline captions', 'PikiStudio is a free open-source video editor (concept and creation: Arib Mahmud) built into KirraNAS — no Docker, no setup, no separate account, works in NAS-only mode.\n1. Installed Apps → **PikiStudio** → **Continue with KirraNAS** (or open `https://<nas>:8768/apps/pikistudio/` — direct access asks for your KirraNAS login first).\n2. **Import from NAS** (Media tab / NAS button): browse your home, pools, mounts and shares you can access; tap media to add it to the timeline.\n3. **Save project to NAS** and **Export → KirraNAS** save the project file / rendered video to a folder you pick, with progress and the exact saved path shown. Rendering is in your browser by default; in Export you can also pick **KirraNAS engine** (Python/FFmpeg on the NAS, built in, up to 2160p): preflight lists any approximations for you to confirm, then progress/ETA/cancel show while the NAS renders in the background and saves to your chosen folder. Jobs are private to you; browser export always stays available.\n- Normal users see only their own home; share read-only rules are honoured; saved files are owned by you and visible in File Manager/shares.')]
 HELP_IMAGES = {'getting-started': ('login', 'KirraNAS login page — sign in with your NAS username and password'), 'desktop': ('desktop', 'KirraNAS desktop with widgets, Installed Apps and the dock'), 'users': ('users', 'Users module — accounts, roles and ACL setup'), 'security': ('settings', 'Settings and profile — 2FA, passkeys and security options'), 'pools': ('storage', 'Storage wizard — drag disks into a new pool'), 'zfs-manager': ('storage', 'ZFS Manager — pool health, datasets and snapshots'), 'btrfs-manager': ('storage', 'Btrfs Manager — subvolumes, snapshots and compression'), 'disk-manager': ('storage', 'Disk Manager — partitions, formatting and SMART health'), 'shares': ('shares', 'Shares module — add SMB/NFS shares for Windows, Mac and Linux'), 'acl': ('users', 'ACL setup in Users — per-folder permissions'), 'files': ('files', 'File Manager — drag-and-drop upload, viewer and editor'), 'app-store': ('appstore', 'App Store — zero-config bundles with KirraNAS SSO'), 'gatekeeper': ('gatekeeper', "Sign-in choice — Continue with KirraNAS or the app's own login"), 'kirraoffice': ('kirraoffice', 'Opening KirraOffice — Continue with KirraNAS for SSO'), 'photos-media': ('dashboard', 'Installed Apps on the dashboard — KirraPhotos and Jellyfin'), 'vault': ('vault', 'KirraVault — personal KeePass vault'), 'team-vault': ('gatekeeper', 'KirraTeam Vault sign-in via Continue with KirraNAS'), 'backup': ('backup', 'KirraBackup & Sync — rclone jobs and visual scheduling'), 'connect-share': ('backup', 'Connect a network share wizard in KirraBackup & Sync'), 'network': ('network', 'Network module — interfaces, hostname, static IP/DHCP'), 'services': ('dashboard', 'Dashboard — system status at a glance'), 'scheduler': ('scheduler', 'Scheduler — cron tasks and run-now commands'), 'logs-audit': ('dashboard', 'Dashboard and Audit Log — who did what'), 'shell': ('desktop', 'Web Shell opens from the dock (admin only)'), 'docker': ('appstore', 'App Store and Docker apps'), 'panels': ('dashboard', 'Installed Apps — CasaOS, Webmin, Dockhand, Cosmos'), 'remote-access': ('remote-access', 'Remote Access wizard — Tailscale, Cloudflare, SSL'), 'settings-updates': ('settings', 'Settings — portal port, panels, Remote Access, About'), 'nas-only': ('desktop', 'NAS-only mode desktop — no Docker/App Store on 32-bit'), 'trouble-login': ('login', 'Login page — check username, 2FA code and lockout'), 'trouble-sso': ('gatekeeper', 'Gatekeeper — choose Continue with KirraNAS for SSO'), 'trouble-storage': ('storage', 'Storage — check disks, pools and SMART health'), 'kirranvr': ('dashboard', 'KirraNVR — discover cameras and one-click add'), 'directory': ('users', 'Directory & Domain — Active Directory users, groups and join'), 'trouble-apps': ('help', 'Help guide — searchable troubleshooting topics')}
 def _md_lite(text):
     import re as _re, html as _html
@@ -6672,8 +6838,8 @@ def page(username="admin"):
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
         else:
             btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
-        open_btn = (f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']})\">Open</button>"
-                    f"<button class=ghost title='Open in new browser tab' onclick=\"window.open('http://'+location.hostname+':{a['port']}/','_blank')\">↗ Tab</button>")
+        open_btn = (f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']},'{a['id']}')\">Open</button>"
+                    f"<button class=ghost title='Open in new browser tab' onclick=\"window.open('/gate/{a['id']}','_blank')\">↗ Tab</button>")
         initial = app_icon_svg(a["id"], a["name"], a.get("category",""), 24)
         color = palette[sum(a["id"].encode()) % len(palette)]
         search_text = e((a["name"] + " " + a.get("category", "") + " " + a.get("description", "")).lower())
@@ -6684,14 +6850,14 @@ def page(username="admin"):
         site_link = f"<a class=sitelink href=\"{e(site)}\" target=_blank rel=noopener>Official site ↗</a>" if site else ""
         apps += (f"<div class=appcard data-cat=\"{e(a.get('category',''))}\" data-search=\"{search_text}\">"
                  f"<div class=apphead><div class=appicon style='background:{color}'>{initial}{logo_img}</div>"
-                 f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · Port {a['port']}</p></div>"
+                 f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · HTTPS {app_https_endpoint(a)[0]}</p></div>"
                  f"<span class='dot {dot}' title='{status}'></span></div>"
                  f"<p class=desc>{e(a.get('description',''))}</p>"
                  f"<p class=muted>{'✅ ' if rec.get('installed') else ''}{status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
     if NAS_ONLY: apps = ""
     installed_apps = [] if NAS_ONLY else [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
-    https_ports={8443,8444,8445,8446,8447,10000}
+    https_ports={8443,8444,8445,8446,8447,10000}|{v[0] for v in HTTPS_PROXY_PORTS.values()}|set(range(8500,8600))
     running_names=set()
     try:
         r=subprocess.run(["docker","ps","--format","{{.Names}}"],
@@ -6702,7 +6868,7 @@ def page(username="admin"):
     bundle_apps=dashboard_bundle_apps(st, cfg, running_names=running_names)
     if NAS_ONLY: bundle_apps=[b for b in bundle_apps if native_available(b["id"]) or b.get("builtin")]
     def _bundle_btn(b):
-        port=8445 if b["id"]=="kirrateam-vault" else 8443 if b["id"]=="nextcloud-onlyoffice" else 8446 if b["id"]=="kirraphotos" else b["port"]
+        port=app_https_endpoint(b)[0]
         if b.get("_installed"):
             # No Scan button on dashboard (Rasel 25 Dec): auto-index on
             # install + every 3h; manual Scan lives in App Store card.
@@ -7577,7 +7743,7 @@ if(!body.dataset.loaded){body.innerHTML='';const f=document.createElement('ifram
 const bar=win.querySelector('.titlebar');const ext=document.createElement('button');ext.className='winbtn';ext.textContent='↗';ext.title='Open in new tab';
 ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);}focusWin(id);}
 function installBundle(id){bundle(id);}
-function openApp(name,port){openLink(name,'http://{host}:'+port+'/');}
+function openApp(name,port,id){if(id){window.open('/gate/'+id,'_blank');return;}openLink(name,'https://{host}:'+port+'/');}
 function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
 document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
 function wireForms(root){const q=s=>root.querySelector(s);
@@ -9764,7 +9930,7 @@ def main():
             except Exception: pass
             time.sleep(5)
     threading.Thread(target=_sampler, daemon=True).start()
-    start_casaos_https_proxy(args.host)
+    start_https_proxies(args.host)
     ThreadingHTTPServer.daemon_threads=True
     ThreadingHTTPServer.allow_reuse_address=True
     server = ThreadingHTTPServer((args.host, args.port), Handler)
