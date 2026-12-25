@@ -171,13 +171,13 @@ if [ -z "$PKG" ] && [ "$DRY_RUN" = 0 ]; then
   exit 1
 fi
 
-log "Installing packages (python3 $EXTRA_PKGS) via ${PKG:-dry-run}"
+log "Installing packages (python3 + ffmpeg for the PikiStudio render engine $EXTRA_PKGS) via ${PKG:-dry-run}"
 case "$PKG" in
   apt)
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar samba samba-ad-dc krb5-user winbind ldb-tools nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs acl libpam0g keepassxc rclone python3-cryptography ffmpeg $EXTRA_PKGS ;;
+    run apt-get install -y -qq python3 ca-certificates curl tar samba samba-ad-dc krb5-user winbind ldb-tools nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs acl libpam0g keepassxc rclone python3-cryptography ffmpeg fonts-dejavu-core $EXTRA_PKGS ;;
   dnf)
     # shellcheck disable=SC2086
     run dnf install -y -q python3 ca-certificates curl tar ffmpeg $EXTRA_PKGS ;;

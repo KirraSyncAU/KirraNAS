@@ -1127,7 +1127,7 @@ class PikiStudioTests(unittest.TestCase):
         m=app.install_modes("pikistudio")
         self.assertEqual(m["native"],"builtin"); self.assertFalse(m["docker"])
         self.assertTrue((app.APPS_DIR/"pikistudio"/"index.html").exists())
-        self.assertEqual((app.APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.5.2")
+        self.assertEqual((app.APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.6.0")
         self.assertTrue((app.APPS_DIR/"pikistudio"/"docs"/"USER-GUIDE.md").exists())
     def test_dashboard_always_installed_running(self):
         apps=app.dashboard_bundle_apps({},{},port_open=lambda p: False,running_names=set())
