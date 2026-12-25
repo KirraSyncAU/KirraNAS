@@ -523,6 +523,24 @@ class KirraNVRTests(unittest.TestCase):
         self.assertTrue((shipped/"app.py").exists())
         self.assertTrue((shipped/"static"/"index.html").exists())
         self.assertEqual((shipped/"VERSION").read_text().strip(),"0.1.0")
+    def test_kirraplay_bundle_update_path(self):
+        # Rasel hub12 26 Dec: reinstall kept pre-fix shell v2 running.
+        # Embedded-code bundles pull + force-recreate; data/OIDC kept.
+        for bid in ("kirraplaysuite","kirraphotos-app"):
+            self.assertIn("--force-recreate",app._bundle_up_cmd(bid,"/tmp/c.yml"))
+            self.assertEqual(app._bundle_pull_cmd(bid,"/tmp/c.yml")[-1],"pull")
+        self.assertNotIn("--force-recreate",app._bundle_up_cmd("jellyfin","/tmp/c.yml"))
+        self.assertIn("--build",app._bundle_up_cmd("kirranvr","/tmp/c.yml"))
+        spec=app.NATIVE_SPECS["kirraplaysuite"]
+        for tok in ("rm -rf /opt/kirraplaysuite/static","static/$f",
+                    "index.html app.js style.css sw.js manifest.webmanifest"):
+            self.assertIn(tok,spec["script"])
+        src=Path(app.__file__).read_text()
+        self.assertIn("systemctl enable {bundle_id} && systemctl restart {bundle_id}",src)
+        shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"/"static"/"sw.js"
+        self.assertIn("kirraplay-suite-shell-v3",shipped.read_text())
+        compose=app.bundle_compose("kirraplaysuite")
+        self.assertIn("./data:/opt/kirraplaysuite-data",compose)
     def test_app_store_default_only_kirra_apps(self):
         # Rasel 26 Dec: Default section only Kirra apps, KirraCloud
         # first; others are normal apps. KirraOffice (in KirraCloud)

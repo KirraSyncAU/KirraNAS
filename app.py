@@ -6533,7 +6533,7 @@ NATIVE_SPECS={
    "env":{"KIRRAPHOTOS_HOME":"{home}","KIRRAPHOTOS_OIDC_ISSUER":"https://{host}:8768","KIRRAPHOTOS_OIDC_REDIRECT_URI":"https://{host}:8481/oidc/callback","KIRRAPHOTOS_OIDC_CA_FILE":"/opt/kirranas/ca.pem"}},
  "kirraplaysuite":{"port":8772,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7","armv6l":"armv6"},
    "apt":"ca-certificates curl python3 ffmpeg",
-   "script":"mkdir -p /opt/kirraplaysuite/static && ((cp /opt/kirranas/apps/kirraplaysuite/app.py /opt/kirraplaysuite/app.py && cp -a /opt/kirranas/apps/kirraplaysuite/static/. /opt/kirraplaysuite/static/) 2>/dev/null || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraPlaySuite/main/app.py -o /opt/kirraplaysuite/app.py)",
+   "script":"mkdir -p /opt/kirraplaysuite && (if [ -f /opt/kirranas/apps/kirraplaysuite/app.py ] && [ -f /opt/kirranas/apps/kirraplaysuite/static/index.html ]; then cp /opt/kirranas/apps/kirraplaysuite/app.py /opt/kirraplaysuite/app.py && rm -rf /opt/kirraplaysuite/static && mkdir -p /opt/kirraplaysuite/static && cp -a /opt/kirranas/apps/kirraplaysuite/static/. /opt/kirraplaysuite/static/; else mkdir -p /opt/kirraplaysuite/static && curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraPlaySuite/main/app.py -o /opt/kirraplaysuite/app.py && for f in index.html app.js style.css sw.js manifest.webmanifest; do curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraPlaySuite/main/static/$f -o /opt/kirraplaysuite/static/$f; done; fi)",
    "exec":"/usr/bin/python3 /opt/kirraplaysuite/app.py --port 8772",
    "env":{"KIRRAPLAY_HOME":"{home}","KIRRAPLAY_PORT":"8772","KIRRAPLAY_PUBLIC_URL":"https://{host}:8482","KIRRAPLAY_BROWSE_ROOTS":"/srv:/home:/mnt","KIRRAPLAY_OIDC_ISSUER":"https://{host}:8768","KIRRAPLAY_OIDC_REDIRECT_URI":"https://{host}:8482/auth/oidc/callback","KIRRAPLAY_OIDC_CA_FILE":"/opt/kirranas/ca.pem"}},
  "kirrateam-vault":{"port":8222,"arches":{"x86_64":"amd64","aarch64":"arm64"},
@@ -6630,7 +6630,7 @@ def install_bundle_native_generic(bundle_id, job_id=None):
         subprocess.run(["docker","compose","-f",str(compose),"down"],capture_output=True,text=True,timeout=300)
     Path(f"/etc/systemd/system/{bundle_id}.service").write_text(unit)
     upd(80,f"Enabling {bundle_id}.service…")
-    r=subprocess.run(f"systemctl daemon-reload && systemctl enable --now {bundle_id}",shell=True,capture_output=True,text=True,timeout=300)
+    r=subprocess.run(f"systemctl daemon-reload && systemctl enable {bundle_id} && systemctl restart {bundle_id}",shell=True,capture_output=True,text=True,timeout=300)
     log+=(r.stdout+r.stderr).splitlines()[-10:]
     if r.returncode!=0: return {"ok":False,"message":f"{bundle_id}.service failed to start — journalctl -u {bundle_id} for detail.","log":log}
     upd(92,f"Waiting for {meta['name']} on port {spec['port']}…")
@@ -6709,7 +6709,7 @@ def install_bundle_native(bundle_id, job_id=None):
     Path("/etc/pam.d/kirranvr").write_text("auth required pam_unix.so\naccount required pam_unix.so\n")
     Path("/etc/systemd/system/kirranvr.service").write_text(unit)
     upd(75,"Enabling kirranvr.service…")
-    r=subprocess.run("systemctl daemon-reload && systemctl enable --now kirranvr",
+    r=subprocess.run("systemctl daemon-reload && systemctl enable kirranvr && systemctl restart kirranvr",
                      shell=True,capture_output=True,text=True,timeout=300)
     log += (r.stdout+r.stderr).splitlines()[-10:]
     if r.returncode!=0:
@@ -6731,6 +6731,22 @@ def install_bundle_native(bundle_id, job_id=None):
            "admin account — no KirraNAS login needed.")
     upd(100,"Done",msg)
     return {"ok":True,"message":msg,"log":log}
+
+# Bundles whose code ships inside KirraNAS (bind-mounted app.py/static):
+# a plain `compose up -d` after a KirraNAS update leaves the OLD
+# container running old code (Rasel hub12: KirraPlay stuck loading
+# rooms on pre-fix shell v2). Update = pull (best-effort, offline keeps
+# local image) + force-recreate; ./data and the adopted OIDC client
+# secret in the regenerated compose are preserved.
+EMBEDDED_CODE_BUNDLES={"kirraplaysuite","kirraphotos-app"}
+def _bundle_up_cmd(bundle_id, compose):
+    cmd=["docker","compose","-f",str(compose),"up","-d"]
+    if bundle_id=="kirranvr": cmd.append("--build")
+    if bundle_id in EMBEDDED_CODE_BUNDLES: cmd.append("--force-recreate")
+    return cmd
+def _bundle_pull_cmd(bundle_id, compose):
+    return ["docker","compose","-f",str(compose),"pull"]
+
 
 def install_bundle(bundle_id, job_id=None, mode="docker"):
     if bundle_id=="pikistudio":
@@ -6836,9 +6852,23 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
     rc=1
     try:
         # KirraNVR builds from its GitHub repo: --build on every install/
-        # reinstall so an old image (e.g. before the Quality dropdown)
-        # is replaced, not reused. Data/config volume is kept.
-        _up=["docker","compose","-f",str(compose),"up","-d"]+(["--build"] if bundle_id=="kirranvr" else [])
+        # reinstall so an old image is replaced, not reused. Embedded-code
+        # bundles (KirraPlay/KirraPhotos): pull + --force-recreate so a
+        # KirraNAS update actually replaces the running code; ./data and
+        # OIDC secret preserved. Pull is best-effort (offline: local image).
+        if bundle_id in EMBEDDED_CODE_BUNDLES:
+            upd(28,"Updating images (data and KirraNAS login preserved)…",
+                "$ docker compose pull")
+            try:
+                _pr=subprocess.run(_bundle_pull_cmd(bundle_id,compose),
+                    capture_output=True,text=True,timeout=900)
+                if _pr.returncode!=0:
+                    upd(30,"Image pull did not complete — continuing with local image…",
+                        ((_pr.stdout+_pr.stderr).splitlines() or ["pull failed"])[-1])
+            except Exception as _ex:
+                upd(30,"Image pull skipped — continuing with local image…",str(_ex)[:200])
+        _up=_bundle_up_cmd(bundle_id,compose)
+        upd(32,"Starting containers…","$ "+" ".join(_up))
         proc=subprocess.Popen(_up,
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                               text=True,bufsize=1)

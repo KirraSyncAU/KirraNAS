@@ -68,6 +68,7 @@
         <p id="setupError" class="error-text" role="alert"></p>
         <button class="btn btn-primary btn-block" type="submit" id="setupSubmit">Create admin &amp; continue</button>
       </form>
+      <button id="wizBackBtn" class="btn btn-ghost btn-block" type="button">Back to sign-in options</button>
     </div>
     <div id="wizStep2" hidden>
       <h1>2 · Add your music folder</h1>
@@ -96,6 +97,11 @@
     <h1>Sign in to KirraPlay Suite</h1>
     <p class="muted">KirraPlay · KirraMedia · KirraCast — your music, no subscription.</p>
     <a id="oidcBtn" class="btn btn-primary btn-block" href="/auth/oidc/login" hidden>Continue with KirraNAS SSO</a>
+    <div id="setupChoice" hidden>
+      <p class="or-line">first time here?</p>
+      <button id="setupBtn" class="btn btn-block" type="button">Run setup wizard — create app-only users</button>
+      <p class="muted">App-only users sign in to KirraPlay Suite only, separate from KirraNAS. You can still use KirraNAS SSO above any time.</p>
+    </div>
     <p id="oidcOr" class="or-line" hidden>or sign in with your KirraPlay Suite account</p>
     <form id="loginForm">
       <label>Username <input id="loginUsername" autocomplete="username" required></label>

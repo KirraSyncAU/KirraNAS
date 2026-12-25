@@ -1,7 +1,7 @@
 'use strict';
 /* KirraPlay Suite service worker: cache the app shell only.
    Never cache /api (live library, rooms, signed stream URLs) or /auth. */
-var CACHE = 'kirraplay-suite-shell-v2';
+var CACHE = 'kirraplay-suite-shell-v3';
 var SHELL = [
   './',
   './index.html',
@@ -47,7 +47,13 @@ self.addEventListener('fetch', function (event) {
         }
         return response;
       }).catch(function () { return cached; });
-      // Shell first for instant open, refreshed in the background.
+      // Network first for code/markup so updates land immediately
+      // (stale shell caused 'stuck loading' after an update, Rasel
+      // 26 Dec 2026); cache is the offline fallback.
+      if (/\.(html|js|css)$/.test(url.pathname) || url.pathname.endsWith('/')) {
+        return network.then(function (r) { return r || cached; })
+                      .catch(function () { return cached; });
+      }
       return cached || network;
     })
   );

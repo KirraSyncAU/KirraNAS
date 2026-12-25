@@ -1,5 +1,6 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPlay bundle update path fixed (Rasel hub12, 26 Dec): reinstall/update of embedded-code bundles (KirraPlay Suite, KirraPhotos) now pulls images (best-effort offline) and force-recreates containers so new code actually runs — plain `compose up -d` kept the pre-fix shell v2 container alive (stuck loading rooms). Embedded KirraPlay static synced to shell v3. Native update syncs static/ atomically (stale files removed, full GitHub fallback incl. static) and restarts the systemd service (enable --now did not restart a running service). Data folder and OIDC client secret preserved across updates.
 - KirraPhotos 0.2.0: Continue with KirraNAS now real OIDC SSO straight
   into the auto-found gallery (home/pools Pictures/Photos) — no own
   setup/login. Timeline/Albums/Search/Favourites/Folders/Places,
