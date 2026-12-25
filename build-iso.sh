@@ -202,6 +202,7 @@ REPO_DIR="${KIRRANAS_REPO_DIR:-/root/kirranas}"
 [ -d "$REPO_DIR" ] || REPO_DIR="$SCRIPT_DIR"
 cp -a "$REPO_DIR"/app.py "$REPO_DIR"/catalog.json "$REPO_DIR"/README.md "$REPO_DIR"/LICENSE "$REPO_DIR"/VERSION config/includes.chroot/opt/kirranas/
 cp -a "$REPO_DIR"/assets "$REPO_DIR"/scripts config/includes.chroot/opt/kirranas/
+mkdir -p config/includes.chroot/opt/kirranas/apps && cp -a "$REPO_DIR"/apps/kirraphotos-app config/includes.chroot/opt/kirranas/apps/ 2>/dev/null || true
 mkdir -p config/includes.chroot/opt/kirranas/docs && cp -a "$REPO_DIR"/docs/screenshot-*.svg config/includes.chroot/opt/kirranas/docs/ 2>/dev/null || true
 
 # live-build 3.0 runs config/hooks/*.chroot; newer live-build runs

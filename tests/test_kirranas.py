@@ -326,6 +326,35 @@ class KirraNVRTests(unittest.TestCase):
         compose = app.bundle_compose("kirranvr")
         self.assertIn("KirraNVR", compose); self.assertIn("network_mode: host", compose)
         self.assertIn("/etc/localtime:/etc/localtime:ro", compose)
+    def test_kirraphotos_own_app_bundle(self):
+        # Rasel 25 Dec: KirraPhotos Phase 1 own app integrated; 64-bit
+        # full, 32-bit limited viewer+archive with warning. PhotoPrism
+        # bundle kept as alternative (same id/data, renamed card).
+        b=next(x for x in app.BUNDLES if x["id"]=="kirraphotos-app")
+        self.assertEqual((b["name"],b["port"]),("KirraPhotos",8771))
+        self.assertIn("32-bit limited",b["description"])
+        self.assertIn("locked folder",b["description"])
+        alt=next(x for x in app.BUNDLES if x["id"]=="kirraphotos")
+        self.assertIn("PhotoPrism",alt["name"]); self.assertIn("alternative",alt["name"])
+        gate=app.gate_app("kirraphotos-app")
+        self.assertEqual((gate["port"],gate["scheme"],gate["backend_port"]),(8481,"https",8771))
+        self.assertEqual(gate["icon"],"image")
+        self.assertTrue(app.gate_url(gate,"nas","app").startswith("https://nas:8481"))
+        self.assertEqual(app.https_proxy_registry(cfg={})["kirraphotos-app"]["backends"],[8771])
+        modes=app.install_modes("kirraphotos-app")
+        self.assertTrue(modes["docker"]); self.assertEqual(modes["native"],"available")
+        self.assertIn("32-bit limited",modes["note"])
+        spec=app.NATIVE_SPECS["kirraphotos-app"]
+        self.assertEqual(spec["port"],8771)
+        for arch in ("x86_64","aarch64","i386","i686"):
+            self.assertIn(arch,spec["arches"],arch)  # native works 32-bit (limited)
+        compose=app.bundle_compose("kirraphotos-app")
+        self.assertIn("8771:8771",compose)
+        self.assertIn("./app.py:/opt/kirraphotos/app.py:ro",compose)
+        self.assertIn("/srv:/srv",compose); self.assertIn("/home:/home",compose)
+        shipped=Path(app.__file__).parent/"apps"/"kirraphotos-app"/"app.py"
+        self.assertTrue(shipped.exists())
+        self.assertIn("32-bit limited mode",shipped.read_text())
     def test_record_quality_ui(self):
         for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
             self.assertIn(tok, app.PAGE if hasattr(app,"PAGE") else open(app.__file__).read())
@@ -1540,7 +1569,7 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("KIRRANAS_INSTALL_NONINTERACTIVE", sh)
         self.assertIn('progress 100 "Done"', sh)
         self.assertIn("KIRRANAS_ROOT_BYTES", sh)
-        self.assertIn("Refusing: $DISK holds the live medium", sh)
+        self.assertIn("holds the live medium", sh)  # disk_problem() refusal
         self.assertIn("sudo kirranas-install",
                       (root / "scripts/kirranas-banner.sh").read_text())
 
