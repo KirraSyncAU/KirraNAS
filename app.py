@@ -2632,6 +2632,110 @@ def _service_info(name):
         info["health"] = "red"
     return info
 
+
+# --- SSH toggle + hardening (Settings, admin only) ---
+SSH_DROPIN = Path("/etc/ssh/sshd_config.d/60-kirranas.conf")
+
+def _ssh_unit():
+    for name in ("ssh", "sshd"):
+        try:
+            r = subprocess.run(["systemctl", "cat", name], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                return name
+        except Exception:
+            pass
+    return None
+
+def _sshd_effective():
+    """Effective sshd settings via sshd -T (authoritative), config parse fallback."""
+    out = {}
+    try:
+        r = subprocess.run(["/usr/sbin/sshd", "-T"], capture_output=True, text=True, timeout=10)
+        for line in r.stdout.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                out.setdefault(parts[0].lower(), parts[1].strip())
+    except Exception:
+        pass
+    return out
+
+def ssh_status():
+    if DEMO:
+        return {"installed": True, "unit": "ssh", "active": True, "enabled": True,
+                "port": 22, "permit_root_login": "prohibit-password",
+                "password_authentication": "yes", "demo": True}
+    unit = _ssh_unit()
+    eff = _sshd_effective()
+    active = enabled = False
+    if unit:
+        active = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=10).stdout.strip() == "active"
+        enabled = subprocess.run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=10).stdout.strip() in ("enabled", "static")
+    return {"installed": bool(unit), "unit": unit or "ssh", "active": active,
+            "enabled": enabled, "port": int(eff.get("port", "22") or 22),
+            "permit_root_login": eff.get("permitrootlogin", "unknown"),
+            "password_authentication": eff.get("passwordauthentication", "unknown"),
+            "kirranas_dropin": SSH_DROPIN.exists()}
+
+def _ssh_write_hardening(root_login, password_auth):
+    """Write KirraNAS sshd drop-in, validate with sshd -t, roll back on failure."""
+    SSH_DROPIN.parent.mkdir(parents=True, exist_ok=True)
+    old = SSH_DROPIN.read_text() if SSH_DROPIN.exists() else None
+    SSH_DROPIN.write_text(
+        "# Managed by KirraNAS Settings — SSH hardening. Edit via portal.\n"
+        f"PermitRootLogin {root_login}\n"
+        f"PasswordAuthentication {password_auth}\n"
+        "MaxAuthTries 3\nLoginGraceTime 30\n")
+    r = subprocess.run(["/usr/sbin/sshd", "-t"], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0:
+        if old is None:
+            SSH_DROPIN.unlink(missing_ok=True)
+        else:
+            SSH_DROPIN.write_text(old)
+        return False, (r.stderr or "sshd config invalid").strip()[-300:]
+    return True, ""
+
+def ssh_action(form, role="user"):
+    if not DEMO and role != "admin":
+        return {"ok": False, "error": "SSH settings are admin only"}
+    action = form.get("action", [""])[0]
+    if action not in ("enable", "disable", "harden"):
+        return {"ok": False, "error": "unknown SSH action"}
+    if DEMO:
+        return {"ok": True, "message": f"SSH {action} (demo — nothing changed)", "status": ssh_status()}
+    unit = _ssh_unit()
+    if action == "enable" and not unit:
+        r = subprocess.run(["apt-get", "install", "-y", "openssh-server"],
+                           capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"})
+        unit = _ssh_unit()
+        if not unit:
+            return {"ok": False, "error": "Could not install openssh-server: " + (r.stderr or r.stdout)[-300:]}
+    if not unit:
+        return {"ok": False, "error": "OpenSSH server is not installed"}
+    if action == "harden":
+        root_login = form.get("permit_root_login", ["prohibit-password"])[0]
+        password_auth = form.get("password_authentication", ["yes"])[0]
+        if root_login not in ("no", "prohibit-password", "yes"):
+            return {"ok": False, "error": "invalid PermitRootLogin"}
+        if password_auth not in ("yes", "no"):
+            return {"ok": False, "error": "invalid PasswordAuthentication"}
+        ok, err = _ssh_write_hardening(root_login, password_auth)
+        if not ok:
+            return {"ok": False, "error": "Hardening rejected, old config kept: " + err}
+        subprocess.run(["systemctl", "restart", unit], capture_output=True, text=True, timeout=60)
+        audit("ssh.harden", f"root={root_login} password={password_auth}")
+        warn = " Key-only login is ON — make sure your SSH key works before closing this session." if password_auth == "no" else ""
+        return {"ok": True, "message": "SSH hardening applied and sshd restarted." + warn, "status": ssh_status()}
+    verb = ["enable", "--now"] if action == "enable" else ["disable", "--now"]
+    r = subprocess.run(["systemctl"] + verb + [unit], capture_output=True, text=True, timeout=60)
+    audit("ssh." + action, unit)
+    if r.returncode != 0:
+        return {"ok": False, "error": (r.stderr or "systemctl failed").strip()[-300:], "status": ssh_status()}
+    msg = ("SSH is ON — connect with: ssh <user>@<this-nas> (LAN/Tailscale only; never port-forward SSH)."
+           if action == "enable" else
+           "SSH is OFF and will stay off at boot. Portal, shares and apps are unaffected.")
+    return {"ok": True, "message": msg, "status": ssh_status()}
+
 def services_list():
     if DEMO:
         return [{"name": n, "state": "active", "sub": "running", "health": "green",
@@ -9446,6 +9550,22 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p class=muted>{host} is replaced with this NAS address automatically.</p>
 <button>Save settings</button></form>
 
+<h3>🔐 SSH access</h3>
+<p class=muted>SSH gives a full terminal on this NAS — <b>admin only</b>. Keep it off unless you need it, use it on LAN/Tailscale only, and never port-forward it. Turning it off does not affect the portal, shares or apps.</p>
+<div id=sshBox><p class=muted>Loading SSH status…</p></div>
+<p><button type=button onclick="sshAct('enable')">Turn SSH on</button>
+<button type=button onclick="sshAct('disable')">Turn SSH off</button>
+<button type=button onclick="sshLoad()">Refresh</button></p>
+<p><label>Root login over SSH<br><select id=sshRoot>
+<option value="prohibit-password">Key only for root (recommended)</option>
+<option value="no">No root login at all</option>
+<option value="yes">Allow root password login (not recommended)</option></select></label></p>
+<p><label>Password login for users<br><select id=sshPw>
+<option value="yes">Passwords allowed</option>
+<option value="no">Key only — no passwords (test your key first!)</option></select></label></p>
+<p><button type=button onclick="sshHarden()">Apply SSH hardening</button></p>
+<div id=sshMsg></div>
+
 <h3>🌐 Remote Access wizard</h3>
 <p class=muted>Reach this NAS safely from anywhere — for every user once an admin sets it up. Recommended order: <b>1 Tailscale</b> (private, no open ports) → <b>2 Cloudflare Tunnel</b> (your own hostname) → <b>3 Real SSL</b>. Port forwarding is last resort.</p>
 <p class=muted>📖 <a href="https://github.com/KirraSyncAU/KirraNAS/blob/main/docs/REMOTE-ACCESS.md" target=_blank style="color:#e8b64c">Remote Access user guide ↗</a> — step-by-step for Tailscale, Cloudflare Tunnel, real SSL, DDNS warning and troubleshooting. Status below is visible to all signed-in users; install/connect/certificate changes are <b>admin only</b>.</p>
@@ -9940,7 +10060,7 @@ if(q('#dockerInfo'))initDocker(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#raBox'))raLoad();
-if(q('#settingsForm'))q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};}
+if(q('#settingsForm')){q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};sshLoad();}}
 
 const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
 
@@ -10033,6 +10153,26 @@ async function initNetwork(root){const q=s=>root.querySelector(s);
   if(await kirraConfirm('Apply static IP?','Set '+d.interface+' to '+d.address+'. This session will disconnect — reconnect at the new address on port 8768. Make sure no other device uses this address.','Apply static IP',false,'🌐')){const r=await post('/api/network',d);q('#netMsg').textContent=r.message||r.error||'Applied';}};
  q('#dhcpBtn').onclick=async()=>{const iface=q('#staticForm').interface.value;
   const r=await post('/api/network',{action:'dhcp',interface:iface});q('#netMsg').textContent=r.message||r.error||'DHCP applied';};}
+
+async function sshLoad(){const b=document.querySelector('#sshBox');if(!b)return;
+ try{const s=await(await fetch('/api/ssh')).json();
+  b.innerHTML='<p>SSH: <b>'+(s.active?'🟢 ON':'🔴 OFF')+'</b>'+(s.installed?'':' (not installed — Turn on installs it)')+
+   ' · at boot: '+(s.enabled?'yes':'no')+' · port '+s.port+
+   '<br><span class=muted>Root login: '+s.permit_root_login+' · Password login: '+s.password_authentication+'</span></p>';
+  const r=document.querySelector('#sshRoot'),p=document.querySelector('#sshPw');
+  if(r&&['no','prohibit-password','yes'].includes(s.permit_root_login))r.value=s.permit_root_login;
+  if(p&&['yes','no'].includes(s.password_authentication))p.value=s.password_authentication;
+ }catch(e){b.innerHTML='<p class=muted>Could not load SSH status.</p>';}}
+async function sshAct(action){const m=document.querySelector('#sshMsg');
+ if(action==='disable'&&!await kirraConfirm('Turn SSH off?','SSH stops now and stays off at boot. Portal, shares and apps keep working.','Turn SSH off',true,'🔐'))return;
+ if(m)m.textContent='Working…';const r=await post('/api/ssh',{action});
+ if(m)m.textContent=r.message||r.error||'';sshLoad();}
+async function sshHarden(){const m=document.querySelector('#sshMsg');
+ const pw=document.querySelector('#sshPw').value,root=document.querySelector('#sshRoot').value;
+ if(pw==='no'&&!await kirraConfirm('Key-only SSH login?','Passwords will stop working over SSH. Only continue if your SSH key already works — otherwise you can lock yourself out of SSH (portal still works).','Apply key-only',true,'🔑'))return;
+ if(m)m.textContent='Applying…';
+ const r=await post('/api/ssh',{action:'harden',permit_root_login:root,password_authentication:pw});
+ if(m)m.textContent=r.message||r.error||'';sshLoad();}
 async function initServices(root){const q=s=>root.querySelector(s);let all=[];
  async function load(){q('#svcMsg').textContent='Loading services…';
   all=await(await fetch('/api/services')).json();render();
@@ -11977,6 +12117,8 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(remote_access_status((self.session() or {}).get("role","admin" if DEMO else "user")))
         elif path == "/api/services":
             self.send_json(services_list())
+        elif path == "/api/ssh":
+            self.send_json(ssh_status())
         elif path == "/api/cron":
             self.send_json(cron_list())
         elif path == "/api/docker":
@@ -12296,7 +12438,14 @@ management, and NAS mounts are not visible to those users.</p>
         if path == "/api/acl": return self.send_json(acl_action(form))
         if path == "/api/network": return self.send_json(network_action(form))
         if path == "/api/remote-access": return self.send_json(remote_access_action(form,(self.session() or {}).get("role","admin" if DEMO else "user")))
-        if path == "/api/services": return self.send_json(service_action(form))
+        if path == "/api/ssh":
+            sess=self.session() or {}
+            return self.send_json(ssh_action(form, role="admin" if DEMO else sess.get("role","user")))
+        if path == "/api/services":
+            sess=self.session() or {}
+            if not DEMO and sess.get("role")!="admin":
+                return self.send_json({"ok":False,"error":"Service changes are admin only"},403)
+            return self.send_json(service_action(form))
         if path == "/api/cron": return self.send_json(cron_action(form))
         if path == "/api/logs": return self.send_json(logs_view(form))
         if path == "/api/docker": return self.send_json(docker_action(form))
@@ -12402,6 +12551,9 @@ management, and NAS mounts are not visible to those users.</p>
                 return self.send_json({"ok": False, "error": "Storage changes are admin only"}, 403)
             return self.send_json(pool_mount_action(parts[2], parts[3]))
         if path == "/api/settings":
+            sess=self.session() or {}
+            if not DEMO and sess.get("role")!="admin":
+                return self.send_json({"ok":False,"error":"Settings are admin only"},403)
             cfg = config(); cfg["system_links"] = {k: form.get(k, [""])[0].strip() for k in ("webmin", "cosmos", "casaos")}
             new_port=form.get("kirranas_port",["8768"])[0].strip()
             msg="Settings saved."

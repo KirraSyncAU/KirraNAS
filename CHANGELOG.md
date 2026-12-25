@@ -1,5 +1,12 @@
 # KirraNAS OS changelog
 ## Unreleased
+- SSH toggle + hardening in Settings (admin only): live status
+  (on/off, at boot, port, root/password login from sshd -T),
+  Turn SSH on/off (installs openssh-server if missing, persists
+  at boot), hardening drop-in 60-kirranas.conf (PermitRootLogin,
+  PasswordAuthentication, MaxAuthTries 3) validated with sshd -t
+  and rolled back on failure; key-only warns first. Settings and
+  Services changes are now admin-gated server-side too.
 - File Browser ⋯/tick-box/bottom bar (Rasel): every file/folder card
   has a tick-box and ⋯ menu (right-click too) — Open in KirraNAS,
   Open in new tab, Download, KirraPhotos/KirraOffice, Rename, Select,

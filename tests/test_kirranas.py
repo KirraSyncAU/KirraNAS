@@ -2139,3 +2139,21 @@ class FileManagerSelectTests(unittest.TestCase):
         fm = src[src.index("async function initFiles"):src.index("function filterApps")]
         self.assertNotIn("data-ren", fm)
         self.assertNotIn("data-del", fm)
+
+class SshToggleTests(unittest.TestCase):
+    def test_ssh_admin_only_and_ui(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        self.assertIn("def ssh_status()", src)
+        self.assertIn("def ssh_action(form", src)
+        self.assertIn("SSH settings are admin only", src)
+        self.assertIn("Settings are admin only", src)
+        self.assertIn("Service changes are admin only", src)
+        self.assertIn("60-kirranas.conf", src)
+        self.assertIn('"/usr/sbin/sshd", "-t"', src)
+        self.assertIn("Turn SSH on", src)
+        self.assertIn("sshHarden", src)
+        # non-admin refused without touching system (DEMO off in test import)
+        r = app.ssh_action({"action": ["disable"]}, role="user")
+        self.assertFalse(r["ok"])
+        r = app.ssh_action({"action": ["bogus"]}, role="admin")
+        self.assertFalse(r["ok"])
