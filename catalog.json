@@ -670,67 +670,6 @@
         "docker"
       ],
       "native_status": "docker-only"
-    },
-    {
-      "id": "kirraencode",
-      "name": "KirraEncode",
-      "category": "Kirra Built-in",
-      "description": "Kirra built-in: safe multi-box x265 encoding, originals untouched, workers split by folder.",
-      "image": "python:3.12-alpine",
-      "port": 8765,
-      "container_port": 8765,
-      "volumes": [],
-      "builtin": true,
-      "command": "python3 app.py",
-      "website": "https://github.com/raslmahmud/kirraencode",
-      "logo_url": "",
-      "sso": false,
-      "install_modes": [
-        "docker"
-      ],
-      "native_status": "docker-only"
-    },
-    {
-      "id": "kirrabackup",
-      "name": "KirraBackup",
-      "category": "Kirra Built-in",
-      "description": "Kirra built-in: scheduled rclone backup (incremental/full/mirror) with Immich preset and restore.",
-      "image": "python:3.12-alpine",
-      "port": 8766,
-      "container_port": 8766,
-      "volumes": [],
-      "builtin": true,
-      "command": "python3 app.py",
-      "website": "https://github.com/KirraSyncAU/kirrabackup",
-      "logo_url": "",
-      "sso": false,
-      "install_modes": [
-        "docker"
-      ],
-      "native_status": "docker-only"
-    },
-    {
-      "id": "kirrawatch",
-      "name": "KirraWatch",
-      "category": "Kirra Built-in",
-      "description": "Kirra built-in: firewall log dashboard for UDM/Sophos syslog with alerts and optional Wazuh.",
-      "image": "python:3.12-alpine",
-      "port": 8767,
-      "container_port": 8767,
-      "volumes": [],
-      "builtin": true,
-      "command": "python3 app.py",
-      "extra_ports": [
-        "5514:5514/udp",
-        "5514:5514/tcp"
-      ],
-      "website": "https://github.com/KirraSyncAU/KirraWatch",
-      "logo_url": "",
-      "sso": false,
-      "install_modes": [
-        "docker"
-      ],
-      "native_status": "docker-only"
     }
   ]
 }

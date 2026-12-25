@@ -5754,6 +5754,31 @@ def bundle_compose(bundle_id):
     command: ["python3","/opt/kirraplaysuite/app.py","--port","{_port}","--mode","{_mode}"]
     restart: unless-stopped
 """
+
+    if bundle_id in ("kirraencode","kirrabackup","kirrawatch"):
+        # KirraEncode/KirraBackup/KirraWatch (Rasel 26 Dec 2026 install
+        # fail): these were catalog entries running `python3 app.py`
+        # in a bare python image with NO code mounted, so install
+        # could never work. Now real bundles: app.py ships inside
+        # KirraNAS (apps/<id>/app.py) and is bind-mounted, data in
+        # ./data, pools/homes/mounts visible, gate + HTTPS proxy.
+        _spec={"kirraencode":(8765,"ffmpeg","--port 8765 --home /opt/kirraencode-data"),
+               "kirrabackup":(8766,"rclone openssh-client",
+                               "--config /opt/kirrabackup-data/config.json --port 8766"),
+               "kirrawatch":(8767,"","--config /opt/kirrawatch-data/config.json --port 8767")}[bundle_id]
+        _port,_pkgs,_args=_spec
+        _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
+        _install=(f"command -v {_pkgs.split()[0]} >/dev/null || "
+                  f"(apt-get update -qq && apt-get install -y -qq {_pkgs}) || true; "
+                  if _pkgs else "")
+        return f"""services:
+  {bundle_id}:
+    image: python:3.12-slim
+{_extra}    environment: ["KIRRAENCODE_HOME=/opt/kirraencode-data"]
+    volumes: ["./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro","/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"]
+    command: ["sh","-c","{_install}exec python3 /opt/{bundle_id}/app.py {_args}"]
+    restart: unless-stopped
+"""
     if bundle_id=="kirranvr":
         host=lan_ip()
         # /etc/localtime mount: segment filenames/schedule use NAS local
@@ -5795,6 +5820,9 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"urbackup","name":"UrBackup (PC image+file backup)","port":55414,"description":"Upstream UrBackup (AGPL), credited: client/server file and whole-disk image backup for Windows/Linux/macOS PCs. Gate front door; create admin first open."},
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
+{"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
+{"id":"kirrabackup","name":"KirraBackup","port":8766,"description":"Scheduled rclone backup (incremental/full/mirror) with Immich preset and restore; pools, homes and mounts visible. Docker or native (rclone included); open via gatekeeper, HTTPS on 8478. The in-portal KirraBackup & Sync module stays too."},
+{"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Firewall log dashboard for UDM/Sophos syslog (UDP+TCP 5514) with alerts and optional Wazuh. Docker or native; open via gatekeeper, HTTPS on 8479."},
 {"id":"cosmos","name":"Cosmos Cloud (advanced)","port":8444,"description":"Advanced/optional alternative panel with app store and reverse proxy. Cosmos is its own identity provider, so it uses its own login (use the same username/password as KirraNAS); open it at the NAS LAN IP it was set up with."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
@@ -5805,6 +5833,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 KIRRA_BUNDLE_IDS = ("kirraoffice", "nextcloud-onlyoffice",
                     "kirraphotos-app", "kirraplay", "kirramedia",
                     "kirracast", "kirraplaysuite", "kirranvr",
+                    "kirraencode", "kirrabackup", "kirrawatch",
                     "kirrateam-vault", "pikistudio")
 DEFAULT_INSTALLED_BUNDLES = ("kirraoffice",)  # KirraOffice, not KirraCloud
 def is_kirra_app(a):
@@ -5851,6 +5880,9 @@ NATIVE_SUPPORT={
  "immich":{"status":"docker-only","note":"Multi-service (DB/redis/ML); Docker only."},
  "dockhand":{"status":"docker-only","note":"Manages Docker itself; Docker only."},
  "cosmos":{"status":"docker-only","note":"Manages Docker itself; Docker only."},
+ "kirraencode":{"status":"available","note":"Native Python + ffmpeg systemd service; works on 32-bit (encoding slower)."},
+ "kirrabackup":{"status":"available","note":"Native Python + rclone systemd service; works on 32-bit."},
+ "kirrawatch":{"status":"available","note":"Native Python systemd service; works on 32-bit."},
  "pikistudio":{"status":"builtin","note":"Built into KirraNAS — zero setup, no Docker, works on 32-bit. Render engine built in by default; native/Docker service optional."}}
 def install_modes(bundle_id):
     """{'docker':bool,'native':'available|planned|docker-only|builtin','note':str}"""
@@ -7055,6 +7087,18 @@ NATIVE_SPECS={
    "apt":"apache2 libapache2-mod-php php php-gd php-mysql php-curl php-mbstring php-intl php-gmp php-bcmath php-imagick php-xml php-zip curl tar unzip sqlite3 php-sqlite3",
    "script":"mkdir -p /var/www/nextcloud {home} && (curl -fsSL https://download.nextcloud.com/server/releases/latest.tar.bz2 | tar -xj -C /var/www --strip-components=1 nextcloud 2>/dev/null || (curl -fsSL https://download.nextcloud.com/server/releases/latest.zip -o /tmp/nc.zip && unzip -qo /tmp/nc.zip -d /var/www)) && chown -R www-data:www-data /var/www/nextcloud {home} && a2enmod rewrite headers env dir mime setenvif ssl || true; printf 'Listen 8080\\n<VirtualHost *:8080>\\n DocumentRoot /var/www/nextcloud\\n <Directory /var/www/nextcloud>\\n  Require all granted\\n  AllowOverride All\\n </Directory>\\n</VirtualHost>\\n' > /etc/apache2/conf-available/kirracloud.conf && a2enconf kirracloud || true",
    "exec":"/usr/sbin/apache2ctl -D FOREGROUND","env":{}},
+ "kirraencode":{"port":8765,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"ca-certificates curl python3 ffmpeg",
+   "script":"mkdir -p /opt/kirraencode && (cp /opt/kirranas/apps/kirraencode/app.py /opt/kirraencode/app.py 2>/dev/null || cp apps/kirraencode/app.py /opt/kirraencode/app.py)",
+   "exec":"/usr/bin/python3 /opt/kirraencode/app.py --port 8765 --home {home}","env":{"KIRRAENCODE_HOME":"{home}"}},
+ "kirrabackup":{"port":8766,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"ca-certificates curl python3 rclone openssh-client",
+   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py)",
+   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{}},
+ "kirrawatch":{"port":8767,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"ca-certificates curl python3",
+   "script":"mkdir -p /opt/kirrawatch && (cp /opt/kirranas/apps/kirrawatch/app.py /opt/kirrawatch/app.py 2>/dev/null || cp apps/kirrawatch/app.py /opt/kirrawatch/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraWatch/main/app.py -o /opt/kirrawatch/app.py)",
+   "exec":"/usr/bin/python3 /opt/kirrawatch/app.py --config {home}/config.json --port 8767","env":{}},
 }
 for _bid,(_mode,_port,_https) in KIRRAPLAY_APPS.items():
     if _bid not in NATIVE_SPECS:
@@ -7250,7 +7294,7 @@ def install_bundle_native(bundle_id, job_id=None):
 # rooms on pre-fix shell v2). Update = pull (best-effort, offline keeps
 # local image) + force-recreate; ./data and the adopted OIDC client
 # secret in the regenerated compose are preserved.
-EMBEDDED_CODE_BUNDLES={"kirraplaysuite","kirraplay","kirramedia","kirracast","kirraphotos-app"}
+EMBEDDED_CODE_BUNDLES={"kirraplaysuite","kirraplay","kirramedia","kirracast","kirraphotos-app","kirraencode","kirrabackup","kirrawatch"}
 def _bundle_up_cmd(bundle_id, compose):
     cmd=["docker","compose","-f",str(compose),"up","-d"]
     if bundle_id=="kirranvr": cmd.append("--build")
@@ -7292,6 +7336,14 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         if (_src/"static").exists():
             shutil.copytree(_src/"static",folder/"static",dirs_exist_ok=True)
     compose=folder/"docker-compose.yml"; compose.write_text(text)
+    if bundle_id in ("kirraencode","kirrabackup","kirrawatch"):
+        # Compose mounts ./app.py shipped inside KirraNAS; copy it into
+        # the bundle folder so the container never mounts an empty dir.
+        _shipped=APPS_DIR/bundle_id/"app.py"
+        if not _shipped.exists():
+            return {"ok":False,"error":f"{bundle_id} app files are missing from this KirraNAS install (apps/{bundle_id}/app.py). Update/reinstall KirraNAS, then try again."}
+        if _shipped.resolve() != (folder/"app.py").resolve():
+            shutil.copy2(_shipped,folder/"app.py")
     if bundle_id=="kirraphotos-app":
         # Compose mounts ./app.py (shipped inside KirraNAS); if an older
         # install folder lost it, restore from the shipped copy so the

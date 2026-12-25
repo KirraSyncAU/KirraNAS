@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraEncode/KirraBackup/KirraWatch install fix (Rasel 26 Dec):
+  they were catalog entries running `python3 app.py` in a bare
+  python image with no code mounted, so install always failed.
+  Now real Default-section bundles with app.py shipped inside
+  KirraNAS (apps/kirraencode|kirrabackup|kirrawatch), Docker or
+  native (ffmpeg/rclone included), Gatekeeper + HTTPS
+  8477/8478/8479, data preserved, auto-refresh on update.
+  KirraEncode 0.1.0: x265 queue, browse-and-select folders,
+  originals untouched. Separate KirraPlay/KirraMedia/KirraCast
+  + Suite confirmed visible in Default (previous entry).
 - KirraPlay bundle refresh v0.5.0 + separate default apps (Rasel
   26 Dec): embedded engine synced to KirraPlaySuite 0.5.0 (video,
   KirraMedia poster-wall library, TV casting, standalone modes);

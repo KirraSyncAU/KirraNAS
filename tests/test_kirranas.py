@@ -615,6 +615,33 @@ class KirraNVRTests(unittest.TestCase):
                  app.start_bundle_install,app.is_live_mode,app.audit)=old
         src=Path(app.__file__).read_text()
         self.assertIn("ensure_embedded_bundles_current()",src)
+    def test_kirraencode_backup_watch_real_bundles(self):
+        # Rasel 26 Dec: install failed — catalog ran python3 app.py
+        # with no code mounted. Now embedded bundles, not catalog.
+        default,_other=app.app_store_bundle_sections()
+        ids=[b["id"] for b in default]
+        for bid,port,https in (("kirraencode",8765,8477),
+                               ("kirrabackup",8766,8478),
+                               ("kirrawatch",8767,8479)):
+            self.assertIn(bid,ids)
+            self.assertNotIn(bid,[a["id"] for a in app.CATALOG])
+            c=app.bundle_compose(bid)
+            self.assertIn(f"./app.py:/opt/{bid}/app.py:ro",c)
+            self.assertIn(f'"{port}:{port}"',c)
+            self.assertTrue(app.native_available(bid))
+            self.assertIn(bid,app.NATIVE_SPECS)
+            self.assertIn(bid,app.EMBEDDED_CODE_BUNDLES)
+            gate=app.gate_app(bid)
+            self.assertEqual((gate["port"],gate["scheme"]),(https,"https"))
+            import os
+            shipped=os.path.join(os.path.dirname(app.__file__),
+                                 "apps",bid,"app.py")
+            self.assertTrue(os.path.isfile(shipped),shipped)
+        # separate Play apps + Suite visible in Default, in order
+        play=[i for i in ids if i.startswith("kirraplay") or
+              i in ("kirramedia","kirracast")]
+        self.assertEqual(play,["kirraplay","kirramedia","kirracast",
+                               "kirraplaysuite"])
     def test_app_store_default_only_kirra_apps(self):
         # Rasel 26 Dec: Default section only Kirra apps, KirraOffice
         # first; others are normal apps. KirraOffice standalone
