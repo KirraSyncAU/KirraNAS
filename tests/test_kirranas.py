@@ -140,6 +140,20 @@ class PoolPlanTests(unittest.TestCase):
             app.DEMO = False
 
 
+    def test_file_manager_photo_viewer_arrows_keyboard_swipe(self):
+        # Rasel 25 Dec: photos from File Manager open in KirraPhotos
+        # viewer with prev/next arrows, keyboard and swipe.
+        src=(Path(__file__).parent.parent/"app.py").read_text()
+        for needle in ("openPhotoViewer","pvArrowL","pvArrowR","ArrowLeft",
+                       "ArrowRight","touchstart","touchend","mediaList",
+                       "data-photo","/gate/kirraphotos-app","KirraPhotos viewer"):
+            self.assertIn(needle,src,needle)
+        # images no longer fall through to the plain iframe viewer
+        self.assertIn("['pdf','mp3']",src)
+        embedded=(Path(__file__).parent.parent/"apps/kirraphotos-app/app.py").read_text()
+        for needle in ("kpViewer","kpPrev","kpNext","ArrowLeft","touchend","openViewer"):
+            self.assertIn(needle,embedded,needle)
+
 if __name__ == "__main__":
     unittest.main()
 

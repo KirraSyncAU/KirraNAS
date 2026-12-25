@@ -10078,7 +10078,7 @@ function pickBackup(inputId,title){
 }
 window.pickBackup=pickBackup;
 async function initFiles(root){
- const q=s=>root.querySelector(s); let cur='/srv', parent=null;
+ const q=s=>root.querySelector(s); let cur='/srv', parent=null, mediaList=[];
  function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
  async function go(path){
   const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
@@ -10092,6 +10092,7 @@ async function initFiles(root){
    return {jpg:'🖼️',jpeg:'🖼️',png:'🖼️',gif:'🖼️',webp:'🖼️',mp4:'🎬',mkv:'🎬',mov:'🎬',
     mp3:'🎵',flac:'🎵',wav:'🎵',pdf:'📕',doc:'📘',docx:'📘',xls:'📗',xlsx:'📗',
     zip:'🗜️',tar:'🗜️',gz:'🗜️',iso:'💿',txt:'📝',md:'📝'}[e]||'📄';};
+  mediaList=r.entries.filter(en=>!en.dir&&['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'].includes(en.name.split('.').pop().toLowerCase())).map(en=>(cur==='/'?'':cur)+'/'+en.name);
   q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
    const full=(cur==='/'?'':cur)+'/'+en.name;
    return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}">`+
@@ -10099,6 +10100,8 @@ async function initFiles(root){
    `<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div>`+
    `<div style="margin-top:6px">`+
    (en.dir?'':`<a class=ghost href="/api/files/download?path=${encodeURIComponent(full)}">⬇</a> `)+
+   (!en.dir&&['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'].includes(en.name.split('.').pop().toLowerCase())
+     ?`<button class=ghost data-photo="${esc(full)}" title="Open in KirraPhotos viewer (‹ › arrows, keyboard, swipe)">📷</button> `:'')+
    (!en.dir&&['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp','pdf'].includes(en.name.split('.').pop().toLowerCase())
      ?`<button class=ghost data-office="${esc(full)}" title="Open in KirraOffice (OnlyOffice, KirraNAS SSO)">📘</button> `:'')+
    `<button class=ghost data-ren="${esc(full)}">✏️</button> `+
@@ -10106,8 +10109,9 @@ async function initFiles(root){
    ||'<p class=muted>Empty folder</p>')+'</div>';
   root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{if(e.target.closest('button,a'))return;go(a.dataset.go);});
   root.querySelectorAll('[data-open]').forEach(a=>a.onclick=e=>{
-   if(e.target.closest('button,a'))return;openFile(a.dataset.open);});
+   if(e.target.closest('button,a'))return;openFile(a.dataset.open,mediaList);});
   root.querySelectorAll('[data-office]').forEach(b=>b.onclick=()=>openOffice(b.dataset.office));
+  root.querySelectorAll('[data-photo]').forEach(b=>b.onclick=()=>openPhotoViewer(b.dataset.photo,mediaList));
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
    if(await kirraConfirm('Delete this item?',b.dataset.del+' will be permanently deleted. This cannot be undone.','Delete',true,'🗑️')){
     await post('/api/files',{action:'delete',path:b.dataset.del});go(cur);}});
@@ -10280,8 +10284,82 @@ async function openOffice(path,mode){
  }
 }
 window.openOffice=openOffice;
-async function openFile(path){
+// --- KirraPhotos viewer from File Manager (Rasel 25 Dec 2026) ---
+// Clicking a photo/video opens this viewer (not a plain iframe): big
+// ‹ › arrows, keyboard Left/Right/Home/End/Esc, touch swipe, counter,
+// download, browser-tab and Open KirraPhotos app (gate) buttons. The
+// sibling list is every photo/video in the same folder, in folder order.
+const PHOTO_EXTS=['jpg','jpeg','png','gif','webp','bmp','svg','avif'];
+const VIDEO_EXTS=['mp4','webm','mov','mkv'];
+async function openPhotoViewer(path,siblings){
+ let list=(siblings&&siblings.length)?siblings.slice():[path];
+ if(list.length<2){ // opened without folder context: fetch siblings
+  try{const parent=path.split('/').slice(0,-1).join('/')||'/';
+   const r=await(await fetch('/api/files?path='+encodeURIComponent(parent))).json();
+   const found=(r.entries||[]).filter(en=>!en.dir&&[...PHOTO_EXTS,...VIDEO_EXTS].includes(en.name.split('.').pop().toLowerCase()))
+     .map(en=>(parent==='/'?'':parent)+'/'+en.name);
+   if(found.includes(path))list=found;}catch(e){}}
+ let idx=Math.max(0,list.indexOf(path));
+ const win=makeWin('kirraphotos-viewer','📷 KirraPhotos viewer',1100,780);win.classList.add('max');
+ const body=win.querySelector('.winbody');body.style.padding='0';body.style.background='#0b0714';
+ body.innerHTML='<div class=btnrow style="padding:8px 10px;color:#fff">'
+  +'<b id=pvName></b><span class=muted id=pvCount></span>'
+  +'<button class=ghost id=pvPrev title="Previous (Left arrow)">‹ Prev</button>'
+  +'<button class=ghost id=pvNext title="Next (Right arrow)">Next ›</button>'
+  +'<a class=ghost id=pvDl>⬇ Download</a>'
+  +'<button class=ghost id=pvTab title="Open this file in a browser tab">↗ Tab</button>'
+  +'<button class=ghost id=pvApp title="Open the KirraPhotos app through the KirraNAS gatekeeper">📷 KirraPhotos app ↗</button>'
+  +'<span class=muted>‹ › arrows · ← → keys · swipe on phone</span></div>'
+  +'<div id=pvStage style="position:relative;height:calc(100% - 54px);display:grid;place-items:center;overflow:hidden;touch-action:pan-y">'
+  +'<button id=pvArrowL aria-label="Previous photo" title="Previous (Left arrow)" style="position:absolute;left:10px;top:50%;transform:translateY(-50%);z-index:2;font-size:44px;line-height:1;padding:10px 18px;border-radius:50%;background:rgba(20,12,40,.75);color:#fff;border:1px solid #7c5cff;cursor:pointer">‹</button>'
+  +'<div id=pvMedia style="max-width:100%;max-height:100%;display:grid;place-items:center"></div>'
+  +'<button id=pvArrowR aria-label="Next photo" title="Next (Right arrow)" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);z-index:2;font-size:44px;line-height:1;padding:10px 18px;border-radius:50%;background:rgba(20,12,40,.75);color:#fff;border:1px solid #7c5cff;cursor:pointer">›</button>'
+  +'</div>';
+ const q=sel=>body.querySelector(sel);
+ function show(){
+  const cur=list[idx],name=cur.split('/').pop(),ext=name.split('.').pop().toLowerCase();
+  const url='/api/files/view?path='+encodeURIComponent(cur);
+  q('#pvName').textContent=name;
+  q('#pvCount').textContent=(idx+1)+' / '+list.length;
+  q('#pvDl').href='/api/files/download?path='+encodeURIComponent(cur);
+  win.querySelector('.titlebar b').textContent='📷 KirraPhotos — '+name;
+  q('#pvMedia').innerHTML=VIDEO_EXTS.includes(ext)
+   ?'<video src="'+url+'" controls autoplay style="max-width:100%;max-height:calc(100vh - 190px)"></video>'
+   :'<img src="'+url+'" alt="'+esc(name)+'" style="max-width:100%;max-height:calc(100vh - 190px);object-fit:contain">';
+  const multi=list.length>1;
+  q('#pvArrowL').style.display=multi?'':'none';q('#pvArrowR').style.display=multi?'':'none';
+  q('#pvPrev').disabled=q('#pvNext').disabled=!multi;
+  // preload neighbours so arrows feel instant
+  [idx-1,idx+1].forEach(i=>{const n=list[(i+list.length)%list.length];
+   if(n&&PHOTO_EXTS.includes(n.split('.').pop().toLowerCase()))
+    new Image().src='/api/files/view?path='+encodeURIComponent(n);});
+ }
+ function step(d){idx=(idx+d+list.length)%list.length;show();}
+ q('#pvPrev').onclick=q('#pvArrowL').onclick=()=>step(-1);
+ q('#pvNext').onclick=q('#pvArrowR').onclick=()=>step(1);
+ q('#pvTab').onclick=()=>window.open('/api/files/view?path='+encodeURIComponent(list[idx]),'_blank');
+ q('#pvApp').onclick=()=>window.open('/gate/kirraphotos-app','_blank');
+ function onKey(e){
+  if(!document.body.contains(win)){document.removeEventListener('keydown',onKey);return;}
+  if(e.key==='ArrowLeft'){e.preventDefault();step(-1);}
+  else if(e.key==='ArrowRight'){e.preventDefault();step(1);}
+  else if(e.key==='Home'){idx=0;show();}
+  else if(e.key==='End'){idx=list.length-1;show();}
+  else if(e.key==='Escape'){win.remove();delete wins['kirraphotos-viewer'];renderTasks();
+   document.removeEventListener('keydown',onKey);}}
+ document.addEventListener('keydown',onKey);
+ let tx=null,ty=null;
+ const stage=q('#pvStage');
+ stage.addEventListener('touchstart',e=>{tx=e.touches[0].clientX;ty=e.touches[0].clientY;},{passive:true});
+ stage.addEventListener('touchend',e=>{
+  if(tx===null)return;const dx=e.changedTouches[0].clientX-tx,dy=e.changedTouches[0].clientY-ty;
+  tx=ty=null;if(Math.abs(dx)>40&&Math.abs(dx)>Math.abs(dy))step(dx<0?1:-1);},{passive:true});
+ show();focusWin('kirraphotos-viewer');
+}
+window.openPhotoViewer=openPhotoViewer;
+async function openFile(path,siblings){
  const name=path.split('/').pop(), ext=name.split('.').pop().toLowerCase();
+ if([...PHOTO_EXTS,...VIDEO_EXTS].includes(ext)){openPhotoViewer(path,siblings);return;}
  if(['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp'].includes(ext)){
   const win=makeWin('file-'+path,'📘 '+name,640,420);
   const body=win.querySelector('.winbody');
@@ -10314,7 +10392,7 @@ async function openFile(path){
   body.querySelector('#feText').value=await(await fetch(url)).text();
   body.querySelector('#feSave').onclick=()=>post('/api/files/save',
    {path:path,content:body.querySelector('#feText').value});
- } else if(['pdf','jpg','jpeg','png','gif','webp','mp4','mp3'].includes(ext)){
+ } else if(['pdf','mp3'].includes(ext)){
   body.innerHTML='<iframe src="'+url+'" style="width:100%;height:100%;border:0;background:#fff"></iframe>';
  } else {
   body.style.padding='18px';

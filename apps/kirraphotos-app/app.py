@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 LOCKED_EXT = ".kplock"
@@ -238,6 +238,64 @@ input{padding:9px;border-radius:8px;border:1px solid #444;background:#11142e;col
 .box{max-width:460px;margin:40px auto;background:#1c2147;padding:24px;border-radius:14px}
 .tabs a{color:#cfd3ff;margin-right:14px}.msg{padding:10px 20px;color:#9fe8b1}
 .err{padding:10px 20px;color:#ff9a9a}footer{padding:18px 20px;color:#9aa;font-size:13px}
+.card img{cursor:zoom-in}
+#kpViewer{position:fixed;inset:0;background:rgba(5,3,14,.96);z-index:50;display:none;place-items:center}
+#kpViewer.open{display:grid}
+#kpViewer img,#kpViewer video{max-width:96vw;max-height:86vh;object-fit:contain}
+.kpArrow{position:absolute;top:50%;transform:translateY(-50%);font-size:44px;line-height:1;
+ padding:10px 18px;border-radius:50%;background:rgba(20,12,40,.8);border:1px solid #7c5cff;z-index:2}
+#kpPrev{left:12px}#kpNext{right:12px}
+#kpBar{position:absolute;top:0;left:0;right:0;display:flex;gap:10px;align-items:center;
+ padding:12px 16px;color:#fff;flex-wrap:wrap}
+"""
+
+VIEWER_HTML = """
+<div id=kpViewer role=dialog aria-label="KirraPhotos viewer">
+ <div id=kpBar><b id=kpName></b><span id=kpCount></span>
+ <button id=kpPrevBtn title="Previous (Left arrow)">‹ Prev</button>
+ <button id=kpNextBtn title="Next (Right arrow)">Next ›</button>
+ <a class=btn id=kpTab target=_blank>↗ Tab</a>
+ <button id=kpClose title="Close (Esc)">✕ Close</button>
+ <span>‹ › arrows · ← → keys · swipe on phone</span></div>
+ <button class=kpArrow id=kpPrev aria-label="Previous photo">‹</button>
+ <div id=kpMedia></div>
+ <button class=kpArrow id=kpNext aria-label="Next photo">›</button>
+</div>
+<script>
+let kpIdx=0;
+function kpShow(){
+ const it=(window.KP_ITEMS||[])[kpIdx]; if(!it)return;
+ document.getElementById('kpName').textContent=it.name;
+ document.getElementById('kpCount').textContent=(kpIdx+1)+' / '+window.KP_ITEMS.length;
+ document.getElementById('kpTab').href=it.src;
+ document.getElementById('kpMedia').innerHTML=it.video
+  ?'<video src="'+it.src+'" controls autoplay></video>'
+  :'<img src="'+it.src+'" alt="">';
+ const multi=window.KP_ITEMS.length>1;
+ document.getElementById('kpPrev').style.display=multi?'':'none';
+ document.getElementById('kpNext').style.display=multi?'':'none';
+ [kpIdx-1,kpIdx+1].forEach(i=>{const n=window.KP_ITEMS[(i+window.KP_ITEMS.length)%window.KP_ITEMS.length];
+  if(n&&!n.video)new Image().src=n.src;});
+}
+function kpStep(d){const n=window.KP_ITEMS.length;kpIdx=(kpIdx+d+n)%n;kpShow();}
+function openViewer(i){kpIdx=i;document.getElementById('kpViewer').classList.add('open');kpShow();}
+function closeViewer(){document.getElementById('kpViewer').classList.remove('open');
+ document.getElementById('kpMedia').innerHTML='';}
+document.getElementById('kpPrev').onclick=document.getElementById('kpPrevBtn').onclick=()=>kpStep(-1);
+document.getElementById('kpNext').onclick=document.getElementById('kpNextBtn').onclick=()=>kpStep(1);
+document.getElementById('kpClose').onclick=closeViewer;
+document.addEventListener('keydown',e=>{
+ if(!document.getElementById('kpViewer').classList.contains('open'))return;
+ if(e.key==='ArrowLeft')kpStep(-1);else if(e.key==='ArrowRight')kpStep(1);
+ else if(e.key==='Home'){kpIdx=0;kpShow();}
+ else if(e.key==='End'){kpIdx=window.KP_ITEMS.length-1;kpShow();}
+ else if(e.key==='Escape')closeViewer();});
+let kpTx=null,kpTy=null;const kpV=document.getElementById('kpViewer');
+kpV.addEventListener('touchstart',e=>{kpTx=e.touches[0].clientX;kpTy=e.touches[0].clientY;},{passive:true});
+kpV.addEventListener('touchend',e=>{if(kpTx===null)return;
+ const dx=e.changedTouches[0].clientX-kpTx,dy=e.changedTouches[0].clientY-kpTy;kpTx=kpTy=null;
+ if(Math.abs(dx)>40&&Math.abs(dx)>Math.abs(dy))kpStep(dx<0?1:-1);},{passive:true});
+</script>
 """
 
 def page(title, body):
@@ -249,7 +307,7 @@ def page(title, body):
             f"{'' if IS_64 else ' limited'}</span>"
             f"<nav class=tabs><a href='/'>Photos</a><a href='/archive'>Archive</a>"
             f"<a href='/locked'>🔒 Locked</a><a href='/logout'>Sign out</a></nav></header>"
-            f"{warn}{body}<footer>KirraPhotos {VERSION} · concept, idea and project "
+            f"{warn}{body}{VIEWER_HTML}<footer>KirraPhotos {VERSION} · concept, idea and project "
             f"management — Rasel Mahmud, founder · Ashi + Arizrah developers · "
             f"KirraSyncAU@gmail.com · MIT</footer>").encode()
 
@@ -346,11 +404,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def cards(self, items, kind):
         out = []
-        for it in items:
+        viewer_items = [{"src": ("/file/" if kind == "photos" else "/archive-file/")
+                         + quote(it["path"]), "name": it["name"],
+                         "video": bool(it["video"])} for it in items]
+        for idx, it in enumerate(items):
             p = quote(it["path"])
-            img = (f"<img loading=lazy src='/file/{p}'>" if kind == "photos" and not it["video"]
-                   else f"<img loading=lazy src='/archive-file/{p}'>" if kind == "archive" and not it["video"]
-                   else "<div style='height:150px;display:grid;place-items:center;font-size:44px'>🎞️</div>")
+            src = ("/file/" if kind == "photos" else "/archive-file/") + p
+            img = (f"<img loading=lazy src='{src}' onclick='openViewer({idx})' "
+                   f"title='Open in KirraPhotos viewer (‹ › arrows, keyboard, swipe)'>"
+                   if not it["video"] else
+                   f"<div style='height:150px;display:grid;place-items:center;font-size:44px;cursor:pointer' "
+                   f"onclick='openViewer({idx})' title='Play in KirraPhotos viewer'>🎞️</div>")
             actions = ""
             if kind == "photos":
                 actions = (f"<form method=post action=/archive-photo>"
@@ -369,7 +433,9 @@ class Handler(BaseHTTPRequestHandler):
                            f"<button>↩ Restore</button></form>")
             out.append(f"<div class=card>{img}<div class=meta>{html.escape(it['name'])}"
                        f"<br>{it['size']//1024} KB{actions}</div></div>")
-        return "".join(out) or "<p class=msg>No photos here yet. Add photos to the library folder.</p>"
+        script = ("<script>window.KP_ITEMS=" + json.dumps(viewer_items) + ";</script>"
+                  if viewer_items else "")
+        return script + ("".join(out) or "<p class=msg>No photos here yet. Add photos to the library folder.</p>")
 
     def photos_page(self, qs):
         items = scan_photos(CFG.library)
