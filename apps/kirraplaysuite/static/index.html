@@ -96,6 +96,7 @@
     <img class="auth-icon" src="icon-suite-192.png" alt="" width="72" height="72">
     <h1>Sign in to KirraPlay Suite</h1>
     <p class="muted">KirraPlay · KirraMedia · KirraCast — your music, no subscription.</p>
+    <p id="landingMessage" class="error-text" role="alert"></p>
     <a id="oidcBtn" class="btn btn-primary btn-block" href="/auth/oidc/login" hidden>Continue with KirraNAS SSO</a>
     <div id="setupChoice" hidden>
       <p class="or-line">first time here?</p>
@@ -123,6 +124,11 @@
         <audio id="audioEl" preload="metadata"></audio>
         <div id="videoWrap" class="video-wrap" hidden>
           <video id="videoEl" preload="metadata" playsinline controls></video>
+        </div>
+        <div id="ytWrap" class="video-wrap" hidden>
+          <iframe id="ytFrame" title="YouTube player" allowfullscreen
+                  allow="accelerometer; autoplay; encrypted-media; picture-in-picture"
+                  referrerpolicy="strict-origin-when-cross-origin"></iframe>
         </div>
         <div id="transcodeBox" hidden>
           <p id="transcodeStatus" class="muted" role="status">Converting this video for your browser…</p>
@@ -175,6 +181,63 @@
           <h2>Resume &amp; recently played</h2>
           <div id="recentPlayList" class="track-list"><p class="muted">Nothing yet — played library tracks will appear here so you can pick up where you left off.</p></div>
         </div>
+      </div>
+
+      <div class="card" id="youtubeCard">
+        <h2>YouTube — watch &amp; download</h2>
+        <p class="muted">Paste a YouTube video or playlist link. Watch it here in the embedded player, or download it into one of your library folders so it appears in KirraMedia.</p>
+        <form id="ytForm" class="stream-form">
+          <label>YouTube link
+            <input id="ytUrlInput" type="url" inputmode="url" placeholder="Paste a youtube.com or youtu.be link…">
+          </label>
+          <button class="btn btn-primary" type="submit" id="ytFetchBtn">Fetch details</button>
+        </form>
+        <p id="ytError" class="error-text" role="alert"></p>
+        <div id="ytInfo" hidden>
+          <div class="row wrap yt-info-head">
+            <img id="ytThumb" alt="" width="160" height="90" hidden>
+            <div class="grow">
+              <h3 id="ytTitle"></h3>
+              <p id="ytMeta" class="muted"></p>
+            </div>
+          </div>
+          <div class="row wrap">
+            <button id="ytWatchBtn" class="btn btn-primary" type="button">▶ Watch here</button>
+            <label>Download as
+              <select id="ytFormat">
+                <option value="best">Best quality (video + audio)</option>
+                <option value="2160">Up to 2160p (4K)</option>
+                <option value="1440">Up to 1440p</option>
+                <option value="1080">Up to 1080p</option>
+                <option value="720">Up to 720p</option>
+                <option value="480">Up to 480p</option>
+                <option value="360">Up to 360p</option>
+                <option value="audio-mp3">Audio only · MP3</option>
+                <option value="audio-m4a">Audio only · M4A</option>
+                <option value="audio-opus">Audio only · Opus</option>
+              </select></label>
+            <label>Save into library
+              <select id="ytLibrary"><option value="">Downloads folder</option></select></label>
+            <button id="ytAddFolderBtn" class="btn" type="button">Add folder…</button>
+            <button id="ytDownloadBtn" class="btn" type="button">⬇ Download</button>
+          </div>
+          <p id="ytEstimate" class="muted small" role="status"></p>
+          <label class="grow">File name pattern (optional)
+            <input id="ytFilename" placeholder="%(title)s [%(id)s].%(ext)s — leave blank for the default">
+          </label>
+          <div id="ytEntries"></div>
+        </div>
+        <div id="ytToolStatus" class="muted small"></div>
+        <div id="ytInstallBox" hidden>
+          <div class="progress" role="progressbar" aria-label="Downloader install progress"><div id="ytInstallBar" class="progress-bar"></div></div>
+          <p id="ytInstallMsg" class="muted small" role="status"></p>
+        </div>
+        <div class="row space-between wrap">
+          <h3>Downloads</h3>
+          <button id="ytClearBtn" class="btn btn-ghost" type="button">Clear finished</button>
+        </div>
+        <div id="ytDownloads" class="track-list"><p class="muted">No downloads yet. Finished downloads are scanned into KirraMedia automatically.</p></div>
+        <p class="muted small">Only download content you have the right to keep (your own uploads, Creative Commons, or where the owner allows it). Some videos are blocked, private or age-restricted and cannot be fetched; protected (DRM) content is never bypassed. Watching uses YouTube's embedded player, so ads and YouTube's own rules still apply there.</p>
       </div>
 
       <div class="card">
@@ -356,6 +419,9 @@
         <h2>Watch video</h2>
         <p>Add a folder with videos the same way as music — KirraMedia scans both. In <strong>Movies &amp; shows</strong>, episodes are grouped by show and season from folder and file names (S01E02). Tap ▶ and KirraPlay plays it here with seek, speed, full screen and next/previous; where you stopped is remembered. Subtitle files sitting beside the video (same name, .srt or .vtt) are offered in the player's subtitle menu. Formats a browser cannot play directly are converted on the server first, with progress shown — the first play takes a little longer, after that it is ready instantly.</p>
         <p>Speakers are audio-only. Video goes to a <strong>TV</strong>: use <strong>Play on…</strong> on a movie or episode and pick a TV — speakers are greyed out for video so nothing is sent where it cannot play.</p>
+        <h2>Watch &amp; download from YouTube</h2>
+        <p>In <strong>KirraPlay → YouTube</strong>, paste a video or playlist link. <strong>Watch here</strong> plays it in YouTube's embedded player (some videos have embedding switched off by their owner — those will say so in the player). <strong>Download</strong> saves it into a library folder you choose — pick the quality, or audio-only MP3/M4A — with progress, cancel, and history; when it finishes it is scanned into KirraMedia automatically. Playlists can be downloaded all at once or one video at a time.</p>
+        <p class="muted">Downloads need the yt-dlp tool on the server. If it is missing, an admin can install it into the KirraPlay data folder from the YouTube card — nothing is installed silently. Only download content you have the right to keep; private, age-restricted, region-blocked or DRM-protected videos cannot be fetched, and KirraPlay never bypasses those protections.</p>
         <h2>Play on speakers &amp; TVs</h2>
         <p><strong>Your rooms:</strong> in KirraCast, create a room (for example “Downstairs”), tick the devices that belong in it, then press <strong>Group &amp; play</strong> — Sonos speakers join together in sync, and <strong>Ungroup</strong> splits them again. Save a room as a ★ preset and <strong>Apply preset</strong> regroups it without changing what is playing. Each room shows its sync state, coordinator and queue. Rename any device with its <strong>Rename</strong> button (for Sonos the new name is set on the speaker itself; your name is remembered even after rediscovery), or <strong>Forget</strong> a device you no longer use. No vendor app needed for any of this.</p>
         <p>Use <strong>Play on…</strong> on any track, movie, episode, detail page, playlist or the current queue, then choose a room, speaker or TV. In <strong>KirraCast</strong> you can pause, skip forward/back, seek, set volume, see artwork and progress, see each queue, and add items to play next or at the end. If a room says it is being controlled elsewhere, tap <strong>Take over</strong> to control it from here.</p>

@@ -20,7 +20,7 @@ import urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 # Standalone modes (Phase 2 step 4): one codebase, four entry points.
 # KIRRAPLAY_MODE=suite (default, all three apps) | play | media | cast.
 # A single-app mode opens on that app and hides the other apps' nav;
@@ -121,6 +121,16 @@ CREATE TABLE IF NOT EXISTS user_state(
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, username TEXT DEFAULT '',
   action TEXT NOT NULL, detail TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS downloads(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, url TEXT NOT NULL,
+  video_id TEXT DEFAULT '', title TEXT DEFAULT '', thumbnail TEXT DEFAULT '',
+  duration REAL DEFAULT 0, format_choice TEXT DEFAULT 'best',
+  library_id INTEGER DEFAULT 0, dest_path TEXT DEFAULT '',
+  status TEXT DEFAULT 'queued', progress REAL DEFAULT 0,
+  speed TEXT DEFAULT '', eta TEXT DEFAULT '', error TEXT DEFAULT '',
+  file_path TEXT DEFAULT '', filename_template TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER DEFAULT 0);
 """
 
 def db():
@@ -157,6 +167,10 @@ def init_db():
                          ("custom_name", "TEXT DEFAULT ''")):
             if col not in dev_cols:
                 c.execute("ALTER TABLE devices ADD COLUMN %s %s" % (col, ddl))
+        dl_cols = {r[1] for r in c.execute("PRAGMA table_info(downloads)")}
+        if dl_cols and "filename_template" not in dl_cols:
+            c.execute("ALTER TABLE downloads ADD COLUMN "
+                      "filename_template TEXT DEFAULT ''")
         room_cols = {r[1] for r in c.execute("PRAGMA table_info(kirra_rooms)")}
         if "preset" not in room_cols:
             c.execute("ALTER TABLE kirra_rooms ADD COLUMN preset INTEGER DEFAULT 0")
@@ -1555,6 +1569,490 @@ NO_SPEAKERS_DIAGNOSTICS = [
     "network your speakers use.",
 ]
 
+# ---------------------------------------------------------------- YouTube
+# Watch in KirraPlay (embedded player) and download to your own library
+# for content you have the right to keep. Downloads use yt-dlp (upstream,
+# credited, never rebranded) when present; it is never installed silently.
+# No DRM bypass, no cookie harvesting: age-gated/blocked videos fail with
+# a plain message.
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
+                 "music.youtube.com", "youtube-nocookie.com",
+                 "www.youtube-nocookie.com", "youtu.be", "www.youtu.be"}
+DOWNLOAD_FORMATS = {
+    "best": ("Best quality (video + audio)", "bv*+ba/b"),
+    "2160": ("Up to 2160p (4K)", "bv*[height<=2160]+ba/b[height<=2160]/b"),
+    "1440": ("Up to 1440p", "bv*[height<=1440]+ba/b[height<=1440]/b"),
+    "1080": ("Up to 1080p", "bv*[height<=1080]+ba/b[height<=1080]/b"),
+    "720": ("Up to 720p", "bv*[height<=720]+ba/b[height<=720]/b"),
+    "480": ("Up to 480p", "bv*[height<=480]+ba/b[height<=480]/b"),
+    "360": ("Up to 360p", "bv*[height<=360]+ba/b[height<=360]/b"),
+    "audio-mp3": ("Audio only · MP3", "ba/b"),
+    "audio-m4a": ("Audio only · M4A", "ba[ext=m4a]/ba/b"),
+    "audio-opus": ("Audio only · Opus", "ba[ext=webm]/ba/b"),
+}
+
+def parse_youtube_url(raw):
+    """Validate a YouTube URL; return ids + watch/embed URLs or None."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS:
+        return None
+    qs = urllib.parse.parse_qs(parsed.query)
+    video_id = (qs.get("v") or [""])[0]
+    playlist_id = (qs.get("list") or [""])[0]
+    parts = [p for p in parsed.path.split("/") if p]
+    if host.endswith("youtu.be") and parts:
+        video_id = parts[0]
+    elif len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v"):
+        video_id = parts[1]
+    if video_id and not re.fullmatch(r"[\w-]{6,20}", video_id):
+        video_id = ""
+    if playlist_id and not re.fullmatch(r"[\w-]{6,60}", playlist_id):
+        playlist_id = ""
+    if not video_id and not playlist_id:
+        return None
+    return {
+        "video_id": video_id, "playlist_id": playlist_id,
+        "is_playlist": bool(playlist_id and not video_id),
+        "watch_url": ("https://www.youtube.com/watch?v=" + video_id
+                      if video_id else
+                      "https://www.youtube.com/playlist?list=" + playlist_id),
+        "embed_url": ("https://www.youtube-nocookie.com/embed/" + video_id
+                      + "?rel=0" if video_id else
+                      "https://www.youtube-nocookie.com/embed/videoseries"
+                      "?list=" + playlist_id + "&rel=0"),
+        "thumbnail": ("https://i.ytimg.com/vi/%s/hqdefault.jpg" % video_id
+                      if video_id else ""),
+    }
+
+def ytdlp_path():
+    """Find yt-dlp: explicit env, KirraPlay data-dir install, then PATH."""
+    candidates = [os.environ.get("KIRRAPLAY_YTDLP", ""),
+                  os.path.join(HOME, "tools", "yt-dlp-venv", "bin", "yt-dlp"),
+                  os.path.join(HOME, "tools", "yt-dlp"),
+                  shutil.which("yt-dlp") or ""]
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return ""
+
+_ytdlp_install = {"status": "idle", "progress": 0, "message": ""}
+_ytdlp_lock = threading.Lock()
+
+def ytdlp_status():
+    path = ytdlp_path()
+    version = ""
+    if path:
+        try:
+            out = subprocess.run([path, "--version"], capture_output=True,
+                                 text=True, timeout=10)
+            version = (out.stdout or "").strip().splitlines()[0] \
+                if out.stdout.strip() else ""
+        except Exception:
+            version = ""
+    with _ytdlp_lock:
+        install = dict(_ytdlp_install)
+    return {"available": bool(path), "version": version, "install": install,
+            "formats": [{"id": k, "label": v[0]}
+                        for k, v in DOWNLOAD_FORMATS.items()],
+            "guidance": ("" if path else
+                         "The downloader (yt-dlp) is not installed on this "
+                         "server yet. An admin can install it into the "
+                         "KirraPlay data folder with the button below — "
+                         "nothing is installed silently — or install it "
+                         "on the server yourself (for example: "
+                         "pip install --user yt-dlp) and restart.")}
+
+def start_ytdlp_install():
+    with _ytdlp_lock:
+        if _ytdlp_install["status"] == "running":
+            return dict(_ytdlp_install)
+        _ytdlp_install.update(status="running", progress=5,
+                              message="Preparing a private install folder…")
+    threading.Thread(target=_run_ytdlp_install, daemon=True).start()
+    return {"status": "running", "progress": 5}
+
+def _run_ytdlp_install():
+    venv = os.path.join(HOME, "tools", "yt-dlp-venv")
+    def step(progress, message):
+        with _ytdlp_lock:
+            _ytdlp_install.update(progress=progress, message=message)
+    try:
+        os.makedirs(os.path.dirname(venv), exist_ok=True)
+        if not os.path.isfile(os.path.join(venv, "bin", "python")):
+            step(15, "Creating the install folder (Python environment)…")
+            subprocess.run([sys.executable, "-m", "venv", venv],
+                           check=True, capture_output=True, text=True,
+                           timeout=300)
+        step(45, "Downloading the downloader (yt-dlp)…")
+        pip = os.path.join(venv, "bin", "pip")
+        subprocess.run([pip, "install", "--upgrade", "yt-dlp"],
+                       check=True, capture_output=True, text=True,
+                       timeout=900)
+        if not ytdlp_path():
+            raise RuntimeError("install finished but yt-dlp was not found")
+        with _ytdlp_lock:
+            _ytdlp_install.update(status="done", progress=100,
+                                  message="Downloader installed and ready.")
+    except Exception as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        with _ytdlp_lock:
+            _ytdlp_install.update(
+                status="error", progress=0,
+                message="Could not install automatically (%s). You can "
+                        "install yt-dlp on the server yourself, for "
+                        "example: pip install --user yt-dlp, then restart "
+                        "KirraPlay Suite." % str(detail).strip()[-200:])
+
+def _ytdlp_json(url, playlist=False, timeout=60):
+    cmd = [ytdlp_path(), "--dump-single-json", "--no-warnings",
+           "--flat-playlist" if playlist else "--no-playlist", url]
+    out = subprocess.run(cmd, capture_output=True, text=True,
+                         timeout=timeout)
+    if out.returncode != 0:
+        raise RuntimeError(_plain_ytdlp_error(out.stderr))
+    return json.loads(out.stdout)
+
+def _plain_ytdlp_error(stderr):
+    text = (stderr or "").strip()
+    low = text.lower()
+    if "sign in to confirm your age" in low or "age" in low and "restrict" in low:
+        return ("This video is age-restricted, so it cannot be fetched "
+                "here. You can still watch it in the embedded player if "
+                "YouTube allows embedding.")
+    if "private video" in low:
+        return "This video is private."
+    if "video unavailable" in low or "not available" in low:
+        return "This video is unavailable (removed, or blocked in this region)."
+    if "drm" in low:
+        return "This content is DRM-protected and cannot be downloaded."
+    tail = text.splitlines()[-1] if text else "unknown error"
+    return "Could not fetch this video: " + tail[:240]
+
+
+def estimate_sizes(data):
+    """Estimated bytes per quality preset from yt-dlp format metadata.
+    Uses filesize / filesize_approx; None where YouTube does not say."""
+    formats = [f for f in (data.get("formats") or []) if isinstance(f, dict)]
+    def size_of(f):
+        return f.get("filesize") or f.get("filesize_approx") or None
+    def best_audio():
+        cands = [f for f in formats if f.get("vcodec") in (None, "none")
+                 and f.get("acodec") not in (None, "none") and size_of(f)]
+        return max((size_of(f) for f in cands), default=None)
+    audio = best_audio()
+    out = {}
+    for preset in DOWNLOAD_FORMATS:
+        if preset.startswith("audio-"):
+            out[preset] = audio
+            continue
+        cap = None if preset == "best" else int(preset)
+        vids = [f for f in formats
+                if f.get("vcodec") not in (None, "none") and size_of(f)
+                and (cap is None or (f.get("height") or 0) <= cap)]
+        if not vids:
+            out[preset] = None
+            continue
+        # Prefer the tallest stream at/under the cap, largest size there.
+        top = max((f.get("height") or 0) for f in vids)
+        vsize = max(size_of(f) for f in vids if (f.get("height") or 0) == top)
+        combined = any(f.get("acodec") not in (None, "none")
+                       for f in vids if size_of(f) == vsize)
+        out[preset] = vsize if combined or not audio else vsize + audio
+    return out
+
+def clean_filename_template(template):
+    template = (template or "").strip()
+    if not template:
+        return ""
+    if "/" in template or "\\" in template or ".." in template:
+        raise ValueError("The file name pattern cannot contain folders "
+                         "or '..' — it names the file only.")
+    if "%(ext)s" not in template:
+        template += ".%(ext)s"
+    return template[:200]
+
+def youtube_info(raw_url):
+    """Metadata for a pasted URL: yt-dlp when present, else oEmbed."""
+    parsed = parse_youtube_url(raw_url)
+    if not parsed:
+        raise ValueError("That does not look like a YouTube video or "
+                         "playlist link. Paste a youtube.com or youtu.be "
+                         "address.")
+    info = dict(parsed, title="", uploader="", duration=0,
+                thumbnail=parsed["thumbnail"], entries=[],
+                estimates={}, source="embed-only")
+    if ytdlp_path():
+        data = _ytdlp_json(parsed["watch_url"],
+                           playlist=parsed["is_playlist"])
+        info["source"] = "yt-dlp"
+        info["title"] = data.get("title") or ""
+        info["uploader"] = data.get("uploader") or data.get("channel") or ""
+        info["duration"] = data.get("duration") or 0
+        info["thumbnail"] = data.get("thumbnail") or info["thumbnail"]
+        info["estimates"] = estimate_sizes(data)
+        for entry in (data.get("entries") or [])[:100]:
+            if not entry:
+                continue
+            eid = entry.get("id") or ""
+            info["entries"].append({
+                "video_id": eid, "title": entry.get("title") or eid,
+                "duration": entry.get("duration") or 0,
+                "uploader": entry.get("uploader") or entry.get("channel") or "",
+                "url": entry.get("url") if str(entry.get("url", "")).startswith("http")
+                       else "https://www.youtube.com/watch?v=" + eid,
+                "thumbnail": "https://i.ytimg.com/vi/%s/hqdefault.jpg" % eid
+                             if eid else ""})
+        if info["entries"] and not info["title"]:
+            info["title"] = "Playlist (%d videos)" % len(info["entries"])
+        return info
+    # Graceful fallback: public oEmbed gives title/author/thumbnail.
+    if parsed["video_id"]:
+        try:
+            oembed = ("https://www.youtube.com/oembed?format=json&url=" +
+                      urllib.parse.quote(parsed["watch_url"], safe=""))
+            req = urllib.request.Request(
+                oembed, headers={"User-Agent": "KirraPlaySuite/" + VERSION})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            info.update(title=data.get("title") or "",
+                        uploader=data.get("author_name") or "",
+                        thumbnail=data.get("thumbnail_url") or info["thumbnail"],
+                        source="oembed")
+        except Exception:
+            pass
+    if not info["title"]:
+        info["title"] = "YouTube video" if parsed["video_id"] else "YouTube playlist"
+    return info
+
+# ------------------------------------------------------------ download queue
+_download_procs = {}
+_download_lock = threading.Lock()
+_download_wake = threading.Event()
+
+def download_dict(row):
+    d = dict(row)
+    d["format_label"] = DOWNLOAD_FORMATS.get(
+        d["format_choice"], ("", ""))[0] or d["format_choice"]
+    return d
+
+def queue_downloads(user, items, format_choice, library_id,
+                    filename_template=""):
+    """Create queued jobs; returns list of job dicts. items: [{url,title,
+    thumbnail,duration}] already validated as YouTube URLs."""
+    if format_choice not in DOWNLOAD_FORMATS:
+        raise ValueError("Choose a download format.")
+    filename_template = clean_filename_template(filename_template)
+    if not ytdlp_path():
+        raise ValueError("The downloader (yt-dlp) is not installed yet — "
+                         "an admin can install it from the YouTube card.")
+    with db() as c:
+        lib = None
+        if library_id:
+            lib = c.execute("SELECT * FROM libraries WHERE id=?",
+                            (library_id,)).fetchone()
+            if not lib:
+                raise ValueError("That library folder no longer exists.")
+        else:
+            lib = c.execute("SELECT * FROM libraries ORDER BY id LIMIT 1").fetchone()
+    if not lib:
+        dest = os.path.join(HOME, "downloads")
+        os.makedirs(dest, exist_ok=True)
+        with _db_lock, db() as c:
+            cur = c.execute("INSERT INTO libraries(name,path,kind) "
+                            "VALUES('Downloads',?,'mixed')", (dest,))
+            lib_id = cur.lastrowid
+        lib = {"id": lib_id, "path": dest, "name": "Downloads"}
+    if not os.path.isdir(lib["path"]):
+        raise ValueError("The chosen library folder is not reachable.")
+    jobs = []
+    with _db_lock, db() as c:
+        for item in items[:100]:
+            parsed = parse_youtube_url(item.get("url") or "")
+            if not parsed or not parsed["video_id"]:
+                continue
+            cur = c.execute(
+                "INSERT INTO downloads(user_id,url,video_id,title,thumbnail,"
+                "duration,format_choice,library_id,dest_path,status,"
+                "filename_template,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?)",
+                (user["id"], parsed["watch_url"], parsed["video_id"],
+                 (item.get("title") or "")[:300], item.get("thumbnail") or
+                 parsed["thumbnail"], float(item.get("duration") or 0),
+                 format_choice, lib["id"], lib["path"], filename_template,
+                 int(time.time())))
+            jobs.append(cur.lastrowid)
+    if not jobs:
+        raise ValueError("No downloadable video link was found in that paste.")
+    audit(user["username"], "youtube_download_queued",
+          "%d job(s), %s -> %s" % (len(jobs), format_choice, lib["path"]))
+    _download_wake.set()
+    with db() as c:
+        return [download_dict(r) for r in c.execute(
+            "SELECT * FROM downloads WHERE id IN (%s) ORDER BY id" %
+            ",".join("?" * len(jobs)), jobs)]
+
+def _update_download(job_id, **fields):
+    if not fields:
+        return
+    cols = ", ".join("%s=?" % k for k in fields)
+    with _db_lock, db() as c:
+        c.execute("UPDATE downloads SET %s WHERE id=?" % cols,
+                  tuple(fields.values()) + (job_id,))
+
+def _download_cmd(job):
+    fmt = DOWNLOAD_FORMATS[job["format_choice"]][1]
+    cmd = [ytdlp_path(), "--no-playlist", "--newline", "--no-warnings",
+           "--progress", "-f", fmt,
+           "-o", os.path.join(job["dest_path"],
+                              job.get("filename_template") or
+                              "%(title).180B [%(id)s].%(ext)s"),
+           "--print", "after_move:filepath", "--no-simulate"]
+    if job["format_choice"].startswith("audio-"):
+        cmd += ["-x", "--audio-format",
+                {"audio-mp3": "mp3", "audio-opus": "opus"}.get(
+                    job["format_choice"], "m4a"),
+                "--audio-quality", "0"]
+    else:
+        cmd += ["--merge-output-format", "mp4"]
+    if ffmpeg_path():
+        cmd += ["--ffmpeg-location", ffmpeg_path()]
+    cmd.append(job["url"])
+    return cmd
+
+_PROGRESS_RE = re.compile(
+    r"\[download\]\s+([\d.]+)%(?:\s+of\s+~?\s*[\d.]+\w+)?"
+    r"(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?")
+
+def _run_download(job):
+    _update_download(job["id"], status="downloading", progress=0, error="")
+    file_path, tail = "", []
+    try:
+        proc = subprocess.Popen(_download_cmd(job),
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+    except Exception as exc:
+        _update_download(job["id"], status="error",
+                         error="Could not start the downloader: %s" % exc,
+                         finished_at=int(time.time()))
+        return
+    with _download_lock:
+        _download_procs[job["id"]] = proc
+    last_write = 0.0
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            tail.append(line)
+            tail = tail[-8:]
+            m = _PROGRESS_RE.search(line)
+            if m:
+                now = time.time()
+                if now - last_write >= 1.0:
+                    last_write = now
+                    _update_download(
+                        job["id"], progress=float(m.group(1)),
+                        speed=m.group(2) or "", eta=m.group(3) or "")
+            elif "[ExtractAudio]" in line or "[Merger]" in line:
+                _update_download(job["id"], status="converting",
+                                 progress=99, speed="", eta="")
+            elif os.path.isfile(line) and \
+                    os.path.abspath(line).startswith(
+                        os.path.abspath(job["dest_path"])):
+                file_path = line
+        code = proc.wait()
+    finally:
+        with _download_lock:
+            _download_procs.pop(job["id"], None)
+    with db() as c:
+        current = c.execute("SELECT status FROM downloads WHERE id=?",
+                            (job["id"],)).fetchone()
+    if current and current["status"] == "cancelled":
+        _cleanup_partials(job)
+        return
+    if code != 0:
+        _update_download(job["id"], status="error", progress=0,
+                         error=_plain_ytdlp_error("\n".join(tail)),
+                         finished_at=int(time.time()))
+        _cleanup_partials(job)
+        return
+    if not file_path:   # fall back: newest media file in the folder
+        try:
+            cands = [os.path.join(job["dest_path"], n)
+                     for n in os.listdir(job["dest_path"])
+                     if os.path.splitext(n)[1].lower() in MEDIA_EXTS]
+            if cands:
+                file_path = max(cands, key=os.path.getmtime)
+        except OSError:
+            pass
+    title = job["title"]
+    if file_path and not title:
+        title = os.path.splitext(os.path.basename(file_path))[0]
+    _update_download(job["id"], status="done", progress=100, speed="",
+                     eta="", file_path=file_path, title=title,
+                     finished_at=int(time.time()))
+    if job["library_id"]:
+        start_scan(job["library_id"])   # appears in KirraMedia
+
+def _cleanup_partials(job):
+    try:
+        for name in os.listdir(job["dest_path"]):
+            if job["video_id"] in name and name.endswith((".part", ".ytdl")):
+                try:
+                    os.remove(os.path.join(job["dest_path"], name))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+def cancel_download(job_id):
+    with _download_lock:
+        proc = _download_procs.get(job_id)
+    _update_download(job_id, status="cancelled", speed="", eta="",
+                     finished_at=int(time.time()))
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+def _download_worker():
+    while True:
+        with db() as c:
+            row = c.execute(
+                "SELECT * FROM downloads WHERE status='queued' "
+                "ORDER BY id LIMIT 1").fetchone()
+        if row:
+            _run_download(dict(row))
+            continue
+        _download_wake.wait(timeout=30)
+        _download_wake.clear()
+
+_download_worker_started = False
+
+def ensure_download_worker():
+    global _download_worker_started
+    with _download_lock:
+        if _download_worker_started:
+            return
+        _download_worker_started = True
+    # Jobs left mid-flight by a restart go back to the queue.
+    with _db_lock, db() as c:
+        c.execute("UPDATE downloads SET status='queued', progress=0 "
+                  "WHERE status IN ('downloading','converting')")
+    threading.Thread(target=_download_worker, daemon=True).start()
+    _download_wake.set()
+
 # -------------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "KirraPlaySuite/" + VERSION
@@ -1911,6 +2409,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/me":
             return self.send_json({"username": user["username"],
                                    "is_admin": bool(user["is_admin"])})
+        if path == "/api/youtube/status":
+            return self.send_json(ytdlp_status())
+        if path == "/api/youtube/downloads":
+            with db() as c:
+                rows = c.execute(
+                    "SELECT * FROM downloads WHERE user_id=? "
+                    "ORDER BY id DESC LIMIT 100", (user["id"],)).fetchall()
+            return self.send_json([download_dict(r) for r in rows])
         if path == "/api/browse":
             if not self.require_admin():
                 return
@@ -1925,7 +2431,15 @@ class Handler(BaseHTTPRequestHandler):
                     " FROM libraries l"
                     " LEFT JOIN tracks t ON t.library_id=l.id"
                     " GROUP BY l.id ORDER BY l.name").fetchall()
-            return self.send_json([dict(r) for r in rows])
+            out = []
+            for r in rows:
+                d = dict(r)
+                try:
+                    d["free_bytes"] = shutil.disk_usage(d["path"]).free
+                except OSError:
+                    d["free_bytes"] = None
+                out.append(d)
+            return self.send_json(out)
         m = re.match(r"^/api/scans/([\w-]+)$", path)
         if m:
             with _scans_lock:
@@ -2625,6 +3139,42 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True,
                                    "favorite": bool(st.get("favorite")),
                                    "played": bool(st.get("played"))})
+        if path == "/api/youtube/install":
+            if not self.require_admin():
+                return
+            audit(user["username"], "youtube_downloader_install")
+            return self.send_json(start_ytdlp_install())
+        if path == "/api/youtube/info":
+            try:
+                return self.send_json(youtube_info(body.get("url") or ""))
+            except ValueError as exc:
+                return self.send_error_json(400, str(exc))
+            except Exception as exc:
+                return self.send_error_json(502, str(exc))
+        if path == "/api/youtube/downloads":
+            items = body.get("items") or [{"url": body.get("url") or "",
+                                           "title": body.get("title") or "",
+                                           "thumbnail": body.get("thumbnail") or "",
+                                           "duration": body.get("duration") or 0}]
+            try:
+                jobs = queue_downloads(
+                    user, items, body.get("format") or "best",
+                    int(body.get("library_id") or 0),
+                    body.get("filename_template") or "")
+            except ValueError as exc:
+                return self.send_error_json(400, str(exc))
+            return self.send_json({"jobs": jobs})
+        m = re.match(r"^/api/youtube/downloads/(\d+)/cancel$", path)
+        if m:
+            with db() as c:
+                row = c.execute(
+                    "SELECT * FROM downloads WHERE id=? AND user_id=?",
+                    (int(m.group(1)), user["id"])).fetchone()
+            if not row:
+                return self.send_error_json(404, "Download not found")
+            if row["status"] in ("queued", "downloading", "converting"):
+                cancel_download(row["id"])
+            return self.send_json({"ok": True})
         if path == "/api/cast/discover":
             found = ssdp_discover()
             for dev in found:
@@ -2950,6 +3500,12 @@ class Handler(BaseHTTPRequestHandler):
         user = self.require_user()
         if not user:
             return
+        if path == "/api/youtube/downloads":
+            with _db_lock, db() as c:
+                c.execute("DELETE FROM downloads WHERE user_id=? AND "
+                          "status IN ('done','error','cancelled')",
+                          (user["id"],))
+            return self.send_json({"ok": True})
         m = re.match(r"^/api/libraries/(\d+)$", path)
         if m:
             if not self.require_admin():
@@ -2985,6 +3541,7 @@ def main():
         globals()["APP_NAME"], globals()["MODE_AREAS"] = MODES[args.mode]
         globals()["DEFAULT_AREA"] = MODE_AREAS[0]
     init_db()
+    ensure_download_worker()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print("%s %s listening on http://%s:%s/  (data: %s)" %
           (APP_NAME, VERSION, args.host, args.port, HOME), flush=True)

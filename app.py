@@ -1170,7 +1170,7 @@ OIDC_CLIENT_ALIASES={"kirraphotos":"photoprism","kirrateam-vault":"vaultwarden",
 # redirect URI for the host the user actually reached the NAS on.
 OIDC_CALLBACK_PATHS={"kirranvr":"/oidc/callback","kirraplaysuite":"/auth/oidc/callback","kirraplay":"/auth/oidc/callback","kirramedia":"/auth/oidc/callback","kirracast":"/auth/oidc/callback","kirraphotos-app":"/oidc/callback"}
 # KirraPlay family (Rasel 26 Dec 2026): three separate apps + Suite as
-# the fourth. Same shipped engine (apps/kirraplaysuite, v0.5.0), each
+# the fourth. Same shipped engine (apps/kirraplaysuite, v0.6.0), each
 # with its own mode, port, HTTPS proxy, OIDC client and data folder.
 KIRRAPLAY_APPS={"kirraplay":("play",8773,8484),"kirramedia":("media",8774,8485),
                 "kirracast":("cast",8775,8486),"kirraplaysuite":("suite",8772,8482)}

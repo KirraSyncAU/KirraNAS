@@ -10,6 +10,10 @@ html[data-theme="light"]{
   --danger:#b91c1c; --danger-bg:#fdecec; --ok:#047857; --shadow:0 10px 30px rgba(20,40,70,.12);
 }
 *{box-sizing:border-box}
+/* hidden must always win: author display:flex on modals/nav otherwise
+   overrides the UA [hidden] rule and shows them before sign-in
+   (Rasel stuck 'Loading rooms/folders' screenshot, 26 Dec 2026). */
+[hidden]{display:none!important}
 html,body{margin:0;padding:0}
 body{background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh;display:flex;flex-direction:column}
 button,input,select{font:inherit;color:inherit}
@@ -183,3 +187,13 @@ html[data-theme="light"] .poster-fallback{background:linear-gradient(160deg,var(
 .now-playing{display:flex;gap:.8rem;align-items:center;margin:.4rem 0}
 .now-art{width:72px;height:72px;object-fit:cover;border-radius:10px;flex:none;background:#241a3d}
 .now-art-empty{display:flex;align-items:center;justify-content:center;font-size:1.8rem}
+
+/* YouTube watch & download */
+.video-wrap iframe{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:14px}
+.yt-info-head{align-items:flex-start;margin:.6rem 0}
+.yt-info-head img{border-radius:10px;object-fit:cover;background:#000}
+.yt-entry{display:flex;gap:.7rem;align-items:center;padding:.45rem 0;border-bottom:1px solid var(--border)}
+.yt-entry img{width:96px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;background:#000;flex:none}
+.yt-entry .grow{min-width:0}
+.dl-progress{height:8px;background:var(--surface);border:1px solid var(--border);border-radius:999px;overflow:hidden;margin:.35rem 0}
+.dl-progress>div{height:100%;background:var(--accent);transition:width .5s ease}

@@ -1,5 +1,10 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPlay bundle refresh v0.6.0: embedded engine synced to
+  KirraPlaySuite 0.6.0 (YouTube watch & download — quality presets,
+  size estimates, download queue into library folders, shell v9).
+  Separate KirraPlay/KirraMedia/KirraCast + Suite bundles share the
+  refreshed engine; auto-refresh on update preserves data/OIDC.
 - KirraEncode/KirraBackup/KirraWatch install fix (Rasel 26 Dec):
   they were catalog entries running `python3 app.py` in a bare
   python image with no code mounted, so install always failed.

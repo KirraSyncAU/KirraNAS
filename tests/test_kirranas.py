@@ -530,7 +530,7 @@ class KirraNVRTests(unittest.TestCase):
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"
         self.assertTrue((shipped/"app.py").exists())
         self.assertTrue((shipped/"static"/"index.html").exists())
-        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.5.0")
+        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.6.0")
     def test_kirraplay_bundle_update_path(self):
         # Rasel hub12 26 Dec: reinstall kept pre-fix shell v2 running.
         # Embedded-code bundles pull + force-recreate; data/OIDC kept.
@@ -546,7 +546,7 @@ class KirraNVRTests(unittest.TestCase):
         src=Path(app.__file__).read_text()
         self.assertIn("systemctl enable {bundle_id} && systemctl restart {bundle_id}",src)
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"/"static"/"sw.js"
-        self.assertIn("kirraplay-suite-shell-v7",shipped.read_text())
+        self.assertIn("kirraplay-suite-shell-v9",shipped.read_text())
         compose=app.bundle_compose("kirraplaysuite")
         self.assertIn("./data:/opt/kirraplaysuite-data",compose)
         # hub12 stuck loading rooms: parallel poll, short timeout
@@ -2210,5 +2210,5 @@ class KirraPlaySeparateAppsTests(unittest.TestCase):
             gate = app.gate_app(bid)
             self.assertEqual(gate["sso_path"], "/auth/oidc/login")
         shipped = Path(app.__file__).parent / "apps" / "kirraplaysuite"
-        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.5.0")
-        self.assertIn('VERSION = "0.5.0"', (shipped / "app.py").read_text())
+        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.6.0")
+        self.assertIn('VERSION = "0.6.0"', (shipped / "app.py").read_text())
