@@ -147,6 +147,12 @@ A pool combines disks into one storage space with protection if a disk dies.
 3. Choose protection: **Mirror** (2+ disks, safest), **RAIDZ1/RAID5** (3+ disks), **RAID10** (4+ disks) or **Single** (no protection).
 4. Name the pool, check the usable-capacity summary, type the pool name to confirm, and create. **This formats the selected disks.** Watch the progress bar.
 - Pools mount under `/srv/<name>` and survive reboots. Mount/unmount and destroy (typed confirmation) are in the pools list.
+
+### Import / export an existing pool (move disks between systems)
+- **Import:** attach disks that already hold a ZFS or btrfs pool (from another NAS/system). Open **Storage** → **📥 Import an existing pool** lists detected unmanaged pools with devices/state. Click **Import pool**, type the pool name to confirm. Import **never formats** — ZFS uses `zpool import` and mounts at `/srv/<name>`; btrfs mounts by UUID at `/srv/<label>` and is added to fstab. Data stays exactly as it was.
+- **ZFS force-import:** if the pool was not exported on the old system, normal import refuses. Only type `FORCE` if that system is switched off for good — forcing while it still runs can corrupt the pool.
+- **Export:** on a ZFS/btrfs pool card click **📤 Export pool** and type the pool name. It unmounts/unregisters safely (refuses while apps/shares are using it) and **does not delete data** — move the disks and import on the other system, or re-import here. Export before moving disks whenever you can.
+- Name clashes and non-empty `/srv/<name>` folders are refused with an explanation; nothing is overwritten.
 - Usable space: Mirror ≈ smallest disk; RAIDZ1 ≈ (disks−1) × smallest; RAID10 ≈ half.
 
 

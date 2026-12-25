@@ -6460,6 +6460,184 @@ def pool_mount_action(name, action):
             return {"ok": False, "message": (r.stdout + r.stderr).strip()[:1000]}
     return {"ok": True, "message": f"Pool {name} {action}ed at {mount}"}
 
+# --- import / export existing pools (move disks between systems safely) ---
+# Import never formats: ZFS uses `zpool import`, btrfs mounts by UUID and
+# registers the pool. Export never destroys: ZFS `zpool export`, btrfs
+# unmounts and unregisters. Discovery is re-run server-side before any
+# action; client-supplied device lists are never trusted.
+def _parse_zpool_import(text):
+    pools, cur = [], None
+    for line in (text or "").splitlines():
+        m = re.match(r"\s*pool:\s*(\S+)", line)
+        if m:
+            cur = {"fs": "zfs", "name": m.group(1), "id": "", "state": "",
+                   "action": "", "devices": [], "mounted": False}
+            pools.append(cur); continue
+        if cur is None: continue
+        m = re.match(r"\s*id:\s*(\d+)", line)
+        if m: cur["id"] = m.group(1); continue
+        m = re.match(r"\s*state:\s*(\S+)", line)
+        if m: cur["state"] = m.group(1); continue
+        m = re.match(r"\s*action:\s*(.+)", line)
+        if m: cur["action"] = m.group(1).strip(); continue
+        m = re.match(r"\s+(\S+)\s+(ONLINE|DEGRADED|FAULTED|UNAVAIL|REMOVED)\b", line)
+        if m and m.group(1) not in (cur["name"], "mirror", "raidz1", "raidz2", "raidz3", "spare", "logs", "cache") \
+                and not m.group(1).startswith(("mirror-", "raidz")):
+            cur["devices"].append(m.group(1))
+    return pools
+
+def _parse_btrfs_show(text):
+    pools, cur = [], None
+    for line in (text or "").splitlines():
+        m = re.match(r"Label:\s*(?:'([^']*)'|(\S+))\s+uuid:\s*([0-9a-fA-F-]{36})", line)
+        if m:
+            cur = {"fs": "btrfs", "name": m.group(1) or "", "id": m.group(3),
+                   "state": "", "devices": [], "mounted": False}
+            pools.append(cur); continue
+        if cur is None: continue
+        m = re.search(r"Total devices\s+(\d+)\s+FS bytes used\s+(\S+)", line)
+        if m: cur["state"] = f"{m.group(1)} device(s), {m.group(2)} used"; continue
+        m = re.search(r"devid\s+\d+\s+size\s+\S+\s+used\s+\S+\s+path\s+(\S+)", line)
+        if m: cur["devices"].append(m.group(1))
+    return pools
+
+def discover_importable_pools():
+    """Existing ZFS/btrfs pools on attached disks that KirraNAS is not
+    already managing — safe to offer for import (nothing is formatted)."""
+    if DEMO:
+        return [{"fs": "zfs", "name": "oldpool", "id": "12345678901234567890",
+                 "state": "ONLINE", "action": "The pool can be imported using its name or numeric identifier.",
+                 "devices": ["sdb", "sdc"], "mounted": False},
+                {"fs": "btrfs", "name": "mediapool", "id": "11111111-2222-3333-4444-555555555555",
+                 "state": "2 device(s), 1.20TiB used", "devices": ["/dev/sdd", "/dev/sde"],
+                 "mounted": False}]
+    known = {x.get("name") for x in config().get("pools", [])}
+    out = []
+    if shutil.which("zpool"):
+        try:
+            imported = subprocess.run(["zpool", "list", "-H", "-o", "name"],
+                                      capture_output=True, text=True, timeout=15).stdout.split()
+            r = subprocess.run(["zpool", "import"], capture_output=True, text=True, timeout=60)
+            for pool in _parse_zpool_import(r.stdout + r.stderr):
+                if pool["name"] not in imported:
+                    pool["name_taken"] = pool["name"] in known
+                    out.append(pool)
+        except Exception:
+            pass
+    if shutil.which("btrfs"):
+        try:
+            mounted_src = subprocess.run(["findmnt", "-rn", "-t", "btrfs", "-o", "SOURCE"],
+                                         capture_output=True, text=True, timeout=15).stdout
+            r = subprocess.run(["btrfs", "filesystem", "show"],
+                               capture_output=True, text=True, timeout=60)
+            for pool in _parse_btrfs_show(r.stdout + r.stderr):
+                if any(d in mounted_src for d in pool["devices"]):
+                    continue  # already mounted somewhere — leave it alone
+                if not pool["name"]:
+                    pool["name"] = "btrfs-" + pool["id"][:8]
+                pool["name_taken"] = pool["name"] in known
+                out.append(pool)
+        except Exception:
+            pass
+    return out
+
+def _register_pool(entry):
+    cfg = config()
+    cfg["pools"] = [x for x in cfg.get("pools", []) if x.get("name") != entry["name"]]
+    cfg["pools"].append(entry); save_json(CONFIG_PATH, cfg)
+
+def _unregister_pool(name):
+    cfg = config()
+    cfg["pools"] = [x for x in cfg.get("pools", []) if x.get("name") != name]
+    save_json(CONFIG_PATH, cfg)
+
+def pool_import(form):
+    fs = form.get("fs", [""])[0].strip().lower()
+    ident = form.get("id", [""])[0].strip()
+    confirm = form.get("confirm", [""])[0].strip()
+    force = form.get("force", [""])[0].strip() == "FORCE"
+    found = next((x for x in discover_importable_pools()
+                  if x["fs"] == fs and x["id"] == ident), None)
+    if not found:
+        return {"ok": False, "error": "That pool is no longer detected. Re-scan and try again — nothing was changed."}
+    name = found["name"]
+    if confirm != name:
+        return {"ok": False, "error": f"Type pool name '{name}' to confirm importing it (import never formats)."}
+    if found.get("name_taken"):
+        return {"ok": False, "error": f"A pool named '{name}' is already registered. Export/rename it first."}
+    mount = "/srv/" + name
+    if DEMO:
+        return {"ok": True, "message": f"DEMO simulated: import {fs} pool {name} at {mount} (no formatting)."}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot import pools."}
+    if os.path.ismount(mount) or (os.path.isdir(mount) and os.listdir(mount)):
+        return {"ok": False, "error": f"{mount} already exists and is not empty — move it aside first."}
+    steps = []
+    if fs == "zfs":
+        steps.append(["zpool", "import"] + (["-f"] if force else []) + [ident])
+        steps.append(["zfs", "set", "mountpoint=" + mount, name])
+        steps.append(["zfs", "mount", name])
+    else:
+        steps.append(["mkdir", "-p", mount])
+        steps.append(["mount", "-t", "btrfs", "-o", "compress=zstd:3,noatime",
+                      "UUID=" + ident, mount])
+    audit("pool.import", f"{fs} {name}" + (" FORCE" if force else ""))
+    for step in steps:
+        r = subprocess.run(step, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            hint = ""
+            if fs == "zfs" and not force and "in use" in (r.stdout + r.stderr):
+                hint = ("\nThis pool was last used by another system and was not exported there. "
+                        "Only force-import if that system is off / the disks are moved for good: "
+                        "tick Force and type FORCE in the dialog.")
+            return {"ok": False, "message": ((r.stdout + r.stderr).strip()[:1000] + hint)}
+    disks = [d.replace("/dev/", "") for d in found.get("devices", [])]
+    _register_pool({"name": name, "fs": fs, "raid": "", "disks": disks,
+                    "mountpoint": mount, "imported": True, "uuid": ident if fs == "btrfs" else ""})
+    if fs == "btrfs":
+        try:
+            with open("/etc/fstab", "a") as fh:
+                fh.write(f"UUID={ident} {mount} btrfs compress=zstd:3,noatime,nofail 0 0\n")
+        except Exception:
+            pass
+    return {"ok": True, "message": f"Imported {fs} pool '{name}' at {mount}. Nothing was formatted — your data is as it was."}
+
+def pool_export(form):
+    name = form.get("pool", [""])[0].strip()
+    confirm = form.get("confirm", [""])[0].strip()
+    force = form.get("force", [""])[0].strip() == "FORCE"
+    pool = next((x for x in list_pools() if x.get("name") == name), None)
+    if not pool:
+        return {"ok": False, "error": f"unknown pool {name!r}"}
+    if pool.get("fs") not in ("zfs", "btrfs"):
+        return {"ok": False, "error": "Export applies to ZFS/btrfs pools (use Unmount for others)."}
+    if confirm != name:
+        return {"ok": False, "error": f"Type pool name '{name}' to confirm exporting it (data is not deleted)."}
+    if DEMO:
+        return {"ok": True, "message": f"DEMO simulated: export {pool['fs']} pool {name} (data untouched, can re-import)."}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root, so it cannot export pools."}
+    mount = pool.get("mountpoint", "")
+    if pool["fs"] == "zfs":
+        steps = [["zpool", "export"] + (["-f"] if force else []) + [name]]
+    else:
+        steps = [["umount", mount]] if mount and os.path.ismount(mount) else []
+    audit("pool.export", f"{pool['fs']} {name}" + (" FORCE" if force else ""))
+    for step in steps:
+        r = subprocess.run(step, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            return {"ok": False, "message": (r.stdout + r.stderr).strip()[:1000] +
+                    "\nPool is busy — stop apps/shares using it, then retry. Nothing was changed."}
+    if pool["fs"] == "btrfs":
+        try:
+            lines = Path("/etc/fstab").read_text().splitlines()
+            keep = [l for l in lines if not (mount and f" {mount} " in l and "btrfs" in l)]
+            Path("/etc/fstab").write_text("\n".join(keep) + "\n")
+        except Exception:
+            pass
+    _unregister_pool(name)
+    return {"ok": True, "message": f"Exported {pool['fs']} pool '{name}'. Data untouched — move the disks and Import it on the other system (or re-import here)."}
+
 # Pool inputs end up in root disk-formatting commands, so every field is
 # strictly validated against an allowlist before any command is built, and
 # commands run as argv lists — never through a shell.
@@ -7652,7 +7830,7 @@ __STORE_BTN__
 <div id=toast></div>
 
 <template id=tpl-storage>
-<h2>Storage Pools <button class=ghost title='Help: how this works' onclick="openHelp('pools')">❓</button></h2><div id=poolList><p class=muted>Loading pools…</p></div><div id=zfsMgr></div><div id=btrfsMgr></div>
+<h2>Storage Pools <button class=ghost title='Help: how this works' onclick="openHelp('pools')">❓</button></h2><div id=poolList><p class=muted>Loading pools…</p></div><div id=importPools></div><div id=zfsMgr></div><div id=btrfsMgr></div>
 <h2>Create a Pool — guided</h2>
 <p class=muted>Step 1: drag disks into the pool (or tap to select). Disks already in use are marked and cannot be selected. Step 2: choose filesystem + protection. Step 3: name it and confirm. <b>Creating a pool formats the selected disks.</b></p>
 <div class=wizgrid>
@@ -8789,6 +8967,7 @@ async function initStorage(root){
    ` <button class=ghost onclick="poolMaint('${esc(p.name)}','status')">Status</button>`+
    ` <button class=ghost onclick="poolMaint('${esc(p.name)}','scrub')">Scrub</button>`+
    (p.fs==='btrfs'?` <button class=ghost onclick="poolMaint('${esc(p.name)}','balance')">Balance</button>`:'')+
+   ((p.fs==='zfs'||p.fs==='btrfs')?` <button class=ghost onclick="poolExport('${esc(p.name)}','${esc(p.fs)}')">📤 Export pool</button>`:'')+
    ` <button class=ghost style="color:#ff8fa3" onclick="poolDestroy('${esc(p.name)}')">Destroy pool</button></div>`).join('')
    :'<p class=muted>No pools created yet.</p>';
  }
@@ -8837,6 +9016,34 @@ async function initStorage(root){
   fields:[{name:'confirm',label:'Type the full snapshot name to confirm',match:sn,placeholder:sn}]});
  if(v)zfsAct({action:a,snapshot:sn,confirm:v.confirm});};
  loadZfs();
+
+ async function loadImportable(){
+  const el=q('#importPools'); if(!el)return;
+  const found=await(await fetch('/api/pools/importable')).json();
+  el.innerHTML='<h3>📥 Import an existing pool</h3>'+(found.length?
+   '<p class=muted>These ZFS/btrfs pools were found on attached disks and are not managed by KirraNAS yet. Importing never formats — data stays exactly as it is.</p>'+
+   found.map(p=>`<div class=vcard><div class=vhead><b>🗄️ ${esc(p.name)}</b>${badge(esc((p.fs||'').toUpperCase()),'info')}${p.state?badge(esc(p.state),'warn'):''}${p.name_taken?badge('⚠ name already registered','warn'):''}</div><div class=muted>Devices: ${(p.devices||[]).map(esc).join(', ')||'—'}${p.action?'<br>'+esc(p.action):''}</div><button class=ghost ${p.name_taken?'disabled':''} onclick="poolImport('${esc(p.fs)}','${esc(p.id)}','${esc(p.name)}')">📥 Import pool</button></div>`).join('')
+   :'<p class=muted>No unmanaged ZFS/btrfs pools detected on attached disks. Attach disks from another NAS/system and re-open Storage to import them here.</p>');
+ }
+ window.poolImport=async(fs,id,name)=>{
+  const v=await kirraDialog({title:'Import '+fs.toUpperCase()+' pool '+name,icon:'📥',okLabel:'Import pool',
+   explain:'Imports the existing pool and mounts it at /srv/'+name+'. Nothing is formatted and no data is changed. Only force-import a ZFS pool if the other system that used it is switched off for good — forcing while it is still running can corrupt the pool.',
+   fields:[{name:'confirm',label:'Type the pool name to confirm',match:name,placeholder:name},
+           {name:'force',label:'Force (ZFS only, last resort) — type FORCE or leave blank',placeholder:'leave blank normally'}]});
+  if(!v)return;
+  const r=await post('/api/pools/import',{fs:fs,id:id,confirm:v.confirm,force:v.force||''});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+  loadPools();loadImportable();loadZfs();loadBtrfs();};
+ window.poolExport=async(name,fs)=>{
+  const v=await kirraDialog({title:'Export '+fs.toUpperCase()+' pool '+name,icon:'📤',okLabel:'Export pool',
+   explain:'Safely unmounts and unregisters the pool so the disks can move to another system. Data is NOT deleted — import it there (or back here) to use it again. Stop apps/shares using the pool first; export refuses while busy.',
+   fields:[{name:'confirm',label:'Type the pool name to confirm',match:name,placeholder:name},
+           {name:'force',label:'Force (ZFS only) — type FORCE or leave blank',placeholder:'leave blank normally'}]});
+  if(!v)return;
+  const r=await post('/api/pools/export',{pool:name,confirm:v.confirm,force:v.force||''});
+  q('#poolMsg').innerHTML='<p>'+esc(r.message||r.error||'').replaceAll('\n','<br>')+'</p>';
+  loadPools();loadImportable();loadZfs();loadBtrfs();};
+ loadImportable();
  async function loadBtrfs(){
   const z=await(await fetch('/api/btrfs')).json(); const el=q('#btrfsMgr'); if(!el)return;
   if(!z.pools.length){el.innerHTML='';return;}
@@ -10166,6 +10373,8 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(detect_disks())
         elif path == "/api/pools":
             self.send_json(list_pools())
+        elif path == "/api/pools/importable":
+            self.send_json(discover_importable_pools())
         elif path == "/api/zfs":
             self.send_json(zfs_overview())
         elif path == "/api/btrfs":
@@ -10543,6 +10752,8 @@ management, and NAS mounts are not visible to those users.</p>
         if path == "/api/apps/custom-yaml": return self.send_json(create_custom_yaml(form))
         if path == "/api/disks/action": return self.send_json(disk_action(form))
         if path == "/api/pools/destroy": return self.send_json(destroy_pool(form))
+        if path == "/api/pools/import": return self.send_json(pool_import(form))
+        if path == "/api/pools/export": return self.send_json(pool_export(form))
         if path == "/api/pools/maintenance": return self.send_json(pool_maintenance(form))
         if path == "/api/zfs/action": return self.send_json(zfs_action(form))
         if path == "/api/btrfs/action": return self.send_json(btrfs_action(form))

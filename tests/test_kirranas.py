@@ -1617,3 +1617,77 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("Try again (Ctrl-C to cancel)", sh)  # retry loop
         self.assertIn("ERROR: KirraNAS installer stopped", sh)  # ERR trap
         self.assertIn('ERASE ${DISK#/dev/}', sh)     # ERASE sda accepted
+
+
+class PoolImportExportTests(unittest.TestCase):
+    ZPOOL_IMPORT = """   pool: tank
+     id: 12345678901234567890
+  state: ONLINE
+ action: The pool can be imported using its name or numeric identifier.
+ config:
+
+        tank        ONLINE
+          mirror-0  ONLINE
+            sdb     ONLINE
+            sdc     ONLINE
+   pool: oldpool
+     id: 98765432109876543210
+  state: DEGRADED
+ action: The pool can be imported despite missing or damaged devices.
+ config:
+        oldpool     DEGRADED
+          sdd       ONLINE
+"""
+    BTRFS_SHOW = """Label: 'mediapool'  uuid: 11111111-2222-3333-4444-555555555555
+        Total devices 2 FS bytes used 1.20TiB
+        devid    1 size 2.00TiB used 1.10TiB path /dev/sdd1
+        devid    2 size 2.00TiB used 1.10TiB path /dev/sde1
+
+Label: none  uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+        Total devices 1 FS bytes used 10.00GiB
+        devid    1 size 500.00GiB used 10.00GiB path /dev/sdf1
+"""
+
+    def test_parse_zpool_import(self):
+        pools = app._parse_zpool_import(self.ZPOOL_IMPORT)
+        self.assertEqual([p["name"] for p in pools], ["tank", "oldpool"])
+        self.assertEqual(pools[0]["id"], "12345678901234567890")
+        self.assertEqual(pools[0]["devices"], ["sdb", "sdc"])
+        self.assertEqual(pools[1]["state"], "DEGRADED")
+
+    def test_parse_btrfs_show(self):
+        pools = app._parse_btrfs_show(self.BTRFS_SHOW)
+        self.assertEqual(pools[0]["name"], "mediapool")
+        self.assertEqual(pools[0]["devices"], ["/dev/sdd1", "/dev/sde1"])
+        self.assertEqual(pools[1]["name"], "")
+
+    def test_import_requires_detected_pool_and_typed_name(self):
+        old = app.DEMO
+        app.DEMO = True
+        try:
+            found = app.discover_importable_pools()
+            self.assertEqual({p["fs"] for p in found}, {"zfs", "btrfs"})
+            bad = app.pool_import(form(fs="zfs", id="12345678901234567890", confirm="wrong"))
+            self.assertFalse(bad["ok"])
+            ghost = app.pool_import(form(fs="zfs", id="999", confirm="oldpool"))
+            self.assertFalse(ghost["ok"])
+            ok = app.pool_import(form(fs="zfs", id="12345678901234567890", confirm="oldpool"))
+            self.assertTrue(ok["ok"], ok)
+            self.assertIn("no formatting", ok["message"])
+        finally:
+            app.DEMO = old
+
+    def test_export_requires_typed_name_and_pool_type(self):
+        old = app.DEMO
+        app.DEMO = True
+        try:
+            bad = app.pool_export(form(pool="tank", confirm="nope"))
+            self.assertFalse(bad["ok"])
+        finally:
+            app.DEMO = old
+
+    def test_import_export_ui_and_routes_present(self):
+        src = pathlib.Path(app.__file__).read_text()
+        for needle in ("/api/pools/importable", "/api/pools/import", "/api/pools/export",
+                       "Import an existing pool", "Export pool", "never formats"):
+            self.assertIn(needle, src)
