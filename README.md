@@ -29,12 +29,12 @@ itself, not bolted on per app:
   format, wipe), Filesystem Manager for every filesystem (label, read-only
   check, TRIM, grow, defrag), RAID/LVM/LUKS discovery, shares
   and ACLs, host-user sync (portal = OS = SMB users).
-- ☁️ **KirraCloud in the Default section, KirraOffice installed by default** —
-  the App Store Default section shows only Kirra apps (KirraCloud first);
-  KirraOffice (OnlyOffice) editing inside KirraCloud installs by default on
-  64-bit systems, once, in the background with progress. Nextcloud files +
-  KirraOffice editing auto-configured with SSO, PDF viewer, external storage
-  and home folders. Every other app is a normal App Store app, installed
+- 📘 **KirraOffice installed by default (not KirraCloud)** —
+  the App Store Default section shows only Kirra apps (KirraOffice first);
+  KirraOffice (OnlyOffice document server only) installs by default on
+  64-bit systems, once, in the background with progress. KirraCloud
+  (Nextcloud files + KirraOffice editing, SSO, PDF viewer, external
+  storage and home folders) is optional, installed only if you choose it. Every other app is a normal App Store app, installed
   only if you choose it.
   Normal users never hit setup pain: bundles self-configure and
   health-check before reporting ready.

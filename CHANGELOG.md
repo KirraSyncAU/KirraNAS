@@ -1,5 +1,21 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraOffice is the default, not KirraCloud (Rasel, 26 Dec): new
+  standalone KirraOffice bundle (OnlyOffice document server only, port
+  8082, gate + HTTPS 8483) is first in the Default section and the one
+  default-installed app. KirraCloud (Nextcloud + KirraOffice) is
+  optional, never auto-installed; systems already running KirraCloud
+  (hub5) keep it — KirraOffice already runs there and the standalone
+  bundle is not duplicated onto port 8082. File Manager document
+  opening still uses the KirraCloud editor UI (honest message if absent).
+- KirraPlay stuck loading rooms (hub12): rooms now poll speakers in
+  parallel with a 2s timeout (was sequential 6s SOAP per device, so a
+  few stale speakers exceeded the browser timeout); offline rooms cache
+  15s; SSDP description fetch parallel/2s; shell v4. Auto-refresh no
+  longer marks a bundle current when the reinstall job merely starts —
+  only on success, so a failed refresh retries; mark key versioned so
+  hub12 (marked by the old logic, still shell v2) refreshes once more
+  on the next curl update.
 - KirraPhotos 0.2.1 thumbnail previews (Rasel, 26 Dec: "Photos worked.
   No thumbnail preview. Video thumbs missing."): Timeline/Albums/
   Search/Favourites/Folders grids now load small cached JPEG previews

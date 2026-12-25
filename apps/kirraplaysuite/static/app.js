@@ -1022,7 +1022,7 @@ function roomStateLabel(room) {
   return room.state || 'Idle';
 }
 function loadRooms(quiet) {
-  return api('/api/cast/rooms').then(function (data) {
+  return api('/api/cast/rooms', { timeout: 8000 }).then(function (data) {
     state.rooms = data.rooms || [];
     state.kirraRooms = data.kirra_rooms || [];
     renderKirraRooms();

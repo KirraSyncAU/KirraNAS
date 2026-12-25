@@ -17,6 +17,7 @@ Run:  python3 app.py --port 8771     then open http://<server-ip>:8771/
 import argparse, base64, hashlib, hmac, json, mimetypes, os, re, secrets
 import shutil, socket, sqlite3, struct, subprocess, sys, threading, time
 import urllib.parse, urllib.request, xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSION = "0.1.0"
@@ -650,11 +651,15 @@ def ssdp_discover(timeout=3.0):
     finally:
         sock.close()
     devices = []
-    for loc in locations:
+    def _fetch(loc):
         try:
-            devices.extend(fetch_description(loc))
+            return fetch_description(loc, timeout=2)
         except Exception:
-            continue
+            return []
+    if locations:
+        with ThreadPoolExecutor(max_workers=min(16, len(locations))) as ex:
+            for found in ex.map(_fetch, sorted(locations)):
+                devices.extend(found)
     return devices
 
 def soap_call(control_url, service_type, action, args, timeout=6):
@@ -792,11 +797,16 @@ def rename_speaker(dev, name):
     room_state(dev["id"])["cache"] = None
     return accepted
 
-def poll_room(dev):
-    """Live state from the speaker; detects external control. Cached 2s."""
+def poll_room(dev, timeout=2):
+    """Live state from the speaker; detects external control.
+    Cached 2s online / 15s offline. Short SOAP timeout: one stale or
+    unreachable speaker must never hang the rooms page (hub12 stuck
+    "loading rooms" — sequential 6s polls x several devices exceeded
+    the browser timeout)."""
     st = room_state(dev["id"])
     now = time.time()
-    if st["cache"] and now - st["last_poll"] < 2:
+    ttl = 2 if (st["cache"] or {}).get("online") else 15
+    if st["cache"] and now - st["last_poll"] < ttl:
         return st["cache"]
     info = {"id": dev["id"], "name": dev["name"], "model": dev.get("model", ""),
             "online": False, "last_seen": dev.get("last_seen", 0),
@@ -806,9 +816,9 @@ def poll_room(dev):
             "is_sonos": is_sonos(dev)}
     try:
         transport = _soap_values(soap_call(
-            dev["avtransport_url"], AVT, "GetTransportInfo", {"InstanceID": 0}))
+            dev["avtransport_url"], AVT, "GetTransportInfo", {"InstanceID": 0}, timeout=timeout))
         position = _soap_values(soap_call(
-            dev["avtransport_url"], AVT, "GetPositionInfo", {"InstanceID": 0}))
+            dev["avtransport_url"], AVT, "GetPositionInfo", {"InstanceID": 0}, timeout=timeout))
         info["online"] = True
         info["last_seen"] = int(now)
         info["state"] = {"PLAYING": "playing", "PAUSED_PLAYBACK": "paused",
@@ -833,11 +843,11 @@ def poll_room(dev):
             try:
                 vol = _soap_values(soap_call(
                     dev["rendering_url"], RCS, "GetVolume",
-                    {"InstanceID": 0, "Channel": "Master"}))
+                    {"InstanceID": 0, "Channel": "Master"}, timeout=timeout))
                 info["volume"] = int(float(vol.get("CurrentVolume", 0)))
                 mute = _soap_values(soap_call(
                     dev["rendering_url"], RCS, "GetMute",
-                    {"InstanceID": 0, "Channel": "Master"}))
+                    {"InstanceID": 0, "Channel": "Master"}, timeout=timeout))
                 info["muted"] = mute.get("CurrentMute", "0") in ("1", "true")
             except Exception:
                 pass
@@ -849,6 +859,15 @@ def poll_room(dev):
     st["cache"] = info
     st["last_poll"] = now
     return info
+
+def poll_rooms(devices):
+    """Poll every known speaker in parallel (order preserved), so the
+    rooms list answers in ~one short timeout, not one per device."""
+    devices = list(devices)
+    if not devices:
+        return []
+    with ThreadPoolExecutor(max_workers=min(16, len(devices))) as ex:
+        return list(ex.map(poll_room, devices))
 
 def cast_play(dev, track, base_url, user_id):
     """Point the speaker at a signed stream URL and press play."""
@@ -1298,7 +1317,7 @@ class Handler(BaseHTTPRequestHandler):
                 "position": r["position"], "played_at": r["played_at"]}
                 for r in rows])
         if path == "/api/cast/rooms":
-            rooms = [poll_room(d) for d in known_devices()]
+            rooms = poll_rooms(known_devices())
             diagnostics = [] if any(r["online"] for r in rooms) \
                 else NO_SPEAKERS_DIAGNOSTICS
             return self.send_json({"rooms": rooms, "diagnostics": diagnostics,

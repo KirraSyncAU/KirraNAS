@@ -546,9 +546,14 @@ class KirraNVRTests(unittest.TestCase):
         src=Path(app.__file__).read_text()
         self.assertIn("systemctl enable {bundle_id} && systemctl restart {bundle_id}",src)
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"/"static"/"sw.js"
-        self.assertIn("kirraplay-suite-shell-v3",shipped.read_text())
+        self.assertIn("kirraplay-suite-shell-v4",shipped.read_text())
         compose=app.bundle_compose("kirraplaysuite")
         self.assertIn("./data:/opt/kirraplaysuite-data",compose)
+        # hub12 stuck loading rooms: parallel poll, short timeout
+        embedded=(Path(app.__file__).parent/"apps"/"kirraplaysuite"/"app.py").read_text()
+        for tok in ("def poll_rooms","poll_rooms(known_devices())",
+                    "def poll_room(dev, timeout=2)"):
+            self.assertIn(tok,embedded)
     def test_embedded_bundle_auto_refresh_after_curl_update(self):
         # Rasel hub12 26 Dec: curl update overlays new embedded code
         # but installed KirraPlay kept running shell v2. Portal
@@ -567,8 +572,12 @@ class KirraNVRTests(unittest.TestCase):
             app.APPS_DIR=td/"apps"
             app.is_live_mode=lambda: False
             app.audit=lambda *a,**k: None
-            app.start_bundle_install=lambda bid,mode="docker": (
-                calls.append((bid,mode)) or {"ok":True,"message":"job"})
+            def _fake_install(bid,mode="docker"):
+                calls.append((bid,mode))
+                # success path records fingerprint (start alone must not)
+                app._mark_embedded_bundle_current(bid)
+                return {"ok":True,"message":"job"}
+            app.start_bundle_install=_fake_install
             shipped=app.APPS_DIR/"kirraplaysuite"/"static"
             shipped.mkdir(parents=True)
             (app.APPS_DIR/"kirraplaysuite"/"app.py").write_text("# v3")
@@ -607,21 +616,30 @@ class KirraNVRTests(unittest.TestCase):
         src=Path(app.__file__).read_text()
         self.assertIn("ensure_embedded_bundles_current()",src)
     def test_app_store_default_only_kirra_apps(self):
-        # Rasel 26 Dec: Default section only Kirra apps, KirraCloud
-        # first; others are normal apps. KirraOffice (in KirraCloud)
-        # is the one default-installed app; Immich is normal now.
+        # Rasel 26 Dec: Default section only Kirra apps, KirraOffice
+        # first; others are normal apps. KirraOffice standalone
+        # (OnlyOffice only, NOT KirraCloud) is the one
+        # default-installed app; KirraCloud/Immich are optional.
         default, other = app.app_store_bundle_sections()
         self.assertEqual([b["id"] for b in default],
                          list(app.KIRRA_BUNDLE_IDS))
-        self.assertEqual(default[0]["id"], "nextcloud-onlyoffice")
-        self.assertIn("KirraCloud", default[0]["name"])
+        self.assertEqual(default[0]["id"], "kirraoffice")
+        self.assertIn("KirraOffice", default[0]["name"])
+        self.assertEqual(default[1]["id"], "nextcloud-onlyoffice")
         for bid in ("immich", "jellyfin", "kirraphotos", "adguard",
                     "dockhand", "duplicati", "urbackup", "cosmos"):
             self.assertIn(bid, [b["id"] for b in other], bid)
             self.assertFalse(app.is_kirra_app(
                 next(b for b in app.BUNDLES if b["id"] == bid)), bid)
-        self.assertEqual(app.DEFAULT_INSTALLED_BUNDLES,
-                         ("nextcloud-onlyoffice",))
+        self.assertEqual(app.DEFAULT_INSTALLED_BUNDLES, ("kirraoffice",))
+        # standalone KirraOffice compose: OnlyOffice only, no Nextcloud
+        office = app.bundle_compose("kirraoffice")
+        self.assertIn("onlyoffice/documentserver", office)
+        self.assertIn('"8082:80"', office)
+        self.assertNotIn("nextcloud:", office)
+        self.assertEqual(app.app_https_endpoint(
+            next(b for b in app.BUNDLES if b["id"] == "kirraoffice")),
+            (8483, "https"))
         # catalog Kirra built-ins are Kirra apps; custom apps are normal
         for a in app.CATALOG:
             self.assertEqual(app.is_kirra_app(a),
@@ -633,26 +651,27 @@ class KirraNVRTests(unittest.TestCase):
         for tok in ("Default — Kirra apps", "__DEFAULT_BUNDLES__",
                     "__OTHER_BUNDLES__", "__KIRRA_APPS__",
                     "Install KirraOffice (default)",
-                    "⭐ Default installed — KirraOffice inside",
+                    "⭐ Default installed — KirraOffice",
                     "ensure_default_kirraoffice()"):
             self.assertIn(tok, src)
-        # default install is KirraCloud/KirraOffice only, never Immich
+        # default install is KirraOffice only, never KirraCloud/Immich
         import inspect
         body = inspect.getsource(app.install_default_apps)
-        self.assertIn("nextcloud-onlyoffice", body)
+        self.assertIn('"kirraoffice"', body)
+        self.assertNotIn("nextcloud-onlyoffice", body)
         self.assertNotIn('"immich"', body)
         # auto-install guards: never demo/live/NAS-only, opt-out honoured
         guard = inspect.getsource(app.ensure_default_kirraoffice)
         for tok in ("DEMO", "NAS_ONLY", "is_live_mode()",
                     "kirraoffice_default_install",
-                    "kirraoffice_default_attempted"):
+                    "kirraoffice_standalone_default_attempted"):
             self.assertIn(tok, guard)
     def test_record_quality_ui(self):
         for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
             self.assertIn(tok, app.PAGE if hasattr(app,"PAGE") else open(app.__file__).read())
     def test_gate_icons_relevant_not_letter(self):
         # Rasel 25 Dec: gatekeeper shows relevant app icon, not letter K
-        expect={"kirranvr":"cctv","nextcloud-onlyoffice":"briefcase",
+        expect={"kirranvr":"cctv","kirraoffice":"briefcase","nextcloud-onlyoffice":"cloud",
                 "kirraphotos":"image","jellyfin":"film",
                 "kirrateam-vault":"key","casaos":"house","webmin":"settings"}
         for app_id,icon in expect.items():
