@@ -17,13 +17,14 @@ Ashi and Arizrah developers on his team. Copyright: KirraSyncAU@gmail.com
 MIT licensed. Clean-room implementation; no upstream code or branding.
 """
 import argparse, datetime, hashlib, hmac, html, json, mimetypes, os, platform
-import secrets, shutil, ssl, struct, sys, threading, time, urllib.parse, urllib.request
+import secrets, shutil, ssl, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
-VERSION = "0.2.0"
-PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg"}
+VERSION = "0.2.1"
+PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg",
+              ".heic", ".heif", ".tif", ".tiff"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 LOCKED_EXT = ".kplock"
 SESSIONS = {}
@@ -45,6 +46,7 @@ IS_64 = ARCH == "64"
 # Feature gates: 64-bit is the base; 32-bit gets what it can handle.
 FEATURES = {
     "viewer": True,
+    "thumbnails": True,   # cached grid previews, photos + video posters
     "archive": True,
     "locked_folder": IS_64,          # encryption + memory: 64-bit only
     "face_recognition": IS_64,       # phase 2+, 64-bit only
@@ -176,6 +178,8 @@ def oidc_cfg():
 def oidc_exchange(cfg, code, redirect_uri):
     ca = cfg.get("ca_file") or ""
     if ca and not Path(ca).exists():
+        # Native/Docker CA path drift (hub5 SSO failure): fall back to
+        # the known KirraNAS CA locations before giving up.
         for cand in ("/opt/kirranas/ca.pem", "/kirranas-ca.pem"):
             if Path(cand).exists(): ca = cand; break
     ctx = ssl.create_default_context(cafile=ca) if ca and Path(ca).exists() else None
@@ -361,6 +365,103 @@ def item_src(it, kind="photos"):
     if kind == "archive":
         return "/archive-file/" + quote(it["path"])
     return f"/file-r/{it.get('root', 0)}/" + quote(it["path"])
+
+# --------------------------------------------------------- thumbnails ---
+# Grid previews (Rasel 26 Dec: "Photos worked. No thumbnail preview.
+# Video thumbs missing."): the grid used to load full-size originals
+# (slow/blank on big photos) and videos showed a bare icon. Now every
+# card loads a small cached JPEG: photos resized, videos get a poster
+# frame. Engine: Pillow if present, else ffmpeg (KirraNAS installs it;
+# bundle Docker installs it on first start), else original/placeholder
+# fallback so the grid never breaks. Cache lives in the app home,
+# keyed by path+mtime+size — originals are never modified.
+THUMB_W = 400 if IS_64 else 256
+_THUMB_LOCKS = {}
+_THUMB_ENGINE = None
+
+def thumb_engine():
+    global _THUMB_ENGINE
+    if _THUMB_ENGINE is None:
+        try:
+            import PIL.Image  # noqa
+            _THUMB_ENGINE = "pillow+ffmpeg" if shutil.which("ffmpeg") else "pillow"
+        except Exception:
+            _THUMB_ENGINE = "ffmpeg" if shutil.which("ffmpeg") else "none"
+    return _THUMB_ENGINE
+
+def thumb_cache_path(src, width):
+    st = Path(src).stat()
+    key = hashlib.sha256(
+        f"{Path(src).resolve()}|{st.st_mtime_ns}|{st.st_size}|{width}".encode()
+    ).hexdigest()
+    d = CFG.home / "thumbs" / key[:2]
+    d.mkdir(parents=True, exist_ok=True)
+    return d / (key + ".jpg")
+
+def _thumb_pillow(src, dest, width):
+    from PIL import Image, ImageOps
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((width, width))
+        im.save(dest, "JPEG", quality=80)
+
+def _thumb_ffmpeg(src, dest, width, video):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not installed")
+    vf = f"scale='min({width},iw)':-2"
+    # poster frame ~1s in; retry at 0s for very short clips
+    for ss in (["-ss", "1"] if video else []), (["-ss", "0"] if video else []):
+        r = subprocess.run(
+            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *ss,
+             "-i", str(src), "-frames:v", "1", "-vf", vf, "-q:v", "4",
+             str(dest)], capture_output=True, timeout=30)
+        if r.returncode == 0 and Path(dest).exists() and Path(dest).stat().st_size:
+            return
+    raise RuntimeError("ffmpeg thumbnail failed")
+
+def make_thumbnail(src, width=THUMB_W):
+    """Cached JPEG preview for a photo or video; None if no engine
+    could make one (caller falls back to original/placeholder)."""
+    src = Path(src)
+    if not src.is_file() or src.suffix.lower() == ".svg":
+        return None
+    width = max(64, min(1600, int(width)))
+    dest = thumb_cache_path(src, width)
+    if dest.exists() and dest.stat().st_size:
+        return dest
+    with LOCK:
+        lock = _THUMB_LOCKS.setdefault(str(dest), threading.Lock())
+    with lock:
+        if dest.exists() and dest.stat().st_size:
+            return dest
+        tmp = dest.with_suffix(f".{secrets.token_hex(4)}.tmp.jpg")
+        video = src.suffix.lower() in VIDEO_EXTS
+        try:
+            if not video:
+                try:
+                    _thumb_pillow(src, tmp, width)
+                except Exception:
+                    _thumb_ffmpeg(src, tmp, width, video=False)
+            else:
+                _thumb_ffmpeg(src, tmp, width, video=True)
+            tmp.replace(dest)
+            return dest
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            return None
+
+def item_thumb(it, kind="photos"):
+    if kind == "archive":
+        return "/archive-thumb/" + quote(it["path"])
+    return f"/thumb-r/{it.get('root', 0)}/" + quote(it["path"])
+
+def viewer_src(it, kind="photos"):
+    # Browsers cannot render HEIC/TIFF originals: viewer gets a large
+    # cached JPEG instead; everything else streams the original.
+    if Path(it["name"]).suffix.lower() in (".heic", ".heif", ".tif", ".tiff"):
+        return item_thumb(it, kind) + "?w=1600"
+    return item_src(it, kind)
 
 def auto_provision_sso(user):
     """First KirraNAS SSO sign-in: no setup wizard, gallery auto-found."""
@@ -572,11 +673,58 @@ h2.day{position:sticky;top:0;background:#0f1226;padding:10px 16px;margin:0;z-ind
 .kpArrow{position:absolute;top:50%;transform:translateY(-50%);font-size:44px;line-height:1;
  padding:10px 18px;border-radius:50%;background:rgba(20,12,40,.8);border:1px solid #7c5cff;z-index:2}
 #kpPrev{left:12px}#kpNext{right:12px}
+/* card actions hidden until corner/right-click/select (Rasel 26 Dec) */
+.corner{position:absolute;top:6px;right:6px;z-index:4;width:34px;height:34px;
+ border-radius:50%;background:rgba(10,8,30,.72);color:#fff;font-size:19px;
+ line-height:1;padding:0;border:1px solid rgba(255,255,255,.35)}
+.corner:hover{background:#6c5ce7}
+.kpMenu{position:absolute;top:44px;right:6px;z-index:6;background:#232856;
+ border:1px solid #4a4f8f;border-radius:10px;padding:6px;display:none;
+ min-width:190px;box-shadow:0 10px 30px rgba(0,0,0,.55)}
+.kpMenu.open{display:block}
+.kpMenu button{display:block;width:100%;text-align:left;background:none;
+ padding:9px 10px;border-radius:7px;font-size:14px}
+.kpMenu button:hover{background:#6c5ce7}
+.kpCheck{position:absolute;top:6px;left:6px;z-index:4;width:30px;height:30px;
+ border-radius:50%;background:rgba(10,8,30,.72);color:#fff;display:none;
+ place-items:center;font-size:17px;border:2px solid rgba(255,255,255,.6)}
+body.kpSelecting .kpCheck{display:grid}
+body.kpSelecting .card{cursor:pointer}
+.card.kpSel{outline:3px solid #ffd166;outline-offset:-3px}
+.card.kpSel .kpCheck{background:#ffd166;color:#221a00;border-color:#ffd166}
+#kpBulk{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:60;
+ background:#232856;border:1px solid #6c5ce7;border-radius:14px;padding:10px 14px;
+ display:none;gap:8px;align-items:center;flex-wrap:wrap;max-width:94vw;
+ box-shadow:0 12px 36px rgba(0,0,0,.6)}
+#kpBulk.open{display:flex}
+/* view options: list / grid sizes (Rasel 26 Dec) */
+body.kpGridS .grid{grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:7px}
+body.kpGridS .card img{height:105px}
+body.kpGridL .grid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+body.kpGridL .card img{height:240px}
+body.kpList .grid{grid-template-columns:1fr;gap:6px}
+body.kpList .card{display:flex;align-items:center}
+body.kpList .card img{width:74px;height:56px;flex:none}
+body.kpList .card .ov{display:none}
+body.kpList .card .meta{flex:1}
+body.kpList .corner{top:50%;transform:translateY(-50%)}
+body.kpList .kpCheck{top:50%;transform:translateY(-50%);left:84px}
+body.kpList .kpMenu{top:8px}
+.kpViewBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.kpViewBar button{background:#1c2147;padding:6px 11px;border-radius:999px}
+.kpViewBar button.on{background:#6c5ce7}
 #kpBar{position:absolute;top:0;left:0;right:0;display:flex;gap:10px;align-items:center;
  padding:12px 16px;color:#fff;flex-wrap:wrap}
 """
 
 VIEWER_HTML = """
+<div id=kpBulk role=toolbar aria-label="Selected photos actions">
+ <b id=kpBulkCount>0 selected</b>
+ <button onclick="kpBulk('favourite')">⭐ Favourite</button>
+ <button onclick="kpBulk('archive')">📦 Archive</button>
+ <button onclick="kpBulk('lock')">🔒 Lock</button>
+ <button onclick="kpClearSel()">✕ Clear</button>
+ <button onclick="kpToggleSelect(false)">Done</button></div>
 <div id=kpViewer role=dialog aria-label="KirraPhotos viewer">
  <div id=kpBar><b id=kpName></b><span id=kpCount></span>
  <button id=kpPrevBtn title="Previous (Left arrow)">‹ Prev</button>
@@ -594,6 +742,72 @@ VIEWER_HTML = """
 </div>
 <script>
 let kpIdx=0;
+function kpSetView(v){document.body.classList.remove('kpGridS','kpGridL','kpList');
+ if(v==='small')document.body.classList.add('kpGridS');
+ if(v==='large')document.body.classList.add('kpGridL');
+ if(v==='list')document.body.classList.add('kpList');
+ try{localStorage.setItem('kpView',v);}catch(e){}
+ document.querySelectorAll('[data-kpview]').forEach(b=>
+  b.classList.toggle('on',b.dataset.kpview===v));}
+document.addEventListener('DOMContentLoaded',()=>{
+ let v='medium';try{v=localStorage.getItem('kpView')||'medium';}catch(e){}
+ kpSetView(v);});
+/* --- card actions: top-corner menu, right-click, select mode --- */
+function kpCard(el){return el.closest('.card');}
+function kpCloseMenus(){document.querySelectorAll('.kpMenu.open')
+ .forEach(m=>m.classList.remove('open'));}
+function kpMenu(btn,ev){if(ev)ev.stopPropagation();
+ const m=kpCard(btn).querySelector('.kpMenu'),was=m.classList.contains('open');
+ kpCloseMenus();if(!was)m.classList.add('open');}
+function kpContext(ev){ev.preventDefault();
+ const card=kpCard(ev.target);if(!card)return;
+ kpCloseMenus();card.querySelector('.kpMenu').classList.add('open');}
+document.addEventListener('click',e=>{
+ if(!e.target.closest('.kpMenu')&&!e.target.closest('.corner'))kpCloseMenus();});
+function kpPost(url,data){return fetch(url,{method:'POST',
+ headers:{'Content-Type':'application/x-www-form-urlencoded'},
+ body:new URLSearchParams(data)});}
+function kpAction(action,btn){const c=kpCard(btn);kpCloseMenus();
+ const src=c.dataset.src,path=c.dataset.path,kind=c.dataset.kind;
+ if(action==='open'){c.querySelector('img').click();return;}
+ if(action==='download'){location.href=src;return;}
+ if(action==='edit'){location.href='/edit?src='+encodeURIComponent(src);return;}
+ if(action==='favourite'){kpPost('/favourite',{src}).then(()=>location.reload());return;}
+ if(action==='restore'){kpPost('/restore-photo',{path}).then(()=>location.reload());return;}
+ if(action==='archive'){if(confirm('Archive '+c.dataset.name+'?'))
+  kpPost('/archive-photo',{path}).then(()=>location.reload());return;}
+ if(action==='lock'){const pw=prompt('Locked folder password for '+c.dataset.name);
+  if(pw)kPPostLock(path,pw);return;}}
+function kPPostLock(path,pw){kpPost('/lock-photo',{path,password:pw})
+ .then(r=>{if(r.ok)location.reload();
+  else r.text().then(t=>alert('Lock failed — wrong password?'));});}
+function kpToggleSelect(force){const on=force!==undefined?force:
+ !document.body.classList.contains('kpSelecting');
+ document.body.classList.toggle('kpSelecting',on);
+ document.getElementById('kpBulk').classList.toggle('open',on);
+ const b=document.getElementById('kpSelectBtn');
+ if(b)b.textContent=on?'☑ Selecting…':'☑ Select';
+ if(!on)kpClearSel();kpBulkCount();}
+function kpCardClick(ev,idx){if(document.body.classList.contains('kpSelecting')){
+ ev.stopPropagation();const c=kpCard(ev.target);
+ c.classList.toggle('kpSel');
+ c.querySelector('.kpCheck').textContent=c.classList.contains('kpSel')?'✓':'';
+ kpBulkCount();return;}openViewer(idx);}
+function kpSelected(){return[...document.querySelectorAll('.card.kpSel')];}
+function kpClearSel(){kpSelected().forEach(c=>{c.classList.remove('kpSel');
+ c.querySelector('.kpCheck').textContent='';});kpBulkCount();}
+function kpBulkCount(){const n=kpSelected().length;
+ document.getElementById('kpBulkCount').textContent=n+' selected';}
+function kpBulk(action){const sel=kpSelected();
+ if(!sel.length){alert('Select photos first — tap them.');return;}
+ let password='';
+ if(action==='lock'){password=prompt('Locked folder password');if(!password)return;}
+ if(action==='archive'&&!confirm('Archive '+sel.length+' photo(s)?'))return;
+ kpPost('/bulk',{action,password,
+  srcs:JSON.stringify(sel.map(c=>c.dataset.src)),
+  paths:JSON.stringify(sel.map(c=>c.dataset.path))})
+ .then(r=>r.json()).then(d=>{alert(d.message||'Done');location.reload();})
+ .catch(()=>alert('Bulk action failed'));}}
 function kpShow(){
  const it=(window.KP_ITEMS||[])[kpIdx]; if(!it)return;
  document.getElementById('kpName').textContent=it.name;
@@ -650,6 +864,13 @@ def page(title, body):
             f"<a href='/folders'>📁 Folders</a><a href='/places'>📍 Places</a>"
             f"<a href='/search'>🔍 Search</a><a href='/favourites'>⭐ Favourites</a>"
             f"<a href='/archive'>Archive</a>"
+            "<span class=kpViewBar title='View options'>👁"
+            "<button data-kpview=list onclick=\"kpSetView('list')\" title='List view'>☰ List</button>"
+            "<button data-kpview=small onclick=\"kpSetView('small')\" title='Small thumbnails'>▦ S</button>"
+            "<button data-kpview=medium onclick=\"kpSetView('medium')\" title='Medium thumbnails'>▦ M</button>"
+            "<button data-kpview=large onclick=\"kpSetView('large')\" title='Large thumbnails'>▦ L</button></span>"
+            "<a href='#' id=kpSelectBtn onclick='kpToggleSelect();return false' "
+            "title='Select photos for bulk actions'>☑ Select</a>"
             f"<a href='/locked'>🔒 Locked</a><a href='/logout'>Sign out</a></nav></header>"
             f"{warn}<div id=kpScan style='display:none;padding:8px 16px'>"
             f"🔍 Scanning gallery… <progress id=kpScanBar max=100 value=0 style='width:220px'></progress> "
@@ -709,7 +930,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_bytes(200, json.dumps(
                     {"app": "KirraPhotos", "version": VERSION, "arch": ARCH,
                      "features": FEATURES, "sso": bool(oidc_cfg()["issuer"]), "sso_secret_set": bool(oidc_cfg()["client_secret"]), "sso_ca_exists": bool(oidc_cfg()["ca_file"] and Path(oidc_cfg()["ca_file"]).exists()),
-                     "setup_done": bool(CFG.data.get("setup_done"))}).encode(), "application/json")
+                     "setup_done": bool(CFG.data.get("setup_done")),
+                     "thumbnails": thumb_engine()}).encode(), "application/json")
             if path == "/oidc/login":
                 return self.oidc_login()
             if path == "/oidc/callback":
@@ -753,6 +975,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.archive_page()
             if path == "/locked":
                 return self.locked_page()
+            if path.startswith("/thumb-r/"):
+                rest = path[9:]
+                idx, _, rel = rest.partition("/")
+                roots = gallery_roots(self.session_user() or "")
+                if not idx.isdigit() or int(idx) >= len(roots):
+                    return self.send_bytes(404, b"not found", "text/plain")
+                return self.serve_thumb(Path(roots[int(idx)]), rel, qs)
+            if path.startswith("/thumb/"):
+                return self.serve_thumb(CFG.library, path[7:], qs)
+            if path.startswith("/archive-thumb/"):
+                return self.serve_thumb(CFG.archive_dir, path[15:], qs)
             if path.startswith("/file-r/"):
                 rest = path[8:]
                 idx, _, rel = rest.partition("/")
@@ -797,44 +1030,52 @@ class Handler(BaseHTTPRequestHandler):
 
     def cards(self, items, kind, offset=0):
         out = []
-        viewer_items = [{"src": item_src(it, kind), "name": it["name"],
+        viewer_items = [{"src": viewer_src(it, kind), "name": it["name"],
                          "video": bool(it["video"]), "size": it.get("size", 0),
                          "date": it.get("date", ""), "album": it.get("album", ""), "title": it.get("title", ""), "tags": it.get("tags", ""), "geo": it.get("geo")}
                         for it in items]
         for idx, it in enumerate(items):
             src = item_src(it, kind)
-            img = (f"<img loading=lazy src='{src}' onclick='openViewer({idx + offset})' "
-                   f"title='Open in KirraPhotos viewer (‹ › arrows, keyboard, swipe)'>"
-                   if not it["video"] else
-                   f"<div style='height:150px;display:grid;place-items:center;font-size:44px;cursor:pointer' "
-                   f"onclick='openViewer({idx + offset})' title='Play in KirraPhotos viewer'>🎞️</div>")
-            actions = ""
+            thumb = item_thumb(it, kind)
+            # cached thumbnail preview (video = poster frame); if the
+            # thumb cannot be made, fall back to the original photo.
+            # Actions are hidden (Rasel 26 Dec): top-corner ⋯ menu,
+            # right-click menu, or ☑ Select mode for bulk actions —
+            # no Archive/Lock buttons cluttering every photo.
+            img = (f"<img loading=lazy src='{thumb}' "
+                   f"onerror=\"this.onerror=null;this.src='{src}'\" "
+                   f"onclick='kpCardClick(event,{idx + offset})' "
+                   f"title='Open in KirraPhotos viewer (‹ › arrows, keyboard, swipe); "
+                   f"right-click for actions'>")
+            fav = item_src(it) in (CFG.data.get("favourites") or [])
+            menu = [f"<button onclick=\"kpAction('open',this)\">👁 Open</button>"]
             if kind == "photos":
-                fav = item_src(it) in (CFG.data.get("favourites") or [])
-                actions += (f"<a class=btn href='/edit?src={quote(item_src(it))}' "
-                            f"title='Edit title/tags'>✏️</a> ")
-                actions += (f"<form method=post action=/favourite style='display:inline'>"
-                            f"<input type=hidden name=src value='{html.escape(item_src(it))}'>"
-                            f"<button title='Favourite'>{'⭐' if fav else '☆'}</button></form> ")
+                menu.append(f"<button onclick=\"kpAction('favourite',this)\">"
+                            f"{'⭐ Unfavourite' if fav else '☆ Favourite'}</button>")
+                menu.append("<button onclick=\"kpAction('edit',this)\">✏️ Edit title/tags</button>")
+            menu.append("<button onclick=\"kpAction('download',this)\">⬇ Download</button>")
             if kind == "photos" and it.get("root", 0) == 0:
-                actions = (f"<form method=post action=/archive-photo>"
-                           f"<input type=hidden name=path value='{html.escape(it['path'])}'>"
-                           f"<button>📦 Archive</button></form>")
+                menu.append("<button onclick=\"kpAction('archive',this)\">📦 Archive</button>")
                 if FEATURES["locked_folder"]:
-                    actions += (f"<form method=post action=/lock-photo>"
-                                f"<input type=hidden name=path value='{html.escape(it['path'])}'>"
-                                f"<input type=password name=password placeholder='Locked password' size=14>"
-                                f"<button>🔒 Lock</button></form>")
+                    menu.append("<button onclick=\"kpAction('lock',this)\">🔒 Lock</button>")
                 else:
-                    actions += "<button disabled title='64-bit only'>🔒 Lock (64-bit only)</button>"
+                    menu.append("<button disabled title='64-bit only'>🔒 Lock (64-bit only)</button>")
             elif kind == "archive":
-                actions = (f"<form method=post action=/restore-photo>"
-                           f"<input type=hidden name=path value='{html.escape(it['path'])}'>"
-                           f"<button>↩ Restore</button></form>")
+                menu.append("<button onclick=\"kpAction('restore',this)\">↩ Restore</button>")
+            menu.append("<button onclick=\"kpToggleSelect(true);kpCloseMenus()\">☑ Select…</button>")
             ov = (f"<div class=ov>{html.escape(it.get('title') or it.get('date',''))}"
-                  f"{' · 🎞️' if it['video'] else ''}{' · 📍' if it.get('geo') else ''}</div>") if kind == "photos" else ""
-            out.append(f"<div class=card>{img}{ov}<div class=meta>{html.escape(it['name'])}"
-                       f"<br>{it['size']//1024} KB {actions}</div></div>")
+                  f"{' · 🎞️' if it['video'] else ''}{' · 📍' if it.get('geo') else ''}"
+                  f"{' · ⭐' if fav else ''}</div>") if kind == "photos" else ""
+            out.append(
+                f"<div class=card data-kind='{kind}' data-src='{html.escape(src)}' "
+                f"data-path='{html.escape(it['path'])}' data-name='{html.escape(it['name'])}' "
+                f"oncontextmenu='kpContext(event)'>"
+                f"<span class=kpCheck></span>"
+                f"<button class=corner title='Actions (or right-click)' "
+                f"onclick='kpMenu(this,event)'>⋯</button>"
+                f"<div class=kpMenu>{''.join(menu)}</div>"
+                f"{img}{ov}<div class=meta>{html.escape(it['name'])}"
+                f"<br>{it['size']//1024} KB</div></div>")
         script = ("<script>window.KP_ITEMS=" + json.dumps(viewer_items) + ";</script>"
                   if viewer_items else "")
         return script + ("".join(out) or "<p class=msg>No photos here yet. Add photos to the library folder.</p>")
@@ -919,7 +1160,7 @@ class Handler(BaseHTTPRequestHandler):
             offset += len(group)
         # one KP_ITEMS for the whole chunk (cards() emitted per-group
         # scripts; this final one wins and matches offset indexes)
-        viewer_items = [{"src": item_src(it), "name": it["name"],
+        viewer_items = [{"src": viewer_src(it), "name": it["name"],
                          "video": bool(it["video"]), "size": it.get("size", 0),
                          "date": it.get("date", ""), "album": it.get("album", ""), "title": it.get("title", ""), "tags": it.get("tags", ""), "geo": it.get("geo")}
                         for it in chunk]
@@ -931,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
         items = scan_gallery(self.session_user() or "")
         cards = []
         for a in albums_of(items):
-            cover = item_src(a["cover"]) if a["cover"] else ""
+            cover = item_thumb(a["cover"]) if a["cover"] else ""
             img = f"<img loading=lazy src='{cover}'>" if cover else "<div style='height:150px;display:grid;place-items:center;font-size:44px'>🎞️</div>"
             cards.append(f"<a class=album href='/album?name={quote(a['name'])}'>{img}"
                          f"<div><b>🗂 {html.escape(a['name'])}</b><br>{len(a['items'])} items</div></a>")
@@ -1061,6 +1302,30 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         self.send_bytes(200, target.read_bytes(), ctype)
 
+    def serve_thumb(self, root, rel, qs):
+        target = safe_join(root, rel)
+        if not target.is_file():
+            return self.send_bytes(404, b"not found", "text/plain")
+        try:
+            width = int(qs.get("w", [THUMB_W])[0])
+        except Exception:
+            width = THUMB_W
+        thumb = make_thumbnail(target, width)
+        cache = {"Cache-Control": "private, max-age=604800"}
+        if thumb:
+            return self.send_bytes(200, thumb.read_bytes(), "image/jpeg", cache)
+        # No engine / undecodable: browser-renderable photos fall back
+        # to the original; videos/HEIC get a labelled placeholder.
+        if target.suffix.lower() in (".jpg", ".jpeg", ".png", ".gif",
+                                      ".webp", ".bmp", ".avif", ".svg"):
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            return self.send_bytes(200, target.read_bytes(), ctype, cache)
+        icon = "🎞️" if target.suffix.lower() in VIDEO_EXTS else "📷"
+        svg = (f"<svg xmlns='http://www.w3.org/2000/svg' width='400' height='300'>"
+               f"<rect width='400' height='300' fill='#1c2147'/>"
+               f"<text x='200' y='165' font-size='64' text-anchor='middle'>{icon}</text></svg>")
+        return self.send_bytes(200, svg.encode(), "image/svg+xml", cache)
+
     # -- POST ------------------------------------------------------------
     def do_POST(self):
         path = urlparse(self.path).path
@@ -1108,6 +1373,8 @@ class Handler(BaseHTTPRequestHandler):
                         CFG.data["metadata"] = meta
                         CFG.save()
                 return self.redirect("/")
+            if path == "/bulk":
+                return self.bulk_action(f)
             if path == "/archive-photo":
                 archive_photo(f["path"]); return self.redirect("/")
             if path == "/restore-photo":
@@ -1126,6 +1393,46 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self.send_bytes(400, page("Error", f"<p class=err>{html.escape(str(e))}</p>"
                                              f"<p><a class=btn href='/'>Back</a></p>"))
+
+    def bulk_action(self, f):
+        """Select-mode bulk actions: favourite / archive / lock."""
+        action = f.get("action", "")
+        try:
+            srcs = json.loads(f.get("srcs", "[]"))
+            paths = json.loads(f.get("paths", "[]"))
+        except Exception:
+            srcs, paths = [], []
+        done, failed = 0, 0
+        if action == "favourite":
+            with LOCK:
+                favs = CFG.data.get("favourites") or []
+                for src in srcs:
+                    if src not in favs:
+                        favs.append(src); done += 1
+                CFG.data["favourites"] = favs; CFG.save()
+        elif action in ("archive", "lock"):
+            for src, path in zip(srcs, paths):
+                # only library (root 0) photos can archive/lock
+                if not src.startswith("/file-r/0/"):
+                    failed += 1; continue
+                try:
+                    if action == "archive":
+                        archive_photo(path)
+                    else:
+                        lock_photo(path, f.get("password", ""))
+                    done += 1
+                except Exception:
+                    failed += 1
+        else:
+            return self.send_bytes(400, json.dumps(
+                {"ok": False, "message": "Unknown bulk action."}).encode(),
+                "application/json")
+        msg = f"{done} photo(s) {action}d" if action != "favourite" else f"{done} favourited"
+        if failed:
+            msg += f", {failed} skipped (not in main library or failed)"
+        return self.send_bytes(200, json.dumps(
+            {"ok": True, "done": done, "failed": failed, "message": msg}).encode(),
+            "application/json")
 
 def main():
     global CFG

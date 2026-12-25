@@ -1,5 +1,17 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPhotos 0.2.1 thumbnail previews (Rasel, 26 Dec: "Photos worked.
+  No thumbnail preview. Video thumbs missing."): Timeline/Albums/
+  Search/Favourites/Folders grids now load small cached JPEG previews
+  instead of full-size originals, and videos get a poster-frame
+  thumbnail. Cache keyed by path+mtime+size in the app home, originals
+  untouched, original fallback if a thumb cannot be made. Bundle
+  installs the engine: Docker first start installs ffmpeg + Pillow
+  (never blocks start offline), native apt gains ffmpeg + python3-pil.
+  HEIC/HEIF/TIFF photos now appear, viewer via large cached JPEG.
+  Cards decluttered: Archive/Lock hidden in top-corner ⋯ / right-click
+  menu, ☑ Select mode with bulk actions; view options ☰ List and
+  ▦ Small/Medium/Large grid (remembered).
 - Embedded bundles auto-refresh after a KirraNAS update (Rasel hub12, 26 Dec): a curl update overlays new KirraPlay/KirraPhotos code on disk, but the installed bundle kept running the old code until a manual App Store reinstall (hub12 stayed on shell v2, stuck loading rooms). On portal startup, installed embedded bundles whose shipped code changed since the last refresh (fingerprint in config; no fingerprint = refresh once) are now reinstalled once in the background with task-bar progress — Docker pull + force-recreate or native recopy + restart — preserving the data folder and the existing OIDC client secret, so library/config/SSO survive and no manual step is needed. Manual App Store installs record the fingerprint so startup never redoes them. Never in demo/live mode; not-installed bundles are never auto-installed by this check.
 - KirraPlay bundle update path fixed (Rasel hub12, 26 Dec): reinstall/update of embedded-code bundles (KirraPlay Suite, KirraPhotos) now pulls images (best-effort offline) and force-recreates containers so new code actually runs — plain `compose up -d` kept the pre-fix shell v2 container alive (stuck loading rooms). Embedded KirraPlay static synced to shell v3. Native update syncs static/ atomically (stale files removed, full GitHub fallback incl. static) and restarts the systemd service (enable --now did not restart a running service). Data folder and OIDC client secret preserved across updates.
 - KirraPhotos 0.2.0: Continue with KirraNAS now real OIDC SSO straight

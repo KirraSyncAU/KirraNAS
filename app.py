@@ -1195,6 +1195,8 @@ def _compose_oidc_secret(app_id):
             texts=[]
             try: texts.append((APPS_DIR/folder/"docker-compose.yml").read_text())
             except Exception: pass
+            # Native installs bake the secret into the systemd unit, not
+            # compose (KirraPhotos hub5 SSO failure): heal from there too.
             for pat in (APPS_DIR/folder/"native", Path("/etc/systemd/system")):
                 try:
                     for unit in pat.glob("*.service"): texts.append(unit.read_text())
@@ -5442,7 +5444,7 @@ def bundle_compose(bundle_id):
       - KIRRAPHOTOS_OIDC_REDIRECT_URI=https://{host}:8481/oidc/callback
       - KIRRAPHOTOS_OIDC_CA_FILE=/kirranas-ca.pem
     volumes: ["./data:/opt/kirraphotos-data","./app.py:/opt/kirraphotos/app.py:ro","/srv:/srv","/home:/home","/mnt:/mnt","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro","/etc/localtime:/etc/localtime:ro"]
-    command: ["python3","/opt/kirraphotos/app.py","--port","8771"]
+    command: ["sh","-c","command -v ffmpeg >/dev/null || (apt-get update -qq && apt-get install -y -qq ffmpeg) || true; python3 -c 'import PIL' 2>/dev/null || pip install -q pillow || true; exec python3 /opt/kirraphotos/app.py --port 8771"]
     restart: unless-stopped
 """
     if bundle_id=="kirraplaysuite":
@@ -5506,7 +5508,7 @@ BUNDLES=[{"id":"nextcloud-onlyoffice","name":"KirraCloud (Nextcloud + KirraOffic
 {"id":"adguard","name":"AdGuard Home","port":8083,"description":"DNS ad/malware filtering."},
 {"id":"dockhand","name":"Dockhand","port":3000,"description":"Docker management alternative panel."},
 {"id":"kirraphotos","name":"PhotoPrism (alternative photos)","port":2342,"description":"Alternative photo browser (upstream PhotoPrism, credited, auto-configured; 64-bit only). No folder setup inside PhotoPrism: it already watches pools (/srv) and home folders — put photos in a pool folder or ~/Photos (~/Pictures works), then click 🔍 Scan / Index photos here."},
-{"id":"kirraphotos-app","name":"KirraPhotos","port":8771,"description":"KirraPhotos own app: Timeline, Albums, Search, Favourites, viewer, archive and encrypted locked folder. 64-bit full features; ⚠️ 32-bit limited mode — viewer + archive only, smaller pages, locked folder and later features (face recognition, AI search, video transcoding, RAW) are 64-bit only. Continue with KirraNAS lands straight in your gallery (SSO, folders found automatically — Timeline/Albums/Search/Favourites); own login/setup only for standalone. HTTPS on 8481."},
+{"id":"kirraphotos-app","name":"KirraPhotos","port":8771,"description":"KirraPhotos own app: Timeline, Albums, Search, Favourites, cached thumbnail previews (video poster frames too), viewer, archive and encrypted locked folder. 64-bit full features; ⚠️ 32-bit limited mode — viewer + archive only, smaller pages, locked folder and later features (face recognition, AI search, video transcoding, RAW) are 64-bit only. Continue with KirraNAS lands straight in your gallery (SSO, folders found automatically — Timeline/Albums/Search/Favourites); own login/setup only for standalone. HTTPS on 8481."},
 {"id":"kirraplaysuite","name":"KirraPlay Suite (default media)","port":8772,"description":"Default media bundle: KirraPlay player + KirraMedia music library + KirraCast discover/cast to network speakers and TVs (Sonos via local UPnP/DLNA). No subscription, no cloud account, online metadata off by default; your files and open streams only. Docker (host networking for speaker discovery) or native; Continue with KirraNAS SSO or its own login/setup wizard; pools, homes and mounts visible in the folder picker. Open via gatekeeper, HTTPS on 8482."},
 {"id":"jellyfin","name":"Jellyfin (alternative media)","port":8096,"description":"Alternative media server (upstream Jellyfin, credited): movies, TV and music streaming. KirraPlay Suite is the KirraNAS default media bundle."},
 {"id":"kirrateam-vault","name":"KirraTeam Vault (Vaultwarden)","port":8222,"description":"Team password manager: organizations, shared collections, admin reset. Login: click Use single sign-on, enter <kirranas-username>@kirranas.local"},
@@ -6623,7 +6625,7 @@ NATIVE_SPECS={
    "exec":"/opt/photoprism/bin/photoprism start",
    "env":{"PHOTOPRISM_HTTP_PORT":"2342","PHOTOPRISM_STORAGE_PATH":"{home}","PHOTOPRISM_ORIGINALS_PATH":"/srv","PHOTOPRISM_AUTH_MODE":"password","PHOTOPRISM_SITE_TITLE":"KirraPhotos","PHOTOPRISM_OIDC_URI":"https://{host}:8768","PHOTOPRISM_OIDC_PROVIDER":"KirraNAS","PHOTOPRISM_OIDC_REGISTER":"true","PHOTOPRISM_OIDC_REDIRECT":"true","PHOTOPRISM_SITE_URL":"https://{host}:8446/","PHOTOPRISM_INDEX_SCHEDULE":"@every 3h"}},
  "kirraphotos-app":{"port":8771,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7","armv6l":"armv6"},
-   "apt":"ca-certificates curl python3",
+   "apt":"ca-certificates curl python3 ffmpeg python3-pil",
    "script":"mkdir -p /opt/kirraphotos && (cp /opt/kirranas/apps/kirraphotos-app/app.py /opt/kirraphotos/app.py 2>/dev/null || cp apps/kirraphotos-app/app.py /opt/kirraphotos/app.py 2>/dev/null || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraPhotos/main/app.py -o /opt/kirraphotos/app.py)",
    "exec":"/usr/bin/python3 /opt/kirraphotos/app.py --port 8771",
    "env":{"KIRRAPHOTOS_HOME":"{home}","KIRRAPHOTOS_OIDC_ISSUER":"https://{host}:8768","KIRRAPHOTOS_OIDC_REDIRECT_URI":"https://{host}:8481/oidc/callback","KIRRAPHOTOS_OIDC_CA_FILE":"/opt/kirranas/ca.pem"}},
