@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- Installer BIOS/GPT fix (Rasel legacy-BIOS install 26 Dec, failed
+  85%): `grub-install: warning: this GPT partition label contains no
+  BIOS Boot Partition; embedding won't be possible`. The ef02 BIOS
+  boot partition was created last, the root size was rounded up to
+  whole MiB and ate the space reserved for it, and `|| true` hid the
+  sgdisk failure. Now: ESP → 4MiB BIOS boot (ef02, mandatory, verified
+  before formatting/copying) → root/data/swap, sizes floored to MiB,
+  8MiB GPT/alignment overhead reserved in both the wizard plan and
+  the installer script. Also restores the grub-into-target install
+  step that a later snapshot had dropped from the GitHub copy.
 - File Browser thumbnails + no floating doc choice (Rasel 26 Dec):
   photo/video cards now show real cached thumbnails (ffmpeg scale /
   ~1s video poster with ▶ badge, lazy-loaded, icon fallback,

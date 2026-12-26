@@ -107,8 +107,8 @@ installer.*
 ![Step 2 guided partitioning on a real NAS: whole disk selected, swap 0, proposed layout bar](install-real-step2.svg)
 
 *Step 2 — real screenshot: Guided whole disk selected for `/dev/sda`,
-swap 0, and the proposed-layout bar (EFI System 537 MB → KirraNAS
-system fills the disk → BIOS boot 2 MB). The step pills at the top
+swap 0, and the proposed-layout bar (EFI System 537 MB → BIOS boot
+4 MB → KirraNAS system fills the disk). The step pills at the top
 show where you are: 1 Choose disk ✓ → 2 Partitioning → 3 Hostname &
 admin → 4 Summary → 5 Install.*
 
@@ -321,3 +321,14 @@ Newer ISOs include `grub-pc`, `grub-pc-bin` and `grub2-common` on both
 architectures (amd64 also `grub-efi-amd64`), and the installer now checks
 for the tools *before* partitioning and tries this install automatically,
 failing with the disk untouched if it cannot.
+
+### Installer failed at 85%: `no BIOS Boot Partition` (legacy BIOS, fixed in 0.3.5.4)
+`grub-install: warning: this GPT partition label contains no BIOS Boot
+Partition; embedding won't be possible` — the BIOS boot (ef02) partition
+was created last and the system partition, rounded up to whole MiB, took
+the space reserved for it, so legacy GRUB had nowhere to embed. Fixed in
+0.3.5.4: EFI System → 4 MiB BIOS boot (created second, verified before
+formatting) → system/data/swap, with GPT/alignment space reserved.
+**Use the 0.3.5.4 ISO and re-run the installer** on the same disk (it
+will be erased again; other disks are not touched). No live patch —
+the partition layout itself has to be recreated.

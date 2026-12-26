@@ -4098,7 +4098,14 @@ def start_pool_job(form):
 _LIVE_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _LIVE_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _LIVE_ESP_BYTES = 512 * 1024 * 1024
-_LIVE_BIOS_BYTES = 2 * 1024 * 1024
+# BIOS boot (ef02) is created second, right after the ESP, and is
+# mandatory -- Rasel's legacy install 26 Dec 2026 failed at 85% because
+# it was created last, root MiB round-up ate its space, and the failure
+# was swallowed, so GRUB had no BIOS Boot Partition to embed into.
+_LIVE_BIOS_BYTES = 4 * 1024 * 1024
+# GPT/alignment reserve (start alignment + backup GPT + per-partition
+# alignment) kept out of the root/data sizes so the plan always fits.
+_LIVE_GPT_OVERHEAD_BYTES = 8 * 1024 * 1024
 _LIVE_MIN_DISK = 16 * 1000**3
 _LIVE_MIN_ROOT_GB = 12
 
@@ -4293,9 +4300,12 @@ def live_partition_plan(disk_bytes, mode="whole", root_gb=0, data_mode="none",
     if swap_gb < 0 or swap_gb > 64:
         return None, "Swap size must be between 0 and 64 GB."
     swap = int(swap_gb * 1000**3)
-    fixed = _LIVE_ESP_BYTES + _LIVE_BIOS_BYTES + swap
+    fixed = (_LIVE_ESP_BYTES + _LIVE_BIOS_BYTES
+             + _LIVE_GPT_OVERHEAD_BYTES + swap)
     segs = [{"key": "esp", "label": "EFI System", "size_bytes": _LIVE_ESP_BYTES,
-             "fs": "vfat", "mount": "/boot/efi", "color": "#4cc9f0"}]
+             "fs": "vfat", "mount": "/boot/efi", "color": "#4cc9f0"},
+            {"key": "bios", "label": "BIOS boot", "size_bytes": _LIVE_BIOS_BYTES,
+             "fs": "", "mount": "", "color": "#90be6d"}]
     if mode == "whole":
         root = disk_bytes - fixed
         if root < _LIVE_MIN_ROOT_GB * 1000**3:
@@ -4338,8 +4348,6 @@ def live_partition_plan(disk_bytes, mode="whole", root_gb=0, data_mode="none",
     if swap:
         segs.append({"key": "swap", "label": "Swap", "size_bytes": swap,
                      "fs": "swap", "mount": "", "color": "#f9844a"})
-    segs.append({"key": "bios", "label": "BIOS boot", "size_bytes": _LIVE_BIOS_BYTES,
-                 "fs": "", "mount": "", "color": "#90be6d"})
     for s in segs:
         s["size"] = fmt_bytes(s["size_bytes"])
         s["pct"] = round(s["size_bytes"] / disk_bytes * 100, 2) if disk_bytes else 0
@@ -11447,14 +11455,13 @@ function liBar(segs,total,label){
  const tail=free>total*0.005?'<div class="seg unalloc" style="width:'+(free/total*100)+'%"><span>Unallocated</span><span>'+liGB(free)+'</span></div>':'';
  return (label?'<p class=muted style="margin:8px 0 0">'+esc(label)+'</p>':'')+'<div class=partbar>'+parts+tail+'</div>';}
 function liPlanSegs(d){
- if(!d)return[];const ESP=512*1024*1024,BIOS=2*1024*1024,swap=LI.swap_gb*1e9;const segs=[{key:'esp',label:'EFI System',size_bytes:ESP,fs:'vfat',mount:'/boot/efi',color:'#4cc9f0'}];
- if(LI.mode==='whole'){segs.push({key:'root',label:'KirraNAS system',size_bytes:d.size_bytes-ESP-BIOS-swap,fs:'ext4',mount:'/',color:'#7c5cff'});}
+ if(!d)return[];const ESP=512*1024*1024,BIOS=4*1024*1024,OVERHEAD=8*1024*1024,swap=LI.swap_gb*1e9;const segs=[{key:'esp',label:'EFI System',size_bytes:ESP,fs:'vfat',mount:'/boot/efi',color:'#4cc9f0'},{key:'bios',label:'BIOS boot',size_bytes:BIOS,fs:'',mount:'',color:'#90be6d'}];
+ if(LI.mode==='whole'){segs.push({key:'root',label:'KirraNAS system',size_bytes:d.size_bytes-ESP-BIOS-OVERHEAD-swap,fs:'ext4',mount:'/',color:'#7c5cff'});}
  else{segs.push({key:'root',label:'KirraNAS system',size_bytes:LI.root_gb*1e9,fs:'ext4',mount:'/',color:'#7c5cff'});
-  const left=d.size_bytes-ESP-BIOS-swap-LI.root_gb*1e9;
+  const left=d.size_bytes-ESP-BIOS-OVERHEAD-swap-LI.root_gb*1e9;
   if(LI.data_mode==='rest'&&left>0)segs.push({key:'data',label:'Data (pool-ready)',size_bytes:left,fs:'ext4',mount:'/srv/data',color:'#2ec4b6'});
   if(LI.data_mode==='size')segs.push({key:'data',label:'Data (pool-ready)',size_bytes:LI.data_gb*1e9,fs:'ext4',mount:'/srv/data',color:'#2ec4b6'});}
  if(swap)segs.push({key:'swap',label:'Swap',size_bytes:swap,fs:'swap',mount:'',color:'#f9844a'});
- segs.push({key:'bios',label:'BIOS boot',size_bytes:BIOS,fs:'',mount:'',color:'#90be6d'});
  return segs;}
 function liDisk(){return LI.disks.find(d=>d.name===LI.disk);}
 function liSteps(){

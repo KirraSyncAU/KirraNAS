@@ -87,10 +87,21 @@ cd "$WORK"
 # exist in trixie, so the installer is disabled (live image only) and the
 # bootloader is pinned to syslinux. memtest/win32-loader are off for the
 # same reason (win32-loader only makes sense with an installer).
-lb config --distribution "$DIST" --architectures "$ARCH" \
+# Pin Debian mode + mirrors explicitly: live-build otherwise inherits
+# the build host's distro, so building on Ubuntu tries
+# archive.ubuntu.com for trixie, then wants casper instead of live-boot
+# (26 Dec 2026). Pass the host HTTP
+# proxy through when set (sandboxed build hosts); live-build removes it
+# from the chroot apt config before the image is packed.
+PROXY_ARGS=()
+[ -n "${http_proxy:-${HTTP_PROXY:-}}" ] && PROXY_ARGS=(--apt-http-proxy "${http_proxy:-$HTTP_PROXY}")
+lb config --mode debian --distribution "$DIST" --architectures "$ARCH" "${PROXY_ARGS[@]}" \
+  --mirror-bootstrap http://deb.debian.org/debian/ \
+  --mirror-chroot http://deb.debian.org/debian/ \
+  --mirror-binary http://deb.debian.org/debian/ \
   --binary-images iso-hybrid --debian-installer false \
   --bootloader syslinux --memtest none --win32-loader false \
-  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours "$FLAVOUR" --firmware-chroot false --firmware-binary false --initsystem systemd
+  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours "$FLAVOUR" --firmware-chroot false --firmware-binary false --initsystem systemd --initramfs live-boot
 
 # Custom isolinux bootloader dir: the stock live-build 3.0 theme symlinks
 # to pre-2013 syslinux paths (/usr/lib/syslinux/isolinux.bin, vesamenu.c32)
@@ -137,10 +148,14 @@ done
 # cpio archive in the bootloader dir; provide a valid empty one.
 printf '' | cpio --quiet -o > config/bootloaders/isolinux/bootlogo
 
-# GRUB: grub-common alone has no grub-install/update-grub and no i386-pc
-# modules -- Rasel's 32-bit NAS install died at the bootloader step with
-# 'grub-install: not found' (25 Dec 2026). grub-pc+grub-pc-bin+grub2-common
-# are required on BOTH arches; amd64 adds grub-efi-amd64 below.
+# GRUB: grub-common alone has no update-grub and no i386-pc modules --
+# Rasel's 32-bit NAS install died at the bootloader step with
+# 'grub-install: not found' (25 Dec 2026). grub2-common (update-grub) +
+# grub-pc-bin (i386-pc modules) are required on BOTH arches. amd64 must
+# NOT add grub-pc/grub-efi-amd64: those two meta packages Conflict in
+# trixie, so apt refuses the whole install pass (amd64 build, 26 Dec
+# 2026). The -bin module packages co-install fine and are all
+# grub-install --target=i386-pc / --target=x86_64-efi need.
 cat > config/package-lists/kirranas.list.chroot <<EOF
 python3
 python3-cryptography
@@ -183,8 +198,8 @@ keepassxc
 squashfs-tools
 grub-common
 grub2-common
-grub-pc
 grub-pc-bin
+efibootmgr
 initramfs-tools
 isolinux
 syslinux
@@ -198,7 +213,6 @@ if [ "$ARCH" = amd64 ]; then
   cat >> config/package-lists/kirranas.list.chroot <<'EOF'
 docker.io
 docker-compose
-grub-efi-amd64
 grub-efi-amd64-bin
 EOF
 fi

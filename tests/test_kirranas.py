@@ -1835,16 +1835,22 @@ class LiveInstallTests(unittest.TestCase):
     def test_whole_disk_plan(self):
         segs, err = app.live_partition_plan(500_000_000_000, "whole")
         self.assertEqual(err, "")
-        self.assertEqual([s["key"] for s in segs], ["esp", "root", "bios"])
-        self.assertAlmostEqual(sum(s["size_bytes"] for s in segs),
-                               500_000_000_000, delta=1024)
+        # BIOS boot second (right after ESP), never last: Rasel's legacy
+        # install 26 Dec 2026 died at GRUB with no BIOS Boot Partition.
+        self.assertEqual([s["key"] for s in segs], ["esp", "bios", "root"])
+        bios = next(s for s in segs if s["key"] == "bios")
+        self.assertEqual(bios["size_bytes"], 4 * 1024 * 1024)
+        # GPT/alignment overhead stays unallocated so the plan fits.
+        self.assertEqual(500_000_000_000
+                         - sum(s["size_bytes"] for s in segs),
+                         app._LIVE_GPT_OVERHEAD_BYTES)
 
     def test_manual_plan_data_rest_and_swap(self):
         segs, err = app.live_partition_plan(500_000_000_000, "manual", 60,
                                             "rest", 0, 4)
         self.assertEqual(err, "")
         self.assertEqual([s["key"] for s in segs],
-                         ["esp", "root", "data", "swap", "bios"])
+                         ["esp", "bios", "root", "data", "swap"])
         data = next(s for s in segs if s["key"] == "data")
         self.assertEqual(data["mount"], "/srv/data")
 
@@ -1970,6 +1976,26 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("holds the live medium", sh)  # disk_problem() refusal
         self.assertIn("sudo kirranas-install",
                       (root / "scripts/kirranas-banner.sh").read_text())
+
+    def test_install_script_bios_boot_partition_mandatory(self):
+        # Rasel legacy-BIOS install 26 Dec 2026, failed 85%: "this GPT
+        # partition label contains no BIOS Boot Partition; embedding
+        # won't be possible". Cause: ef02 created last, root rounded UP
+        # to whole MiB ate its space, "|| true" hid the sgdisk failure.
+        root = Path(__file__).resolve().parent.parent
+        sh = (root / "scripts/kirranas-install.sh").read_text()
+        # ef02 created before root, sized 4MiB, failure not swallowed
+        self.assertLess(sh.index('ef02 -c $N:"BIOS boot"'),
+                        sh.index('8300 -c $N:"KirraNAS root"'))
+        self.assertIn("-n $N:0:+4M -t $N:ef02", sh)
+        self.assertNotIn('ef02 -c $N:"BIOS boot" "$DISK" >/dev/null || true', sh)
+        # floor MiB, never round up into the next partition's space
+        self.assertIn("mib() { echo $(( $1 / 1048576 )); }", sh)
+        self.assertNotIn("($1 + 1048575)", sh)
+        # verified present before formatting/copying
+        self.assertIn("BIOS boot partition (ef02) was not created", sh)
+        self.assertLess(sh.index("BIOS boot partition (ef02) was not created"),
+                        sh.index('progress 25 "Formatting partitions"'))
 
     def test_install_script_no_silent_exit_and_shorthand(self):
         # Rasel, real 32-bit NAS 25 Dec 2026: installer exited silently

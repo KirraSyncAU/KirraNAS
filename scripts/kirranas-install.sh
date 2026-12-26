@@ -196,9 +196,12 @@ case "$BOOTLOADER" in both|bios|uefi) ;; *) echo "Invalid bootloader: $BOOTLOADE
 # Bootloader preflight BEFORE anything is erased: the 0.3.5.1 i386 ISO
 # shipped grub-common only, so grub-install/update-grub did not exist and
 # the install failed at 85% after copying (Rasel, 25 Dec 2026). If the
-# tools are missing, try installing them into the live system (network);
-# the copy step then carries them to the target. Fail here, disk untouched,
-# rather than after partitioning.
+# tools are missing, try installing them into the live system (network).
+# NOTE: that alone does NOT fix the target -- the copy step unsquashfs-es
+# the original filesystem.squashfs, so apt changes in the live overlay are
+# lost (Rasel retry, 25 Dec 2026). The chroot step below therefore also
+# installs grub into the target if missing there. Fail here, disk
+# untouched, rather than after partitioning.
 if ! command -v grub-install >/dev/null 2>&1 || ! command -v update-grub >/dev/null 2>&1; then
   echo "==> Bootloader tools missing in live system; installing grub-pc + grub2-common..."
   export DEBIAN_FRONTEND=noninteractive
@@ -222,19 +225,33 @@ cleanup() {
 trap cleanup EXIT
 
 progress 10 "Partitioning $DISK"
-echo "==> Partitioning $DISK (GPT: 512MiB ESP + root + optional data/swap + BIOS boot)"
+echo "==> Partitioning $DISK (GPT: 512MiB ESP + 4MiB BIOS boot + root + optional data/swap)"
 DISK_BYTES="$(blockdev --getsize64 "$DISK")"
+# Reserve GPT/alignment overhead on top of the partitions themselves:
+# 1MiB alignment at the start, backup GPT at the end, and sgdisk aligning
+# every partition start. Rasel's legacy-BIOS install (26 Dec 2026) failed
+# at 85% with "this GPT partition label contains no BIOS Boot Partition":
+# the BIOS boot partition was created LAST, the root size was rounded UP
+# to whole MiB and ate the space reserved for it, and "|| true" hid the
+# sgdisk failure -- so GRUB had nowhere to embed and refused blocklists.
+ESP_BYTES=$((512*1024*1024)); BIOS_BYTES=$((4*1024*1024)); OVERHEAD_BYTES=$((8*1024*1024))
 if [ "$ROOT_BYTES" -eq 0 ]; then
-  ROOT_BYTES=$((DISK_BYTES - 512*1024*1024 - 2*1024*1024 - DATA_BYTES - SWAP_BYTES - 4*1024*1024))
+  ROOT_BYTES=$((DISK_BYTES - ESP_BYTES - BIOS_BYTES - OVERHEAD_BYTES - DATA_BYTES - SWAP_BYTES))
 fi
-TOTAL_BYTES=$((512*1024*1024 + ROOT_BYTES + DATA_BYTES + SWAP_BYTES + 2*1024*1024))
+TOTAL_BYTES=$((ESP_BYTES + BIOS_BYTES + OVERHEAD_BYTES + ROOT_BYTES + DATA_BYTES + SWAP_BYTES))
 [ "$ROOT_BYTES" -ge $((12*1000*1000*1000)) ] || { echo "System partition too small." >&2; exit 1; }
 [ "$TOTAL_BYTES" -le "$DISK_BYTES" ] || { echo "Partition sizes exceed disk size." >&2; exit 1; }
-mib() { echo $(( ($1 + 1048575) / 1048576 )); }
+# Floor to whole MiB, never round up: rounding up can only steal space
+# from the partitions that follow.
+mib() { echo $(( $1 / 1048576 )); }
 wipefs -a "$DISK"
 sgdisk --zap-all "$DISK" >/dev/null
 N=1
 sgdisk -n $N:0:+512M -t $N:ef00 -c $N:"EFI System" "$DISK" >/dev/null; ESP="$(part $N)"; N=$((N+1))
+# BIOS boot partition for legacy GRUB on GPT -- created SECOND, before
+# root/data/swap, and mandatory: if this fails the install stops here,
+# before formatting/copying, instead of dying at the bootloader step.
+sgdisk -n $N:0:+4M -t $N:ef02 -c $N:"BIOS boot" "$DISK" >/dev/null; BIOSP="$(part $N)"; BIOS_N=$N; N=$((N+1))
 sgdisk -n $N:0:+$(mib "$ROOT_BYTES")M -t $N:8300 -c $N:"KirraNAS root" "$DISK" >/dev/null; ROOTP="$(part $N)"; N=$((N+1))
 DATAP=""; SWAPP=""
 if [ "$DATA_BYTES" -gt 0 ]; then
@@ -243,9 +260,17 @@ fi
 if [ "$SWAP_BYTES" -gt 0 ]; then
   sgdisk -n $N:0:+$(mib "$SWAP_BYTES")M -t $N:8200 -c $N:"Swap" "$DISK" >/dev/null; SWAPP="$(part $N)"; N=$((N+1))
 fi
-# BIOS boot partition for legacy GRUB on GPT
-sgdisk -n $N:0:+2M -t $N:ef02 -c $N:"BIOS boot" "$DISK" >/dev/null || true
 partprobe "$DISK" || true; sleep 2
+# Verify the BIOS boot partition really exists (ef02) before formatting
+# or copying anything -- legacy GRUB cannot embed without it on GPT.
+if ! sgdisk --print "$DISK" | grep -qiE "^[[:space:]]*$BIOS_N[[:space:]].*EF02"; then
+  echo "ERROR: BIOS boot partition (ef02) was not created on $DISK." >&2
+  echo "Legacy BIOS GRUB cannot install on GPT without it. Nothing was" >&2
+  echo "formatted or copied yet; re-run the installer." >&2
+  sgdisk --print "$DISK" >&2 || true
+  exit 1
+fi
+echo "==> BIOS boot partition: $BIOSP (ef02, 4MiB)"
 progress 25 "Formatting partitions"
 mkfs.vfat -F 32 -n KIRRAEFI "$ESP"
 mkfs.ext4 -F -L kirranas-root "$ROOTP"
@@ -314,6 +339,11 @@ chroot "$MNT" /bin/sh -c "
   systemctl enable kirranas kirranas-banner ssh smbd nmbd nfs-kernel-server 2>/dev/null || true
   for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable \"\$u\" 2>/dev/null || true; done
   systemctl disable kirranas-installer 2>/dev/null || true
+  if ! command -v grub-install >/dev/null 2>&1 || ! command -v update-grub >/dev/null 2>&1; then
+    echo Installing-bootloader-tools-into-target
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get install -y grub-pc grub2-common
+  fi
   update-initramfs -u
   case '$BOOTLOADER' in both|uefi)
     grub-install --target=x86_64-efi --efi-directory=/boot/efi \
