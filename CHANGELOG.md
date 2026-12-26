@@ -1,5 +1,17 @@
 # KirraNAS OS changelog
 ## Unreleased
+- Bundle update backend + yt-dlp verification (Rasel hub12 26 Dec:
+  curl updated KirraPlay UI, old backend kept answering YouTube
+  fetch with 404 "Not found"): embedded-bundle fingerprint (v3)
+  now hashes shipped code AND the compose-template/native-spec
+  bootstrap (yt-dlp/deno/ffmpeg), so template-only updates refresh
+  installed bundles on portal startup; a running KirraPlay backend
+  that is not the shipped version (or predates yt-dlp reporting)
+  forces refresh even when the fingerprint matches. Docker/native
+  (re)installs verify the shipped backend answers /api/status and
+  report yt-dlp + deno/node state plainly — failure is not marked
+  current, so auto-refresh retries; yt-dlp missing (offline) is a
+  clear warning, local media unaffected.
 - Installer BIOS/GPT fix (Rasel legacy-BIOS install 26 Dec, failed
   85%): `grub-install: warning: this GPT partition label contains no
   BIOS Boot Partition; embedding won't be possible`. The ef02 BIOS

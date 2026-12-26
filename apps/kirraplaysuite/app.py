@@ -1670,6 +1670,8 @@ def ytdlp_status():
     with _ytdlp_lock:
         install = dict(_ytdlp_install)
     return {"available": bool(path), "version": version, "install": install,
+            "js_runtime": next((n for n in ("deno", "node")
+                                if shutil.which(n)), ""),
             "formats": [{"id": k, "label": v[0]}
                         for k, v in DOWNLOAD_FORMATS.items()],
             "guidance": ("" if path else
@@ -3113,6 +3115,12 @@ class Handler(BaseHTTPRequestHandler):
                 "user": ({"username": user["username"],
                           "is_admin": bool(user["is_admin"])} if user else None),
                 "ffmpeg": bool(ffmpeg_path()),
+                # Cheap presence checks (no subprocess): KirraNAS
+                # bundle-update verification reads these to prove the
+                # new backend + yt-dlp are really running.
+                "yt_dlp": bool(ytdlp_path()),
+                "js_runtime": next((n for n in ("deno", "node")
+                                    if shutil.which(n)), ""),
                 "oidc_enabled": oidc_enabled(),
                 "online_metadata": False})
         user = self.require_user()

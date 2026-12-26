@@ -615,6 +615,101 @@ class KirraNVRTests(unittest.TestCase):
                  app.start_bundle_install,app.is_live_mode,app.audit)=old
         src=Path(app.__file__).read_text()
         self.assertIn("ensure_embedded_bundles_current()",src)
+    def test_bundle_update_backend_ytdlp_verify(self):
+        # Rasel hub12 26 Dec: curl updated KirraPlay UI on disk but
+        # the old backend kept answering (YouTube 404 "Not found");
+        # fingerprint matched so no refresh fired, and install
+        # success never verified backend version / yt-dlp.
+        import tempfile
+        old=(app.DEMO,app.CONFIG_PATH,app.STATE_PATH,app.APPS_DIR,
+             app.start_bundle_install,app.is_live_mode,app.audit,
+             app._kirraplay_backend_status)
+        calls=[]
+        with tempfile.TemporaryDirectory() as td:
+            td=pathlib.Path(td)
+            app.DEMO=False; app.is_live_mode=lambda: False
+            app.audit=lambda *a,**k: None
+            app.CONFIG_PATH=td/"config.json"
+            app.STATE_PATH=td/"state.json"
+            app.APPS_DIR=td/"apps"
+            shipped=app.APPS_DIR/"kirraplaysuite"
+            (shipped/"static").mkdir(parents=True)
+            (shipped/"app.py").write_text("# engine")
+            (shipped/"VERSION").write_text("0.7.1")
+            (app.APPS_DIR/"kirraplay").mkdir(parents=True)
+            (app.APPS_DIR/"kirraplay"/"docker-compose.yml").write_text("x")
+            app.STATE_PATH.write_text(json.dumps({"apps":{
+                "kirraplay":{"installed":True,"mode":"docker"}}}))
+            def _fake_install(bid,mode="docker"):
+                calls.append((bid,mode))
+                app._mark_embedded_bundle_current(bid)
+                return {"ok":True,"message":"job"}
+            app.start_bundle_install=_fake_install
+            try:
+                fp=app._embedded_bundle_fingerprint("kirraplay")
+                self.assertTrue(fp)
+                # template-only change must change fingerprint
+                real_compose=app.bundle_compose
+                try:
+                    app.bundle_compose=lambda bid: "yt-dlp bootstrap v2"
+                    self.assertNotEqual(
+                        app._embedded_bundle_fingerprint("kirraplay"),fp)
+                finally:
+                    app.bundle_compose=real_compose
+                # fingerprint current + old backend answering (no
+                # yt_dlp field) -> refresh anyway
+                app.CONFIG_PATH.write_text(json.dumps(
+                    {"embedded_bundle_code_hash_v3":{"kirraplay":fp}}))
+                app._kirraplay_backend_status=lambda bid,timeout=2: {
+                    "version":"0.5.0"}
+                self.assertEqual(app.ensure_embedded_bundles_current(),
+                                 ["kirraplay"])
+                # current backend -> no refresh
+                app._kirraplay_backend_status=lambda bid,timeout=2: {
+                    "version":"0.7.1","yt_dlp":True,"js_runtime":"deno"}
+                self.assertEqual(app.ensure_embedded_bundles_current(),[])
+                # stopped backend -> left alone
+                app._kirraplay_backend_status=lambda bid,timeout=2: {}
+                self.assertEqual(app.ensure_embedded_bundles_current(),[])
+                # verify: old then new backend, yt-dlp reported
+                seq=[{"version":"0.5.0"},
+                     {"version":"0.7.1","yt_dlp":True,
+                      "js_runtime":"deno"}]
+                app._kirraplay_backend_status=lambda bid,timeout=2: (
+                    seq.pop(0) if len(seq)>1 else seq[0])
+                ok,msg=app._verify_kirraplay_backend(
+                    "kirraplay",wait=5,poll=0.01)
+                self.assertTrue(ok,msg)
+                self.assertIn("yt-dlp installed",msg)
+                self.assertIn("deno",msg)
+                # verify: yt-dlp missing is a plain warning, not fail
+                app._kirraplay_backend_status=lambda bid,timeout=2: {
+                    "version":"0.7.1","yt_dlp":False,"js_runtime":""}
+                ok,msg=app._verify_kirraplay_backend(
+                    "kirraplay",wait=1,poll=0.01)
+                self.assertTrue(ok,msg)
+                self.assertIn("yt-dlp is not installed",msg)
+                # verify: old backend never replaced -> failure, so
+                # fingerprint is not marked and refresh retries
+                app._kirraplay_backend_status=lambda bid,timeout=2: {
+                    "version":"0.5.0"}
+                ok,msg=app._verify_kirraplay_backend(
+                    "kirraplay",wait=0.05,poll=0.01)
+                self.assertFalse(ok)
+                self.assertIn("backend verification failed",msg)
+            finally:
+                (app.DEMO,app.CONFIG_PATH,app.STATE_PATH,app.APPS_DIR,
+                 app.start_bundle_install,app.is_live_mode,app.audit,
+                 app._kirraplay_backend_status)=old
+        # shipped engine reports yt-dlp state in /api/status
+        engine=(Path(app.__file__).parent/"apps"/"kirraplaysuite"/
+                "app.py").read_text()
+        self.assertIn('"yt_dlp": bool(ytdlp_path())',engine)
+        self.assertIn('"js_runtime"',engine)
+        src=Path(app.__file__).read_text()
+        self.assertIn("_verify_kirraplay_backend(bundle_id,upd=upd,wait=300)",src)
+        self.assertIn("_verify_kirraplay_backend(bundle_id,upd=upd,wait=120)",src)
+        self.assertIn("embedded_bundle_code_hash_v3",src)
     def test_kirraencode_backup_watch_real_bundles(self):
         # Rasel 26 Dec: install failed — catalog ran python3 app.py
         # with no code mounted. Now embedded bundles, not catalog.

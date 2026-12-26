@@ -1957,9 +1957,15 @@ def ensure_default_kirraoffice():
         return False
 
 def _embedded_bundle_fingerprint(bundle_id):
-    """Hash of the bundle code shipped inside KirraNAS (app.py +
-    static/), so a KirraNAS update that carries new bundle code is
-    detected against the last refreshed copy."""
+    """Hash of everything that decides what an installed embedded
+    bundle actually runs: shipped code (app.py + static/) AND the
+    generated compose template / native spec that bootstraps its
+    dependencies (yt-dlp/deno/ffmpeg for KirraPlay). Hashing shipped
+    code alone missed template-only updates (Rasel hub12 26 Dec:
+    curl updated the UI on disk, the old backend kept answering
+    YouTube fetch with 404 "Not found", and no refresh fired because
+    the fingerprint still matched). Template source is hashed, never
+    the generated compose, so host IP / OIDC secret never enter it."""
     folder = APPS_DIR / ("kirraplaysuite" if bundle_id in
                          ("kirraplay", "kirramedia", "kirracast") else bundle_id)
     h = hashlib.sha256()
@@ -1972,7 +1978,94 @@ def _embedded_bundle_fingerprint(bundle_id):
         h.update(str(p.relative_to(folder)).encode())
         h.update(p.read_bytes())
         found = True
-    return h.hexdigest() if found else ""
+    if not found:
+        return ""
+    try:
+        import inspect
+        h.update(inspect.getsource(bundle_compose).encode())
+        h.update(inspect.getsource(_bundle_up_cmd).encode())
+    except Exception:
+        pass
+    try:
+        spec = (globals().get("NATIVE_SPECS") or {}).get(bundle_id)
+        if spec:
+            h.update(json.dumps(spec, sort_keys=True, default=str).encode())
+    except Exception:
+        pass
+    return h.hexdigest()
+
+def _shipped_kirraplay_version():
+    try:
+        return (APPS_DIR / "kirraplaysuite" / "VERSION").read_text().strip()
+    except Exception:
+        return ""
+
+def _kirraplay_backend_status(bundle_id, timeout=2):
+    """Running KirraPlay backend /api/status (unauthenticated), or {}
+    if nothing answers. Lets update verification tell the real new
+    backend from an old process still holding the port."""
+    port = (KIRRAPLAY_APPS.get(bundle_id) or (None, None, None))[1]
+    if not port:
+        return {}
+    try:
+        import urllib.request
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/api/status",
+                timeout=timeout) as r:
+            data = json.loads(r.read().decode() or "{}")
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+def _kirraplay_backend_current(status):
+    """True only when the answering backend is the shipped engine:
+    same version AND it reports yt-dlp state (old backends have no
+    yt_dlp field — that absence is how hub12 skew is detected)."""
+    shipped = _shipped_kirraplay_version()
+    return bool(status) and "yt_dlp" in status and \
+        (not shipped or str(status.get("version") or "") == shipped)
+
+def _verify_kirraplay_backend(bundle_id, upd=None, wait=300, poll=3):
+    """After a bundle (re)install, wait until the shipped backend —
+    not an old process — answers, and report yt-dlp/JS-runtime
+    state plainly. Returns (ok, message). ok=False means the update
+    is NOT marked current, so startup auto-refresh retries instead
+    of leaving a stale backend behind a new UI. yt-dlp missing
+    (offline bootstrap) is a warning, not a failure: local media
+    still works and the in-app downloader install remains."""
+    shipped = _shipped_kirraplay_version()
+    deadline = time.time() + max(0, wait)
+    status = {}
+    while True:
+        status = _kirraplay_backend_status(bundle_id)
+        if _kirraplay_backend_current(status):
+            break
+        if time.time() >= deadline:
+            seen = (f"version {status.get('version')}"
+                    if status.get("version") else "nothing answering")
+            return False, (f"backend verification failed: expected "
+                           f"KirraPlay {shipped or '(shipped)'} on port "
+                           f"{KIRRAPLAY_APPS[bundle_id][1]}, saw {seen}. "
+                           "The old backend may still hold the port — "
+                           "reinstall the app in App Store (data and "
+                           "login preserved), then check again.")
+        if upd:
+            upd(97, "Verifying updated backend + yt-dlp… "
+                    "(first start installs ffmpeg/yt-dlp/deno)")
+        time.sleep(min(poll, max(0.05, deadline - time.time())))
+    msg = f"Backend verified: KirraPlay {status.get('version')} answering."
+    if status.get("yt_dlp"):
+        msg += " yt-dlp installed"
+        msg += (f" with {status.get('js_runtime')} JavaScript runtime."
+                if status.get("js_runtime") else
+                " — no deno/node JavaScript runtime found, YouTube "
+                "fetch may fail until one is installed.")
+    else:
+        msg += (" ⚠️ yt-dlp is not installed yet (offline bootstrap?) — "
+                "YouTube fetch/download will not work until it is; "
+                "reinstall when online or use the in-app downloader "
+                "install. Local media is unaffected.")
+    return True, msg
 
 def ensure_embedded_bundles_current():
     """Curl/App Store update refresh (Rasel hub12, 26 Dec): a KirraNAS
@@ -1992,7 +2085,7 @@ def ensure_embedded_bundles_current():
         if DEMO or is_live_mode():
             return refreshed
         cfg = config()
-        marks = cfg.get("embedded_bundle_code_hash_v2")
+        marks = cfg.get("embedded_bundle_code_hash_v3")
         if not isinstance(marks, dict):
             marks = {}
         st = state()
@@ -2006,8 +2099,18 @@ def ensure_embedded_bundles_current():
             if not installed:
                 continue
             fp = _embedded_bundle_fingerprint(bundle_id)
-            if not fp or marks.get(bundle_id) == fp:
+            if not fp:
                 continue
+            if marks.get(bundle_id) == fp:
+                # Fingerprint matches but a stale backend may still
+                # hold the port (hub12: new UI, old backend, YouTube
+                # 404). Only a running-but-not-current KirraPlay
+                # backend forces a refresh; stopped apps are left.
+                if bundle_id not in KIRRAPLAY_APPS:
+                    continue
+                status = _kirraplay_backend_status(bundle_id)
+                if not status or _kirraplay_backend_current(status):
+                    continue
             mode = rec.get("mode") if rec.get("mode") in ("docker", "native") \
                 else ("native" if (folder / "native" / "installed.json").exists()
                       and not (folder / "docker-compose.yml").exists()
@@ -2040,11 +2143,11 @@ def _mark_embedded_bundle_current(bundle_id):
         if not fp:
             return
         cfg = config()
-        marks = cfg.get("embedded_bundle_code_hash_v2")
+        marks = cfg.get("embedded_bundle_code_hash_v3")
         if not isinstance(marks, dict):
             marks = {}
         marks[bundle_id] = fp
-        cfg["embedded_bundle_code_hash_v2"] = marks
+        cfg["embedded_bundle_code_hash_v3"] = marks
         save_json(CONFIG_PATH, cfg)
     except Exception:
         pass
@@ -7276,6 +7379,12 @@ def install_bundle_native_generic(bundle_id, job_id=None):
     deadline=time.time()+90
     while time.time()<deadline and not _port_open(spec["port"]): time.sleep(2)
     extra=""
+    if bundle_id in KIRRAPLAY_APPS:
+        _ok,_vmsg=_verify_kirraplay_backend(bundle_id,upd=upd,wait=120)
+        upd(97,"Backend verification",_vmsg)
+        if not _ok:
+            return {"ok":False,"message":f"{meta['name']} service started but {_vmsg}","log":log}
+        extra+=" "+_vmsg
     if bundle_id=="nextcloud-onlyoffice":
         upd(95,"Auto-configuring KirraCloud native (SSO + mounts + KirraOffice)…")
         try: extra=" "+configure_kirracloud_native()
@@ -7593,6 +7702,17 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         while time.time()<deadline and not _port_open(port): time.sleep(2)
         if _port_open(port): msg+=f" — answering on port {port}."
         else: msg+=f" — containers running; port {port} not answering yet, give it a minute."
+    if bundle_id in KIRRAPLAY_APPS:
+        # Never mark an update current on compose rc=0 alone: the
+        # shipped backend must answer and report yt-dlp state.
+        _ok,_vmsg=_verify_kirraplay_backend(bundle_id,upd=upd,wait=300)
+        upd(98,"Backend verification",_vmsg)
+        if not _ok:
+            st.setdefault("apps",{})[bundle_id]={"installed":True,"running":False,
+                "name":name,"port":port,"compose":str(compose),"bundle":True,"mode":"docker"}
+            save_state(st)
+            return {"ok":False,"message":f"{name} containers started but {_vmsg}","log":log}
+        msg+=" "+_vmsg
     st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,
         "name":name,"port":port,"compose":str(compose),"bundle":True,"mode":"docker"}
     save_state(st)
