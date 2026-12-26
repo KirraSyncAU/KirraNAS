@@ -632,6 +632,13 @@ $('seekBar').addEventListener('input', function () {
     media.currentTime = (Number($('seekBar').value) / 1000) * media.duration;
   }
 });
+$('seekBar').addEventListener('change', function () {
+  var ys = state.ytStream;
+  if (ys && ys.mode === 'mux' && ys.duration > 0 && media === video) {
+    ytPlayStream(ys.streamUrl,
+                 (Number($('seekBar').value) / 1000) * ys.duration);
+  }
+});
 $('volumeBar').addEventListener('input', function () {
   media.volume = Number($('volumeBar').value) / 100;
   media.muted = false;
@@ -813,9 +820,16 @@ $('recentPlayList').addEventListener('click', handleRecentClick);
 $('recentMediaList').addEventListener('click', handleRecentClick);
 
 /* ---------- KirraMedia: libraries & scanning ---------- */
-$('addLibraryBtn').addEventListener('click', function () {
-  if (state.user && !state.user.is_admin) { toast('Only an admin can add music folders.', true); return; }
+function addLibrary() {
+  if (state.user && !state.user.is_admin) { toast('Only an admin can add libraries.', true); return; }
   openFolderPicker('library');
+}
+['addLibraryBtn', 'addLibraryBtnTop', 'addLibraryBtnHome'].forEach(function (id) {
+  var btn = $(id);
+  if (btn) btn.addEventListener('click', addLibrary);
+});
+document.addEventListener('click', function (e) {
+  if (e.target.closest && e.target.closest('[data-add-library]')) addLibrary();
 });
 function loadLibraries() {
   return api('/api/libraries').then(function (libs) {
@@ -829,7 +843,8 @@ function loadLibraries() {
       libSel.value = cur;
     }
     if (!state.libraries.length) {
-      $('librariesList').innerHTML = '<p class="muted">No music folders yet. Tap “Add music folder…” and browse to where your music lives.</p>';
+      $('librariesList').innerHTML = '<p class="muted">No libraries yet. Add your first folder — browse and select where your movies, shows or music live.</p>' +
+        '<button type="button" class="btn btn-primary" data-add-library="1">＋ Add library</button>';
       return;
     }
     $('librariesList').innerHTML = state.libraries.map(function (lib) {
@@ -1253,7 +1268,7 @@ function loadHome() {
   return api('/api/home').then(function (h) {
     rail($('homeContinueWatching'), h.continue_watching, 'Nothing in progress — start a movie or episode and it will wait for you here.', true);
     rail($('homeContinueListening'), h.continue_listening, 'Nothing in progress — play a song and you can pick it up here.', true);
-    rail($('homeRecent'), h.recently_added, 'Nothing added yet — add a media folder in Folders & playlists and scan it.', false);
+    rail($('homeRecent'), h.recently_added, 'Nothing added yet — tap ＋ Add library above, browse to a folder and scan it.', false);
     rail($('homeFavorites'), h.favorites, 'Tap ♥ on any movie, episode or song and it will live here.', false);
     var c = h.counts || {};
     $('homeLibraries').innerHTML =
@@ -1269,7 +1284,8 @@ function loadHome() {
           '<span class="badge">' + esc(lib.kind || 'mixed') + '</span> ' +
           '<span class="muted small">' + (lib.movie_count || 0) + ' movies · ' +
           (lib.episode_count || 0) + ' episodes · ' + (lib.song_count || 0) + ' songs</span></div>';
-      }).join('') : '<p class="muted">No libraries yet.</p>');
+      }).join('') : '<p class="muted">No libraries yet — add your first folder to fill KirraMedia.</p>' +
+        '<button type="button" class="btn btn-primary" data-add-library="1">＋ Add library</button>');
   }).catch(function (err) {
     $('homeContinueWatching').innerHTML = '<p class="error-text">' + esc(err.message) + '</p>';
   });
@@ -2083,17 +2099,82 @@ function ytFetch(url) {
     .catch(function (err) { $('ytError').textContent = err.message; })
     .then(done);
 }
-function ytWatch(embedUrl, title) {
+state.ytStream = null;   // {url, title, mode, duration, retried}
+function ytWatch(url, title, embedUrl) {
+  if (!url) return;
+  $('ytError').textContent = '';
+  var done = busy($('ytWatchBtn'), 'Starting stream…');
+  api('/api/youtube/stream', { method: 'POST', timeout: 90000,
+      body: { url: url, format: $('ytFormat').value } })
+    .then(function (s) {
+      state.ytStream = { url: url, title: s.title || title, mode: s.mode,
+                         duration: s.duration || 0, retried: false,
+                         streamUrl: s.stream_url };
+      ytPlayStream(s.stream_url, 0);
+      $('nowTitle').textContent = s.title || title || 'YouTube';
+      $('nowArtist').textContent = 'Streaming via your server' +
+        (s.height ? ' · ' + s.height + 'p' : '') +
+        (s.mode === 'mux' ? ' · seeking restarts at that point' : '') + '.';
+      setArea('play');
+      $('videoWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    })
+    .catch(function (err) {
+      // Embed only as an explicit fallback, never first.
+      $('ytError').textContent = err.message +
+        ' Trying the embedded player instead (some owners disable it).';
+      if (embedUrl) ytWatchEmbed(embedUrl, title);
+    })
+    .then(done);
+}
+function ytPlayStream(streamUrl, startAt) {
+  try { audio.pause(); } catch (e) { /* nothing playing */ }
+  media = video;
+  $('ytWrap').hidden = true;
+  $('ytFrame').removeAttribute('src');
+  $('videoWrap').hidden = false;
+  $('fullscreenBtn').hidden = false;
+  video.src = streamUrl + (startAt > 0 ? '?start=' + startAt : '');
+  video.volume = Number($('volumeBar').value) / 100;
+  video.playbackRate = Number($('speedSelect').value) || 1;
+  video.play().catch(function (err) {
+    $('playerError').textContent = 'Playback was blocked or failed: ' +
+      err.message + ' Tap ▶ to try again.';
+  });
+  updatePlayPauseBtn();
+}
+function ytWatchEmbed(embedUrl, title) {
   if (!embedUrl) return;
   try { media.pause(); } catch (e) { /* nothing playing */ }
   $('videoWrap').hidden = true;
   $('ytFrame').src = embedUrl + (embedUrl.indexOf('?') === -1 ? '?' : '&') + 'autoplay=1';
   $('ytWrap').hidden = false;
   $('nowTitle').textContent = title || 'YouTube';
-  $('nowArtist').textContent = 'Playing in the embedded YouTube player.';
+  $('nowArtist').textContent = 'Playing in the embedded YouTube player (fallback).';
   setArea('play');
   $('ytWrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
+// Expired upstream link mid-play: re-resolve once, keep position.
+video.addEventListener('error', function () {
+  var ys = state.ytStream;
+  if (!ys || ys.retried || !video.src ||
+      video.src.indexOf('/yt-stream/') === -1) return;
+  ys.retried = true;
+  var at = video.currentTime || 0;
+  api('/api/youtube/stream', { method: 'POST', timeout: 90000,
+      body: { url: ys.url, format: $('ytFormat').value } })
+    .then(function (s) {
+      ys.streamUrl = s.stream_url; ys.mode = s.mode;
+      ytPlayStream(s.stream_url, s.mode === 'mux' ? at : 0);
+      if (s.mode !== 'mux' && at > 0) {
+        video.addEventListener('loadedmetadata', function once() {
+          video.removeEventListener('loadedmetadata', once);
+          try { video.currentTime = at; } catch (e) { /* seek best-effort */ }
+        });
+      }
+      toast('Stream link refreshed — continuing where you left off.');
+    })
+    .catch(function (err) { $('playerError').textContent = err.message; });
+});
 function fmtBytes(n) {
   if (!n) return 'unknown size';
   var units = ['B', 'KB', 'MB', 'GB', 'TB'], i = 0;
@@ -2154,7 +2235,7 @@ function ytLoadDownloads() {
         (active && j.status !== 'queued' ? ' · ' + Math.round(j.progress) + '%' : '') +
         ' · ' + esc(detail) + '</div>' +
         (active ? '<div class="dl-progress"><div style="width:' + Math.round(j.progress) + '%"></div></div>' : '') +
-        (j.error ? '<div class="error-text small">' + esc(j.error) + '</div>' : '') +
+        (j.error ? '<div class="error-text small yt-job-log">' + esc(j.error) + '</div>' : '') +
         (j.status === 'done' && j.file_path ? '<div class="muted small">' + esc(j.file_path) + '</div>' : '') +
         '</div>' +
         (active ? '<button class="btn btn-danger" type="button" data-yt-cancel="' + j.id + '">Cancel</button>' : '') +
@@ -2175,7 +2256,7 @@ $('ytForm').addEventListener('submit', function (e) {
 $('ytFormat').addEventListener('change', ytShowEstimate);
 $('ytLibrary').addEventListener('change', ytShowEstimate);
 $('ytWatchBtn').addEventListener('click', function () {
-  if (state.ytInfo) ytWatch(state.ytInfo.embed_url, state.ytInfo.title);
+  if (state.ytInfo) ytWatch(state.ytInfo.watch_url, state.ytInfo.title, state.ytInfo.embed_url);
 });
 $('ytDownloadBtn').addEventListener('click', function () {
   var info = state.ytInfo;
@@ -2196,7 +2277,8 @@ $('ytEntries').addEventListener('click', function (e) {
   if (watch) {
     var entry = state.ytInfo.entries[Number(watch.getAttribute('data-yt-watch'))];
     if (entry && entry.video_id) {
-      ytWatch('https://www.youtube-nocookie.com/embed/' + entry.video_id + '?rel=0', entry.title);
+      ytWatch(entry.url, entry.title,
+              'https://www.youtube-nocookie.com/embed/' + entry.video_id + '?rel=0');
     }
   } else if (dl) {
     var item = state.ytInfo.entries[Number(dl.getAttribute('data-yt-dl'))];

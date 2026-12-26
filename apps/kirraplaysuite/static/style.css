@@ -197,3 +197,5 @@ html[data-theme="light"] .poster-fallback{background:linear-gradient(160deg,var(
 .yt-entry .grow{min-width:0}
 .dl-progress{height:8px;background:var(--surface);border:1px solid var(--border);border-radius:999px;overflow:hidden;margin:.35rem 0}
 .dl-progress>div{height:100%;background:var(--accent);transition:width .5s ease}
+
+.yt-job-log{white-space:pre-wrap;word-break:break-word}

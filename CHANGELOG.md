@@ -1,5 +1,14 @@
 # KirraNAS OS changelog
 ## Unreleased
+- KirraPlay bundle deps + icons fix (Rasel hub12 26 Dec: YouTube
+  fetch failed, suite/3-app icons missing): embedded engine synced
+  to KirraPlaySuite 0.7.1 (yt-dlp JS-runtime/EJS args); Docker
+  bundle bootstraps ffmpeg + yt-dlp + deno (persisted in
+  data/tools, never blocks start offline), native apt adds
+  yt-dlp + nodejs and installs deno best-effort (32-bit: nodejs
+  fallback, no deno build). Icons ship as SVG text
+  (icon-play/media/cast/suite.svg) — PNGs never reached the
+  embedded copy, so hub12 showed broken icons.
 - App Store status icons per card: every bundle and catalog card
   now shows 🟢 Running / 🟠 Installed · stopped / ⚪ Not installed
   with a matching status dot (bundle cards previously had none).

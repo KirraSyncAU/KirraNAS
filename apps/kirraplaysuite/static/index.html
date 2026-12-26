@@ -7,8 +7,8 @@
 <meta name="description" content="Your music, your speakers, no subscription. KirraPlay player, KirraMedia library and KirraCast rooms in one bundle.">
 <meta name="theme-color" content="#0f766e">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-suite-192.png" type="image/png">
-<link rel="apple-touch-icon" href="icon-suite-192.png">
+<link rel="icon" href="icon-suite.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-suite.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -18,13 +18,13 @@
 <header class="topbar">
   <button id="menuBtn" class="icon-btn menu-btn" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
   <a class="brand" href="#" id="brandLink">
-    <img src="icon-suite-192.png" alt="" width="38" height="38">
+    <img src="icon-suite.svg" alt="" width="38" height="38">
     <span><strong id="brandName">KirraPlay Suite</strong><small>Your music · no subscription</small></span>
   </a>
   <nav class="top-nav" id="topNav" aria-label="Apps">
-    <button type="button" class="nav-btn is-active" data-area="play"><img src="icon-play-192.png" alt="" width="24" height="24"> KirraPlay</button>
-    <button type="button" class="nav-btn" data-area="media"><img src="icon-media-192.png" alt="" width="24" height="24"> KirraMedia</button>
-    <button type="button" class="nav-btn" data-area="cast"><img src="icon-cast-192.png" alt="" width="24" height="24"> KirraCast</button>
+    <button type="button" class="nav-btn is-active" data-area="play"><img src="icon-play.svg" alt="" width="24" height="24"> KirraPlay</button>
+    <button type="button" class="nav-btn" data-area="media"><img src="icon-media.svg" alt="" width="24" height="24"> KirraMedia</button>
+    <button type="button" class="nav-btn" data-area="cast"><img src="icon-cast.svg" alt="" width="24" height="24"> KirraCast</button>
     <button type="button" class="nav-btn" data-area="help"><span class="help-mark" aria-hidden="true">?</span> Help</button>
   </nav>
   <div class="top-actions">
@@ -38,13 +38,13 @@
 <div id="navBackdrop" class="nav-backdrop" hidden></div>
 <aside id="sideNav" class="side-nav" aria-label="Menu" hidden>
   <div class="side-nav-head">
-    <span class="brand"><img src="icon-suite-192.png" alt="" width="34" height="34"><strong>KirraPlay Suite</strong></span>
+    <span class="brand"><img src="icon-suite.svg" alt="" width="34" height="34"><strong>KirraPlay Suite</strong></span>
     <button id="navClose" class="icon-btn" type="button" aria-label="Minimise menu">‹</button>
   </div>
   <nav class="side-nav-list">
-    <button type="button" class="side-btn is-active" data-area="play"><img src="icon-play-192.png" alt="" width="30" height="30"><span><strong>KirraPlay</strong><small>Player &amp; queue</small></span></button>
-    <button type="button" class="side-btn" data-area="media"><img src="icon-media-192.png" alt="" width="30" height="30"><span><strong>KirraMedia</strong><small>Library &amp; playlists</small></span></button>
-    <button type="button" class="side-btn" data-area="cast"><img src="icon-cast-192.png" alt="" width="30" height="30"><span><strong>KirraCast</strong><small>Speakers &amp; rooms</small></span></button>
+    <button type="button" class="side-btn is-active" data-area="play"><img src="icon-play.svg" alt="" width="30" height="30"><span><strong>KirraPlay</strong><small>Player &amp; queue</small></span></button>
+    <button type="button" class="side-btn" data-area="media"><img src="icon-media.svg" alt="" width="30" height="30"><span><strong>KirraMedia</strong><small>Library &amp; playlists</small></span></button>
+    <button type="button" class="side-btn" data-area="cast"><img src="icon-cast.svg" alt="" width="30" height="30"><span><strong>KirraCast</strong><small>Speakers &amp; rooms</small></span></button>
     <button type="button" class="side-btn" data-area="help"><span class="help-mark big" aria-hidden="true">?</span><span><strong>Help</strong><small>Guides &amp; shortcuts</small></span></button>
   </nav>
   <p class="side-note">Concept, idea, product vision and project management — Rasel Mahmud (founder, KirraSyncAU). Developers Ashi and Arizrah.</p>
@@ -55,7 +55,7 @@
 
   <!-- First-run wizard -->
   <section id="wizardView" class="card auth-card" hidden>
-    <img class="auth-icon" src="icon-suite-192.png" alt="" width="72" height="72">
+    <img class="auth-icon" src="icon-suite.svg" alt="" width="72" height="72">
     <div id="wizStep1">
       <h1>Welcome to KirraPlay Suite</h1>
       <p>Three apps in one bundle: <strong>KirraPlay</strong> plays music here, <strong>KirraMedia</strong> holds your library and playlists, and <strong>KirraCast</strong> plays to speakers around your home.</p>
@@ -93,7 +93,7 @@
 
   <!-- Login -->
   <section id="loginView" class="card auth-card" hidden>
-    <img class="auth-icon" src="icon-suite-192.png" alt="" width="72" height="72">
+    <img class="auth-icon" src="icon-suite.svg" alt="" width="72" height="72">
     <h1>Sign in to KirraPlay Suite</h1>
     <p class="muted">KirraPlay · KirraMedia · KirraCast — your music, no subscription.</p>
     <p id="landingMessage" class="error-text" role="alert"></p>
@@ -115,7 +115,7 @@
   <div id="appView" hidden>
     <!-- KirraPlay -->
     <section id="area-play" class="area">
-      <div class="area-head"><img src="icon-play-192.png" alt="" width="44" height="44"><div><h1>KirraPlay</h1><p>Play music and video right here, from your library, a file, or an open stream.</p></div></div>
+      <div class="area-head"><img src="icon-play.svg" alt="" width="44" height="44"><div><h1>KirraPlay</h1><p>Play music and video right here, from your library, a file, or an open stream.</p></div></div>
 
       <div class="card player-card">
         <p class="now-label">Now playing</p>
@@ -185,7 +185,7 @@
 
       <div class="card" id="youtubeCard">
         <h2>YouTube — watch &amp; download</h2>
-        <p class="muted">Paste a YouTube video or playlist link. Watch it here in the embedded player, or download it into one of your library folders so it appears in KirraMedia.</p>
+        <p class="muted">Paste a YouTube video or playlist link. Watch it here in the KirraPlay player (streamed by the server, so videos with embedding switched off still play), or download it into one of your library folders so it appears in KirraMedia.</p>
         <form id="ytForm" class="stream-form">
           <label>YouTube link
             <input id="ytUrlInput" type="url" inputmode="url" placeholder="Paste a youtube.com or youtu.be link…">
@@ -237,7 +237,7 @@
           <button id="ytClearBtn" class="btn btn-ghost" type="button">Clear finished</button>
         </div>
         <div id="ytDownloads" class="track-list"><p class="muted">No downloads yet. Finished downloads are scanned into KirraMedia automatically.</p></div>
-        <p class="muted small">Only download content you have the right to keep (your own uploads, Creative Commons, or where the owner allows it). Some videos are blocked, private or age-restricted and cannot be fetched; protected (DRM) content is never bypassed. Watching uses YouTube's embedded player, so ads and YouTube's own rules still apply there.</p>
+        <p class="muted small">Only download content you have the right to keep (your own uploads, Creative Commons, or where the owner allows it). Some videos are blocked, private or age-restricted and cannot be fetched; protected (DRM) content is never bypassed. Watching streams through your server in the KirraPlay player; the embedded player is only a fallback if streaming is unavailable.</p>
       </div>
 
       <div class="card">
@@ -248,7 +248,7 @@
 
     <!-- KirraMedia -->
     <section id="area-media" class="area" hidden>
-      <div class="area-head"><img src="icon-media-192.png" alt="" width="44" height="44"><div><h1>KirraMedia</h1><p>Your movies, shows and music — posters and details from your own files, no online lookup needed.</p></div></div>
+      <div class="area-head"><img src="icon-media.svg" alt="" width="44" height="44"><div class="grow"><h1>KirraMedia</h1><p>Your movies, shows and music — posters and details from your own files, no online lookup needed.</p></div><button id="addLibraryBtnTop" class="btn btn-primary" type="button">＋ Add library</button></div>
 
       <div class="media-tabs" role="tablist" aria-label="KirraMedia sections">
         <button type="button" class="btn btn-toggle is-on" data-media-tab="home">Home</button>
@@ -267,7 +267,7 @@
         <div class="card"><h2>Continue listening</h2><div id="homeContinueListening" class="poster-row"><p class="muted">Loading…</p></div></div>
         <div class="card"><h2>Recently added</h2><div id="homeRecent" class="poster-row"><p class="muted">Loading…</p></div></div>
         <div class="card"><h2>Your favourites</h2><div id="homeFavorites" class="poster-row"><p class="muted">Tap ♥ on any movie, episode or song and it will live here.</p></div></div>
-        <div class="card"><h2>Your libraries</h2><div id="homeLibraries"><p class="muted">Loading…</p></div></div>
+        <div class="card"><div class="row space-between wrap"><h2>Your libraries</h2><button id="addLibraryBtnHome" class="btn btn-primary" type="button">＋ Add library</button></div><p class="muted small">Add a folder from this server, your home folder, or a KirraNAS pool/share — browse and select, choose what it mostly holds, and scanning shows progress.</p><div id="homeLibraries"><p class="muted">Loading…</p></div></div>
       </div>
 
       <div id="mediaTab-catalog" hidden>
@@ -296,7 +296,7 @@
 
       <div id="mediaTab-folders" hidden>
       <div class="card">
-        <div class="row space-between wrap"><h2>Media folders</h2><button id="addLibraryBtn" class="btn btn-primary" type="button">Add media folder…</button></div>
+        <div class="row space-between wrap"><h2>Media folders</h2><button id="addLibraryBtn" class="btn btn-primary" type="button">＋ Add library</button></div>
         <p class="muted small">Browse and select — never type a path. Choose what the folder mostly holds (music, movies, shows, or mixed) so it lands in the right section. Scanning shows progress and lists any file that could not be read.</p>
         <div id="librariesList"><p class="muted">Loading folders…</p></div>
       </div>
@@ -365,7 +365,7 @@
 
     <!-- KirraCast -->
     <section id="area-cast" class="area" hidden>
-      <div class="area-head"><img src="icon-cast-192.png" alt="" width="44" height="44"><div><h1>KirraCast</h1><p>Play music to speakers, and music or video to TVs, on your home network.</p></div></div>
+      <div class="area-head"><img src="icon-cast.svg" alt="" width="44" height="44"><div><h1>KirraCast</h1><p>Play music to speakers, and music or video to TVs, on your home network.</p></div></div>
       <div class="card">
         <div class="row wrap">
           <button id="discoverBtn" class="btn btn-primary" type="button">Discover speakers &amp; TVs</button>
@@ -420,7 +420,7 @@
         <p>Add a folder with videos the same way as music — KirraMedia scans both. In <strong>Movies &amp; shows</strong>, episodes are grouped by show and season from folder and file names (S01E02). Tap ▶ and KirraPlay plays it here with seek, speed, full screen and next/previous; where you stopped is remembered. Subtitle files sitting beside the video (same name, .srt or .vtt) are offered in the player's subtitle menu. Formats a browser cannot play directly are converted on the server first, with progress shown — the first play takes a little longer, after that it is ready instantly.</p>
         <p>Speakers are audio-only. Video goes to a <strong>TV</strong>: use <strong>Play on…</strong> on a movie or episode and pick a TV — speakers are greyed out for video so nothing is sent where it cannot play.</p>
         <h2>Watch &amp; download from YouTube</h2>
-        <p>In <strong>KirraPlay → YouTube</strong>, paste a video or playlist link. <strong>Watch here</strong> plays it in YouTube's embedded player (some videos have embedding switched off by their owner — those will say so in the player). <strong>Download</strong> saves it into a library folder you choose — pick the quality, or audio-only MP3/M4A — with progress, cancel, and history; when it finishes it is scanned into KirraMedia automatically. Playlists can be downloaded all at once or one video at a time.</p>
+        <p>In <strong>KirraPlay → YouTube</strong>, paste a video or playlist link. <strong>Watch here</strong> streams it in the KirraPlay player via your server (up to 1080p), so videos with embedding switched off still play; the embedded player is only a fallback. Seeking works directly on combined streams; on separate audio+video streams seeking restarts at that point. <strong>Download</strong> saves it into a library folder you choose — pick the quality, or audio-only MP3/M4A — with progress, cancel, and history; when it finishes it is scanned into KirraMedia automatically. Playlists can be downloaded all at once or one video at a time.</p>
         <p class="muted">Downloads need the yt-dlp tool on the server. If it is missing, an admin can install it into the KirraPlay data folder from the YouTube card — nothing is installed silently. Only download content you have the right to keep; private, age-restricted, region-blocked or DRM-protected videos cannot be fetched, and KirraPlay never bypasses those protections.</p>
         <h2>Play on speakers &amp; TVs</h2>
         <p><strong>Your rooms:</strong> in KirraCast, create a room (for example “Downstairs”), tick the devices that belong in it, then press <strong>Group &amp; play</strong> — Sonos speakers join together in sync, and <strong>Ungroup</strong> splits them again. Save a room as a ★ preset and <strong>Apply preset</strong> regroups it without changing what is playing. Each room shows its sync state, coordinator and queue. Rename any device with its <strong>Rename</strong> button (for Sonos the new name is set on the speaker itself; your name is remembered even after rediscovery), or <strong>Forget</strong> a device you no longer use. No vendor app needed for any of this.</p>

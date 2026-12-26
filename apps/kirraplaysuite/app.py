@@ -20,7 +20,7 @@ import urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.6.0"
+VERSION = "0.7.1"
 # Standalone modes (Phase 2 step 4): one codebase, four entry points.
 # KIRRAPLAY_MODE=suite (default, all three apps) | play | media | cast.
 # A single-app mode opens on that app and hides the other apps' nav;
@@ -1578,14 +1578,23 @@ NO_SPEAKERS_DIAGNOSTICS = [
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com",
                  "music.youtube.com", "youtube-nocookie.com",
                  "www.youtube-nocookie.com", "youtu.be", "www.youtu.be"}
+def _cap_selector(cap):
+    # Prefer AVC video + AAC audio: merges cleanly into MP4 and plays in
+    # browsers. The old bv*+ba often picked VP9+Opus, which cannot merge
+    # into MP4 (download failed where other tools succeeded). Wide
+    # fallbacks follow so a format is found whenever one exists.
+    return ("bv*[height<=%d][vcodec^=avc1]+ba[acodec^=mp4a]/"
+            "bv*[height<=%d]+ba/b[height<=%d]/b" % (cap, cap, cap))
+
 DOWNLOAD_FORMATS = {
-    "best": ("Best quality (video + audio)", "bv*+ba/b"),
-    "2160": ("Up to 2160p (4K)", "bv*[height<=2160]+ba/b[height<=2160]/b"),
-    "1440": ("Up to 1440p", "bv*[height<=1440]+ba/b[height<=1440]/b"),
-    "1080": ("Up to 1080p", "bv*[height<=1080]+ba/b[height<=1080]/b"),
-    "720": ("Up to 720p", "bv*[height<=720]+ba/b[height<=720]/b"),
-    "480": ("Up to 480p", "bv*[height<=480]+ba/b[height<=480]/b"),
-    "360": ("Up to 360p", "bv*[height<=360]+ba/b[height<=360]/b"),
+    "best": ("Best quality (video + audio)",
+             "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b"),
+    "2160": ("Up to 2160p (4K)", _cap_selector(2160)),
+    "1440": ("Up to 1440p", _cap_selector(1440)),
+    "1080": ("Up to 1080p", _cap_selector(1080)),
+    "720": ("Up to 720p", _cap_selector(720)),
+    "480": ("Up to 480p", _cap_selector(480)),
+    "360": ("Up to 360p", _cap_selector(360)),
     "audio-mp3": ("Audio only · MP3", "ba/b"),
     "audio-m4a": ("Audio only · M4A", "ba[ext=m4a]/ba/b"),
     "audio-opus": ("Audio only · Opus", "ba[ext=webm]/ba/b"),
@@ -1712,9 +1721,25 @@ def _run_ytdlp_install():
                         "example: pip install --user yt-dlp, then restart "
                         "KirraPlay Suite." % str(detail).strip()[-200:])
 
+def ytdlp_common_args():
+    """Args every yt-dlp call needs on current YouTube: a JavaScript
+    runtime (deno/node) + the EJS challenge solver, otherwise formats
+    come back missing/storyboard-only and downloads fail with
+    'Requested format is not available' even though the video is fine
+    (other downloaders bundle this). No cookies, no DRM/age bypass."""
+    args = []
+    for name in ("deno", "node"):
+        path = shutil.which(name)
+        if path:
+            args += ["--js-runtimes", "%s:%s" % (name, path),
+                     "--remote-components", "ejs:github"]
+            break
+    return args
+
 def _ytdlp_json(url, playlist=False, timeout=60):
     cmd = [ytdlp_path(), "--dump-single-json", "--no-warnings",
-           "--flat-playlist" if playlist else "--no-playlist", url]
+           "--flat-playlist" if playlist else "--no-playlist"] \
+        + ytdlp_common_args() + [url]
     out = subprocess.run(cmd, capture_output=True, text=True,
                          timeout=timeout)
     if out.returncode != 0:
@@ -1725,9 +1750,12 @@ def _plain_ytdlp_error(stderr):
     text = (stderr or "").strip()
     low = text.lower()
     if "sign in to confirm your age" in low or "age" in low and "restrict" in low:
-        return ("This video is age-restricted, so it cannot be fetched "
-                "here. You can still watch it in the embedded player if "
-                "YouTube allows embedding.")
+        return "This video is age-restricted, so it cannot be fetched here."
+    if "requested format is not available" in low:
+        return ("YouTube did not offer a downloadable format to the "
+                "server (often a missing JavaScript runtime for its "
+                "challenge checks — install deno or node on the server). "
+                "Exact yt-dlp error is in the job log below.")
     if "private video" in low:
         return "This video is private."
     if "video unavailable" in low or "not available" in low:
@@ -1736,6 +1764,14 @@ def _plain_ytdlp_error(stderr):
         return "This content is DRM-protected and cannot be downloaded."
     tail = text.splitlines()[-1] if text else "unknown error"
     return "Could not fetch this video: " + tail[:240]
+
+def ytdlp_error_detail(stderr, limit=1200):
+    """Exact yt-dlp ERROR lines, shown in the UI job log — never hidden."""
+    lines = [ln.strip() for ln in (stderr or "").splitlines()
+             if "ERROR" in ln or "WARNING" in ln]
+    if not lines:
+        lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()][-3:]
+    return "\n".join(lines)[:limit]
 
 
 def estimate_sizes(data):
@@ -1833,6 +1869,150 @@ def youtube_info(raw_url):
         info["title"] = "YouTube video" if parsed["video_id"] else "YouTube playlist"
     return info
 
+
+# ------------------------------------------------- watch here (streaming)
+# "Watch here" streams through the KirraPlay player, NOT the YouTube
+# embed: owners often disable embedding ("This video is unavailable" in
+# the iframe) while the video itself is fine. yt-dlp resolves direct
+# media URLs; combined audio+video formats are proxied with Range
+# support, separate video+audio (typical above 720p) are muxed live by
+# FFmpeg into fragmented MP4 (seeking restarts the stream at an offset).
+# Embed remains only as an explicit fallback in the UI.
+_yt_streams = {}
+_yt_streams_lock = threading.Lock()
+YT_STREAM_TTL = 2 * 3600
+
+def _yt_upstream_ok(url):
+    try:
+        parsed = urllib.parse.urlparse(url or "")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and (host == "googlevideo.com" or
+                                     host.endswith(".googlevideo.com")):
+        return True
+    # Tests only: allow a loopback mock upstream when explicitly enabled.
+    return (os.environ.get("KIRRAPLAY_YT_STREAM_ALLOW_LOCAL") == "1"
+            and host in ("127.0.0.1", "localhost"))
+
+def _yt_watch_cap(format_choice):
+    if format_choice in DOWNLOAD_FORMATS and format_choice.isdigit():
+        return min(int(format_choice), 1080)
+    return 1080
+
+def pick_youtube_stream(formats, cap=1080):
+    """Choose playable stream(s). Returns dict or None.
+    Prefer separate AVC+AAC up to cap (mux) when taller than the best
+    combined format; otherwise the best combined MP4/WebM (proxy)."""
+    def ok(f):
+        return (isinstance(f, dict) and f.get("url")
+                and _yt_upstream_ok(f["url"])
+                and f.get("protocol") in (None, "https", "http")
+                and f.get("vcodec") not in (None, "none")
+                and (f.get("height") or 0) <= cap
+                and (f.get("ext") or "") in ("mp4", "webm", "m4v"))
+    vids = [f for f in formats if ok(f)]
+    combined = [f for f in vids if f.get("acodec") not in (None, "none")]
+    separate = [f for f in vids if f.get("acodec") in (None, "none")
+                and str(f.get("vcodec") or "").startswith("avc1")]
+    audios = [f for f in formats if isinstance(f, dict) and f.get("url")
+              and _yt_upstream_ok(f["url"])
+              and f.get("vcodec") in (None, "none")
+              and str(f.get("acodec") or "").startswith("mp4a")]
+    def rank(f):  # tallest, then AVC/MP4 (widest browser support)
+        return ((f.get("height") or 0),
+                1 if str(f.get("vcodec") or "").startswith("avc1") else 0,
+                f.get("tbr") or 0)
+    best_combined = max(combined, key=rank, default=None)
+    best_separate = max(separate, key=rank, default=None)
+    best_audio = max(audios, key=lambda f: f.get("abr") or f.get("tbr") or 0,
+                     default=None)
+    if (best_separate and best_audio and ffmpeg_path() and
+            (not best_combined or
+             (best_separate.get("height") or 0) >
+             (best_combined.get("height") or 0))):
+        return {"mode": "mux", "video": best_separate, "audio": best_audio,
+                "height": best_separate.get("height") or 0}
+    if best_combined:
+        return {"mode": "direct", "video": best_combined, "audio": None,
+                "height": best_combined.get("height") or 0}
+    if best_separate and best_audio and ffmpeg_path():
+        return {"mode": "mux", "video": best_separate, "audio": best_audio,
+                "height": best_separate.get("height") or 0}
+    return None
+
+def _yt_expiry(urls):
+    exp = int(time.time()) + YT_STREAM_TTL
+    for url in urls:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        try:
+            exp = min(exp, int((qs.get("expire") or [exp])[0]))
+        except (TypeError, ValueError):
+            pass
+    return exp
+
+def resolve_youtube_stream(raw_url, format_choice="1080"):
+    parsed = parse_youtube_url(raw_url)
+    if not parsed or not parsed["video_id"]:
+        raise ValueError("Paste a single YouTube video link to watch here "
+                         "(playlists: use Watch on one video).")
+    if not ytdlp_path():
+        raise ValueError("Watching here needs yt-dlp on the server — an "
+                         "admin can install it from the YouTube card. "
+                         "The embedded player is offered as a fallback.")
+    data = _ytdlp_json(parsed["watch_url"])
+    if data.get("is_live"):
+        raise ValueError("This is a live stream — KirraPlay cannot stream "
+                         "it directly yet; use the embedded player "
+                         "fallback or watch on YouTube.")
+    cap = _yt_watch_cap(format_choice)
+    picked = pick_youtube_stream(data.get("formats") or [], cap)
+    if not picked:
+        raise ValueError("YouTube offered no browser-playable stream for "
+                         "this video (it may need a JavaScript runtime — "
+                         "deno or node — on the server). Try Download, "
+                         "or the embedded player fallback.")
+    token = secrets.token_urlsafe(24)
+    urls = [picked["video"]["url"]] + \
+        ([picked["audio"]["url"]] if picked["audio"] else [])
+    session = {
+        "watch_url": parsed["watch_url"], "format_choice": format_choice,
+        "title": data.get("title") or "YouTube video",
+        "duration": data.get("duration") or 0,
+        "mode": picked["mode"], "height": picked["height"],
+        "video_url": picked["video"]["url"],
+        "audio_url": picked["audio"]["url"] if picked["audio"] else "",
+        "headers": picked["video"].get("http_headers") or {},
+        "content_type": "video/mp4" if picked["mode"] == "mux" or
+                        (picked["video"].get("ext") or "mp4") == "mp4"
+                        else "video/webm",
+        "expires": _yt_expiry(urls)}
+    with _yt_streams_lock:
+        # Prune expired sessions so the map cannot grow forever.
+        now = int(time.time())
+        for key in [k for k, v in _yt_streams.items()
+                    if v["expires"] < now - 3600]:
+            _yt_streams.pop(key, None)
+        _yt_streams[token] = session
+    return {"stream_url": "/yt-stream/" + token, "mode": session["mode"],
+            "height": session["height"], "title": session["title"],
+            "duration": session["duration"], "expires": session["expires"],
+            "seek": "range" if session["mode"] == "direct" else "restart"}
+
+def _refresh_yt_session(token):
+    """Re-resolve expired upstream URLs in place (same token)."""
+    with _yt_streams_lock:
+        old = dict(_yt_streams.get(token) or {})
+    if not old:
+        return None
+    fresh = resolve_youtube_stream(old["watch_url"], old["format_choice"])
+    new_token = fresh["stream_url"].rsplit("/", 1)[1]
+    with _yt_streams_lock:
+        session = _yt_streams.pop(new_token, None)
+        if session:
+            _yt_streams[token] = session
+    return session
+
 # ------------------------------------------------------------ download queue
 _download_procs = {}
 _download_lock = threading.Lock()
@@ -1908,10 +2088,14 @@ def _update_download(job_id, **fields):
         c.execute("UPDATE downloads SET %s WHERE id=?" % cols,
                   tuple(fields.values()) + (job_id,))
 
-def _download_cmd(job):
-    fmt = DOWNLOAD_FORMATS[job["format_choice"]][1]
+def _download_cmd(job, fallback=False):
+    # Fallback retry: simplest combined format, no merge — for videos
+    # whose separate streams/merge fail where a combined file exists.
+    fmt = ("b[ext=mp4]/b" if fallback and
+           not job["format_choice"].startswith("audio-")
+           else DOWNLOAD_FORMATS[job["format_choice"]][1])
     cmd = [ytdlp_path(), "--no-playlist", "--newline", "--no-warnings",
-           "--progress", "-f", fmt,
+           "--progress", "-f", fmt] + ytdlp_common_args() + [
            "-o", os.path.join(job["dest_path"],
                               job.get("filename_template") or
                               "%(title).180B [%(id)s].%(ext)s"),
@@ -1921,7 +2105,7 @@ def _download_cmd(job):
                 {"audio-mp3": "mp3", "audio-opus": "opus"}.get(
                     job["format_choice"], "m4a"),
                 "--audio-quality", "0"]
-    else:
+    elif not fallback:
         cmd += ["--merge-output-format", "mp4"]
     if ffmpeg_path():
         cmd += ["--ffmpeg-location", ffmpeg_path()]
@@ -1933,17 +2117,32 @@ _PROGRESS_RE = re.compile(
     r"(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?")
 
 def _run_download(job):
-    _update_download(job["id"], status="downloading", progress=0, error="")
+    code, tail, file_path = _run_download_attempt(job, fallback=False)
+    if code not in (0, None) and not job["format_choice"].startswith("audio-"):
+        joined = "\n".join(tail).lower()
+        if any(k in joined for k in ("requested format", "merge",
+                                     "postprocessing", "ffmpeg")):
+            _update_download(job["id"], status="downloading", progress=0,
+                             error="First format failed; retrying with a "
+                                   "simpler combined format…")
+            code2, tail2, file2 = _run_download_attempt(job, fallback=True)
+            if code2 == 0:
+                code, tail, file_path = code2, tail2, file2
+            else:
+                tail = tail + ["--- retry with combined format ---"] + tail2
+    _finish_download(job, code, tail, file_path)
+
+def _run_download_attempt(job, fallback=False):
+    _update_download(job["id"], status="downloading", progress=0,
+                     error="" if not fallback else
+                     "Retrying with a simpler combined format…")
     file_path, tail = "", []
     try:
-        proc = subprocess.Popen(_download_cmd(job),
+        proc = subprocess.Popen(_download_cmd(job, fallback=fallback),
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
     except Exception as exc:
-        _update_download(job["id"], status="error",
-                         error="Could not start the downloader: %s" % exc,
-                         finished_at=int(time.time()))
-        return
+        return None, ["Could not start the downloader: %s" % exc], ""
     with _download_lock:
         _download_procs[job["id"]] = proc
     last_write = 0.0
@@ -1953,7 +2152,7 @@ def _run_download(job):
             if not line:
                 continue
             tail.append(line)
-            tail = tail[-8:]
+            tail = tail[-30:]
             m = _PROGRESS_RE.search(line)
             if m:
                 now = time.time()
@@ -1973,6 +2172,9 @@ def _run_download(job):
     finally:
         with _download_lock:
             _download_procs.pop(job["id"], None)
+    return code, tail, file_path
+
+def _finish_download(job, code, tail, file_path):
     with db() as c:
         current = c.execute("SELECT status FROM downloads WHERE id=?",
                             (job["id"],)).fetchone()
@@ -1980,9 +2182,13 @@ def _run_download(job):
         _cleanup_partials(job)
         return
     if code != 0:
-        _update_download(job["id"], status="error", progress=0,
-                         error=_plain_ytdlp_error("\n".join(tail)),
-                         finished_at=int(time.time()))
+        detail = ytdlp_error_detail("\n".join(tail))
+        _update_download(
+            job["id"], status="error", progress=0,
+            error=_plain_ytdlp_error("\n".join(tail)) +
+                  ("\nJob log (exact yt-dlp output):\n" + detail
+                   if detail else ""),
+            finished_at=int(time.time()))
         _cleanup_partials(job)
         return
     if not file_path:   # fall back: newest media file in the folder
@@ -2053,6 +2259,172 @@ def ensure_download_worker():
     threading.Thread(target=_download_worker, daemon=True).start()
     _download_wake.set()
 
+
+# ------------------------------------------- Jellyfin-compatible API layer
+# Compatibility layer so existing media-client apps that speak the
+# Jellyfin client API can browse/play a KirraMedia library. Reference
+# only: this is KirraMedia, not that project — no branding, no fork,
+# upstream credited in docs/JELLYFIN-COMPAT.md with honest limits.
+# Auth reuses KirraPlay accounts/sessions (token = session token).
+import uuid as _uuid
+_JF_NS = _uuid.UUID("6b697272-612d-4d65-6469-612d73756974")  # "kirra-media-suit"
+
+def jf_id(kind, key):
+    return _uuid.uuid5(_JF_NS, "%s:%s" % (kind, key)).hex
+
+def jf_server_id():
+    return jf_id("server", setting("stream_secret")[:16] or "kirramedia")
+
+def jf_parse_id(raw):
+    """Map a client item id back to (kind, key) by scanning known ids."""
+    raw = (raw or "").replace("-", "").lower()
+    with db() as c:
+        for row in c.execute("SELECT id FROM libraries"):
+            if jf_id("library", row["id"]) == raw:
+                return ("library", row["id"])
+        for row in c.execute("SELECT id FROM tracks"):
+            if jf_id("track", row["id"]) == raw:
+                return ("track", row["id"])
+    return (None, None)
+
+def jf_user_dto(user):
+    return {"Id": jf_id("user", user["id"]), "Name": user["username"],
+            "ServerId": jf_server_id(),
+            "HasPassword": bool(user.get("password_hash")),
+            "Policy": {"IsAdministrator": bool(user["is_admin"]),
+                       "IsDisabled": False, "EnableMediaPlayback": True,
+                       "EnableAllFolders": True},
+            "Configuration": {"PlayDefaultAudioTrack": True,
+                              "SubtitleLanguagePreference": "",
+                              "DisplayMissingEpisodes": False}}
+
+def jf_view_dto(lib):
+    kind = lib.get("kind") or "mixed"
+    ctype = {"movies": "movies", "shows": "tvshows",
+             "music": "music"}.get(kind, "mixed")
+    return {"Id": jf_id("library", lib["id"]), "Name": lib["name"],
+            "ServerId": jf_server_id(), "Type": "CollectionFolder",
+            "CollectionType": ctype, "IsFolder": True,
+            "MediaType": "Unknown", "ImageTags": {}}
+
+def jf_item_dto(track, state=None):
+    state = state or {}
+    is_video = (track.get("media_type") or "audio") == "video"
+    if is_video and track.get("show"):
+        itype = "Episode"
+    elif is_video:
+        itype = "Movie"
+    else:
+        itype = "Audio"
+    duration = track.get("duration") or 0
+    position = state.get("position") or 0
+    dto = {
+        "Id": jf_id("track", track["id"]),
+        "Name": track.get("title") or "Untitled",
+        "ServerId": jf_server_id(), "Type": itype,
+        "MediaType": "Video" if is_video else "Audio",
+        "IsFolder": False, "IsPlaceHolder": False,
+        "RunTimeTicks": int(duration * 10_000_000) if duration else None,
+        "ProductionYear": track.get("year") or None,
+        "ParentId": jf_id("library", track["library_id"]),
+        "ImageTags": ({"Primary": jf_id("img", track["id"])}
+                      if is_video or track.get("art_path") else {}),
+        "BackdropImageTags": [],
+        "UserData": {
+            "PlaybackPositionTicks": int(position * 10_000_000),
+            "PlayCount": state.get("play_count") or 0,
+            "IsFavorite": bool(state.get("favorite")),
+            "Played": bool(state.get("played")),
+            "Key": str(track["id"])},
+        "MediaSources": [{
+            "Id": jf_id("track", track["id"]),
+            "Name": track.get("title") or "Untitled",
+            "Container": (track.get("format") or "").lstrip("."),
+            "Size": track.get("size") or None,
+            "RunTimeTicks": int(duration * 10_000_000) if duration else None,
+            "SupportsDirectPlay": True, "SupportsDirectStream": True,
+            "SupportsTranscoding": bool(ffmpeg_path()),
+            "MediaStreams": _jf_streams(track)}],
+        "MediaStreams": _jf_streams(track),
+    }
+    if itype == "Episode":
+        dto.update(SeriesName=track.get("show") or "",
+                   SeasonName="Season %s" % (track.get("season") or 1),
+                   IndexNumber=track.get("episode") or None,
+                   ParentIndexNumber=track.get("season") or None)
+    if itype == "Audio":
+        dto.update(Artists=[track["artist"]] if track.get("artist") else [],
+                   AlbumArtist=track.get("artist") or "",
+                   Album=track.get("album") or "",
+                   IndexNumber=track.get("track_no") or None,
+                   Genres=[track["genre"]] if track.get("genre") else [])
+    return dto
+
+def _jf_streams(track):
+    is_video = (track.get("media_type") or "audio") == "video"
+    streams = []
+    if is_video:
+        streams.append({"Type": "Video", "Index": 0,
+                        "Codec": track.get("video_codec") or "",
+                        "Width": track.get("width") or None,
+                        "Height": track.get("height") or None,
+                        "IsDefault": True})
+    streams.append({"Type": "Audio", "Index": len(streams),
+                    "Codec": track.get("audio_codec") or
+                    (track.get("format") or "").lstrip("."),
+                    "IsDefault": True})
+    return streams
+
+def jf_query_items(user, qs):
+    """Browse/search honouring the params real clients send."""
+    def q(name, default=""):
+        for k, v in qs.items():
+            if k.lower() == name.lower():
+                return v[0]
+        return default
+    parent = q("ParentId")
+    search = q("SearchTerm").lower()
+    types = {t.strip().lower() for t in q("IncludeItemTypes").split(",") if t.strip()}
+    start = max(0, int(q("StartIndex", "0") or 0))
+    limit = int(q("Limit", "0") or 0)
+    filters = {f.strip().lower() for f in q("Filters").split(",") if f.strip()}
+    with db() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM tracks ORDER BY show, season, episode, "
+            "artist, album, track_no, title")]
+        libs = [dict(r) for r in c.execute("SELECT * FROM libraries ORDER BY name")]
+    if parent:
+        kind, key = jf_parse_id(parent)
+        if kind == "library":
+            rows = [r for r in rows if r["library_id"] == key]
+        elif kind == "track":
+            rows = [r for r in rows if r["id"] == key]
+        else:
+            rows = []
+    states = user_states(user["id"])
+    out = []
+    for track in rows:
+        dto = jf_item_dto(track, states.get(track["id"], {}))
+        if types and dto["Type"].lower() not in types:
+            continue
+        if search and search not in " ".join(
+                str(track.get(k) or "") for k in
+                ("title", "artist", "album", "show", "genre")).lower():
+            continue
+        if "isfavorite" in filters and not dto["UserData"]["IsFavorite"]:
+            continue
+        if "isunplayed" in filters and dto["UserData"]["Played"]:
+            continue
+        if "isresumable" in filters and not dto["UserData"]["PlaybackPositionTicks"]:
+            continue
+        out.append(dto)
+    total = len(out)
+    if limit:
+        out = out[start:start + limit]
+    elif start:
+        out = out[start:]
+    return {"Items": out, "TotalRecordCount": total, "StartIndex": start}
+
 # -------------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "KirraPlaySuite/" + VERSION
@@ -2093,6 +2465,29 @@ class Handler(BaseHTTPRequestHandler):
                 return part.split("=", 1)[1]
         return ""
 
+    def jf_token(self, qs=None):
+        auth = self.headers.get("Authorization") or \
+            self.headers.get("X-Emby-Authorization") or ""
+        m = re.search(r'Token="?([^",]+)"?', auth)
+        if m:
+            return m.group(1)
+        if self.headers.get("X-Emby-Token"):
+            return self.headers["X-Emby-Token"]
+        if qs:
+            for k in ("api_key", "ApiKey"):
+                if qs.get(k):
+                    return qs[k][0]
+        return ""
+
+    def jf_user(self, qs=None):
+        return session_user(self.jf_token(qs)) or self.current_user()
+
+    def jf_require(self, qs=None):
+        user = self.jf_user(qs)
+        if not user:
+            self.send_error_json(401, "Please sign in")
+        return user
+
     def current_user(self):
         return session_user(self.cookie_token())
 
@@ -2124,6 +2519,208 @@ class Handler(BaseHTTPRequestHandler):
         host = self.headers.get("Host") or ("127.0.0.1:%s" % port)
         return "http://" + host
 
+
+    def jf_route(self, path, qs, method):
+        """Jellyfin-compatible client API (see docs/JELLYFIN-COMPAT.md).
+        Returns True when handled. Paths are case-insensitive, as real
+        clients vary. KirraMedia branding throughout."""
+        low = path.lower().rstrip("/") or "/"
+        jf_prefixes = ("/system/", "/users", "/userviews", "/items",
+                       "/videos/", "/audio/", "/sessions", "/search/")
+        if not low.startswith(jf_prefixes):
+            return False
+        body = {}
+        if method in ("POST", "PUT"):
+            body = self.read_json()
+        def bget(*names):
+            for n in names:
+                for k, v in body.items():
+                    if k.lower() == n.lower():
+                        return v
+            return None
+        # --- public info / auth ---
+        if low == "/system/info/public" and method == "GET":
+            self.send_json({
+                "LocalAddress": self.public_base(),
+                "ServerName": "KirraMedia", "Version": VERSION,
+                "ProductName": "KirraMedia", "Id": jf_server_id(),
+                "StartupWizardCompleted": user_count() > 0})
+            return True
+        if low == "/users/authenticatebyname" and method == "POST":
+            username = str(bget("Username") or "")
+            password = str(bget("Pw") or bget("Password") or "")
+            if login_locked(username):
+                self.send_error_json(401, "Too many failed sign-ins — wait a few minutes")
+                return True
+            with db() as c:
+                row = c.execute("SELECT * FROM users WHERE username=?",
+                                (username,)).fetchone()
+            user = dict(row) if row else None
+            ok = bool(user and user["password_hash"] and
+                      check_password(password, user["password_hash"]))
+            record_login(username, ok)
+            if not ok:
+                self.send_error_json(401, "Invalid username or password")
+                return True
+            token = new_session(user["id"])
+            audit(username, "jellyfin_compat_login")
+            self.send_json({
+                "User": jf_user_dto(user), "AccessToken": token,
+                "ServerId": jf_server_id(),
+                "SessionInfo": {"Id": jf_id("session", token[:12]),
+                                "UserId": jf_id("user", user["id"]),
+                                "UserName": username,
+                                "ServerId": jf_server_id(),
+                                "Client": "KirraMedia compat",
+                                "SupportsRemoteControl": False}})
+            return True
+        user = self.jf_require(qs)
+        if not user:
+            return True
+        states = None
+        def item_dto(track):
+            return jf_item_dto(track, user_states(user["id"]).get(track["id"], {}))
+        if low == "/system/info" and method == "GET":
+            self.send_json({"ServerName": "KirraMedia", "Version": VERSION,
+                            "ProductName": "KirraMedia",
+                            "Id": jf_server_id(),
+                            "LocalAddress": self.public_base(),
+                            "HasPendingRestart": False,
+                            "HasUpdateAvailable": False})
+            return True
+        if low == "/users/me" and method == "GET":
+            self.send_json(jf_user_dto(user)); return True
+        m = re.match(r"^/users/([0-9a-f-]+)(/views)?$", low)
+        if m and method == "GET":
+            if m.group(2):
+                with db() as c:
+                    libs = [dict(r) for r in c.execute(
+                        "SELECT * FROM libraries ORDER BY name")]
+                items = [jf_view_dto(l) for l in libs]
+                self.send_json({"Items": items,
+                                "TotalRecordCount": len(items),
+                                "StartIndex": 0})
+            else:
+                self.send_json(jf_user_dto(user))
+            return True
+        if low == "/userviews" and method == "GET":
+            with db() as c:
+                libs = [dict(r) for r in c.execute(
+                    "SELECT * FROM libraries ORDER BY name")]
+            items = [jf_view_dto(l) for l in libs]
+            self.send_json({"Items": items, "TotalRecordCount": len(items),
+                            "StartIndex": 0})
+            return True
+        # --- items browse/search/detail ---
+        if (low == "/items" or re.match(r"^/users/[0-9a-f-]+/items$", low)) \
+                and method == "GET":
+            self.send_json(jf_query_items(user, qs)); return True
+        if re.match(r"^/users/[0-9a-f-]+/items/(resume|latest)$", low) \
+                and method == "GET":
+            q = dict(qs)
+            if low.endswith("/resume"):
+                q["Filters"] = ["IsResumable"]
+            result = jf_query_items(user, q)
+            self.send_json(result["Items"] if low.endswith("/latest")
+                           else result)
+            return True
+        m = re.match(r"^(?:/users/[0-9a-f-]+)?/items/([0-9a-f-]+)$", low)
+        if m and method == "GET":
+            kind, key = jf_parse_id(m.group(1))
+            if kind == "track":
+                track = get_track(key)
+                if track:
+                    self.send_json(item_dto(track)); return True
+            if kind == "library":
+                with db() as c:
+                    lib = c.execute("SELECT * FROM libraries WHERE id=?",
+                                    (key,)).fetchone()
+                if lib:
+                    self.send_json(jf_view_dto(dict(lib))); return True
+            self.send_error_json(404, "Item not found"); return True
+        m = re.match(r"^/items/([0-9a-f-]+)/images/(\w+)$", low)
+        if m and method == "GET":
+            kind, key = jf_parse_id(m.group(1))
+            track = get_track(key) if kind == "track" else None
+            if track and track.get("art_path"):
+                self.api_art(key)
+            elif track and (track.get("media_type") or "") == "video":
+                self.api_thumb(key)
+            else:
+                self.send_error_json(404, "No image for that item")
+            return True
+        if low == "/search/hints" and method == "GET":
+            result = jf_query_items(user, qs)
+            self.send_json({"SearchHints": [
+                {"Id": i["Id"], "Name": i["Name"], "Type": i["Type"],
+                 "MediaType": i["MediaType"]} for i in result["Items"]],
+                "TotalRecordCount": result["TotalRecordCount"]})
+            return True
+        # --- playback info + streams ---
+        m = re.match(r"^/items/([0-9a-f-]+)/playbackinfo$", low)
+        if m and method in ("GET", "POST"):
+            kind, key = jf_parse_id(m.group(1))
+            track = get_track(key) if kind == "track" else None
+            if not track:
+                self.send_error_json(404, "Item not found"); return True
+            dto = item_dto(track)
+            self.send_json({"MediaSources": dto["MediaSources"],
+                            "PlaySessionId": jf_id("playsession", key)})
+            return True
+        m = re.match(r"^/(videos|audio)/([0-9a-f-]+)/stream(?:\.\w+)?$", low)
+        if m and method == "GET":
+            kind, key = jf_parse_id(m.group(2))
+            track = get_track(key) if kind == "track" else None
+            if not track or not os.path.isfile(track["path"]):
+                self.send_error_json(404, "Item not found"); return True
+            self.stream_file(track); return True
+        # --- progress / favourites / watched ---
+        if low in ("/sessions/playing", "/sessions/playing/progress",
+                   "/sessions/playing/stopped") and method == "POST":
+            kind, key = jf_parse_id(str(bget("ItemId") or ""))
+            if kind == "track":
+                ticks = bget("PositionTicks") or 0
+                position = float(ticks) / 10_000_000
+                track = get_track(key)
+                duration = (track or {}).get("duration") or 0
+                with _db_lock, db() as c:
+                    c.execute(
+                        "INSERT INTO progress VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(user_id,track_id) DO UPDATE SET "
+                        "position=?,duration=?,played_at=?",
+                        (user["id"], key, position, duration,
+                         int(time.time()), position, duration,
+                         int(time.time())))
+                    if low.endswith("/stopped"):
+                        played = 1 if duration and position >= 0.9 * duration else 0
+                        c.execute(
+                            "INSERT INTO user_state(user_id,track_id,played,"
+                            "play_count,last_played) VALUES(?,?,?,1,?) "
+                            "ON CONFLICT(user_id,track_id) DO UPDATE SET "
+                            "played=MAX(played,?),play_count=play_count+1,"
+                            "last_played=?",
+                            (user["id"], key, played, int(time.time()),
+                             played, int(time.time())))
+            self.send_response(204); self.send_header("Content-Length", "0")
+            self.end_headers(); return True
+        m = re.match(r"^/users/[0-9a-f-]+/(favoriteitems|playeditems)/([0-9a-f-]+)$", low)
+        if m and method in ("POST", "DELETE"):
+            kind, key = jf_parse_id(m.group(2))
+            if kind != "track":
+                self.send_error_json(404, "Item not found"); return True
+            col = "favorite" if m.group(1) == "favoriteitems" else "played"
+            value = 1 if method == "POST" else 0
+            with _db_lock, db() as c:
+                c.execute(
+                    "INSERT INTO user_state(user_id,track_id,%s) VALUES(?,?,?) "
+                    "ON CONFLICT(user_id,track_id) DO UPDATE SET %s=?" % (col, col),
+                    (user["id"], key, value, value))
+            track = get_track(key)
+            self.send_json(item_dto(track)["UserData"]); return True
+        self.send_error_json(404, "Not supported by the KirraMedia "
+                             "compatibility layer yet")
+        return True
+
     # routing -------------------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -2131,6 +2728,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith("/stream/"):
                 return self.handle_stream(path, qs)
+            if path.startswith("/yt-stream/"):
+                return self.handle_yt_stream(path, qs)
+            if self.jf_route(path, qs, "GET"):
+                return
             if path.startswith("/cast-art/"):
                 return self.handle_cast_art(path, qs)
             if path == "/auth/oidc/login":
@@ -2148,6 +2749,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if self.jf_route(parsed.path,
+                             urllib.parse.parse_qs(parsed.query), "POST"):
+                return
             if parsed.path.startswith("/api/"):
                 return self.api_post(parsed.path, self.read_json())
             self.send_error_json(404, "Not found")
@@ -2168,6 +2772,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
+            if self.jf_route(parsed.path,
+                             urllib.parse.parse_qs(parsed.query), "DELETE"):
+                return
             if parsed.path.startswith("/api/"):
                 return self.api_delete(parsed.path)
             self.send_error_json(404, "Not found")
@@ -2222,6 +2829,111 @@ class Handler(BaseHTTPRequestHandler):
         if track.get("art_path"):
             return self.api_art(track_id)
         return self.api_thumb(track_id)
+
+
+    def handle_yt_stream(self, path, qs):
+        """Proxy/mux a resolved YouTube stream (token from
+        /api/youtube/stream; upstream URLs never reach the browser)."""
+        token = path.rsplit("/", 1)[1]
+        with _yt_streams_lock:
+            session = dict(_yt_streams.get(token) or {})
+        if not session:
+            return self.send_error_json(
+                404, "This play link has expired — press Watch here again")
+        if session["expires"] <= int(time.time()):
+            try:
+                session = _refresh_yt_session(token) or session
+            except Exception:
+                pass
+        try:
+            start = max(0.0, float(qs.get("start", ["0"])[0]))
+        except ValueError:
+            start = 0.0
+        if session["mode"] == "mux":
+            return self._yt_mux(session, start)
+        return self._yt_proxy(token, session, retry=True)
+
+    def _yt_proxy(self, token, session, retry=False):
+        headers = {"User-Agent": "Mozilla/5.0 (KirraPlaySuite/%s)" % VERSION}
+        for k, v in (session.get("headers") or {}).items():
+            if k.lower() not in ("host", "range", "accept-encoding"):
+                headers[k] = v
+        if self.headers.get("Range"):
+            headers["Range"] = self.headers["Range"]
+        req = urllib.request.Request(session["video_url"], headers=headers)
+        try:
+            resp = urllib.request.urlopen(req, timeout=30)
+        except urllib.error.HTTPError as exc:
+            if retry and exc.code in (403, 410):
+                try:
+                    fresh = _refresh_yt_session(token)
+                except Exception:
+                    fresh = None
+                if fresh:
+                    return self._yt_proxy(token, fresh, retry=False)
+            return self.send_error_json(
+                502, "YouTube refused the stream (HTTP %s) — press "
+                     "Watch here again for a fresh link." % exc.code)
+        except Exception as exc:
+            return self.send_error_json(
+                502, "Could not reach the video stream: %s" % exc)
+        with resp:
+            self.send_response(resp.status)
+            for name in ("Content-Type", "Content-Length",
+                         "Content-Range", "Accept-Ranges"):
+                value = resp.headers.get(name)
+                if value:
+                    self.send_header(name, value)
+            if not resp.headers.get("Content-Type"):
+                self.send_header("Content-Type", session["content_type"])
+            self.end_headers()
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    def _yt_mux(self, session, start=0.0):
+        """Separate video+audio -> live fragmented MP4 (FFmpeg copy).
+        No byte ranges; seeking restarts at ?start=seconds."""
+        if not ffmpeg_path():
+            return self.send_error_json(
+                502, "FFmpeg is needed on the server to combine this "
+                     "video's separate audio and video streams.")
+        cmd = [ffmpeg_path(), "-v", "error"]
+        if start > 0:
+            cmd += ["-ss", "%.3f" % start]
+        cmd += ["-i", session["video_url"]]
+        if start > 0:
+            cmd += ["-ss", "%.3f" % start]
+        cmd += ["-i", session["audio_url"], "-map", "0:v:0", "-map", "1:a:0",
+                "-c", "copy", "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4", "pipe:1"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        try:
+            first = proc.stdout.read(65536)
+            if not first:
+                return self.send_error_json(
+                    502, "The stream could not be combined — it may have "
+                         "expired. Press Watch here again.")
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"%X\r\n%s\r\n" % (len(first), first))
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(b"%X\r\n%s\r\n" % (len(chunk), chunk))
+            self.wfile.write(b"0\r\n\r\n")
+        finally:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
     def handle_stream(self, path, qs):
         try:
@@ -3147,6 +3859,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/youtube/info":
             try:
                 return self.send_json(youtube_info(body.get("url") or ""))
+            except ValueError as exc:
+                return self.send_error_json(400, str(exc))
+            except Exception as exc:
+                return self.send_error_json(502, str(exc))
+        if path == "/api/youtube/stream":
+            try:
+                return self.send_json(resolve_youtube_stream(
+                    body.get("url") or "", body.get("format") or "1080"))
             except ValueError as exc:
                 return self.send_error_json(400, str(exc))
             except Exception as exc:

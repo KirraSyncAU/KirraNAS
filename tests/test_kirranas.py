@@ -530,7 +530,7 @@ class KirraNVRTests(unittest.TestCase):
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"
         self.assertTrue((shipped/"app.py").exists())
         self.assertTrue((shipped/"static"/"index.html").exists())
-        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.6.0")
+        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.7.1")
     def test_kirraplay_bundle_update_path(self):
         # Rasel hub12 26 Dec: reinstall kept pre-fix shell v2 running.
         # Embedded-code bundles pull + force-recreate; data/OIDC kept.
@@ -541,12 +541,12 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIn("--build",app._bundle_up_cmd("kirranvr","/tmp/c.yml"))
         spec=app.NATIVE_SPECS["kirraplaysuite"]
         for tok in ("rm -rf /opt/kirraplaysuite/static","static/$f",
-                    "index.html app.js style.css sw.js manifest.webmanifest"):
+                    "index.html app.js style.css sw.js manifest.webmanifest icon-play.svg"):
             self.assertIn(tok,spec["script"])
         src=Path(app.__file__).read_text()
         self.assertIn("systemctl enable {bundle_id} && systemctl restart {bundle_id}",src)
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"/"static"/"sw.js"
-        self.assertIn("kirraplay-suite-shell-v9",shipped.read_text())
+        self.assertIn("kirraplay-suite-shell-v12",shipped.read_text())
         compose=app.bundle_compose("kirraplaysuite")
         self.assertIn("./data:/opt/kirraplaysuite-data",compose)
         # hub12 stuck loading rooms: parallel poll, short timeout
@@ -2210,8 +2210,26 @@ class KirraPlaySeparateAppsTests(unittest.TestCase):
             gate = app.gate_app(bid)
             self.assertEqual(gate["sso_path"], "/auth/oidc/login")
         shipped = Path(app.__file__).parent / "apps" / "kirraplaysuite"
-        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.6.0")
-        self.assertIn('VERSION = "0.6.0"', (shipped / "app.py").read_text())
+        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.7.1")
+        # bundle deps + icons (Rasel hub12 26 Dec: YouTube fetch failed,
+        # icons missing — PNGs never shipped in embedded copy)
+        for bid in ("kirraplay", "kirramedia", "kirracast", "kirraplaysuite"):
+            compose = app.bundle_compose(bid)
+            for tok in ("yt-dlp", "deno", "ffmpeg",
+                        "/opt/kirraplaysuite-data/tools"):
+                self.assertIn(tok, compose, (bid, tok))
+            spec = app.NATIVE_SPECS[bid]
+            for tok in ("yt-dlp", "nodejs", "ffmpeg"):
+                self.assertIn(tok, spec["apt"], (bid, tok))
+            self.assertIn("deno", spec["script"])
+        for icon in ("icon-play.svg", "icon-media.svg", "icon-cast.svg",
+                     "icon-suite.svg"):
+            self.assertTrue((shipped / "static" / icon).exists(), icon)
+        index = (shipped / "static" / "index.html").read_text()
+        self.assertNotIn("-192.png", index)
+        self.assertIn("icon-suite.svg", index)
+        self.assertIn("ytdlp_common_args", (shipped / "app.py").read_text())
+        self.assertIn('VERSION = "0.7.1"', (shipped / "app.py").read_text())
 
     def test_app_store_status_icons_per_card(self):
         # Every App Store card shows a status icon: running /

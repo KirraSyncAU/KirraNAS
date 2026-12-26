@@ -1,17 +1,17 @@
 'use strict';
 /* KirraPlay Suite service worker: cache the app shell only.
    Never cache /api (live library, rooms, signed stream URLs) or /auth. */
-var CACHE = 'kirraplay-suite-shell-v9';
+var CACHE = 'kirraplay-suite-shell-v12';
 var SHELL = [
   './',
   './index.html',
   './app.js',
   './style.css',
   './manifest.webmanifest',
-  './icon-play-192.png',
-  './icon-media-192.png',
-  './icon-cast-192.png',
-  './icon-suite-192.png'
+  './icon-play.svg',
+  './icon-media.svg',
+  './icon-cast.svg',
+  './icon-suite.svg'
 ];
 
 self.addEventListener('install', function (event) {
