@@ -29,13 +29,16 @@ itself, not bolted on per app:
   format, wipe), Filesystem Manager for every filesystem (label, read-only
   check, TRIM, grow, defrag), RAID/LVM/LUKS discovery, shares
   and ACLs, host-user sync (portal = OS = SMB users).
-- 📘 **KirraOffice installed by default (not KirraCloud)** —
-  the App Store Default section shows only Kirra apps (KirraOffice first);
-  KirraOffice (OnlyOffice document server only) installs by default on
-  64-bit systems, once, in the background with progress. KirraCloud
-  (Nextcloud files + KirraOffice editing, SSO, PDF viewer, external
-  storage and home folders) is optional, installed only if you choose it. Every other app is a normal App Store app, installed
-  only if you choose it.
+- ☁️📘📷 **KirraCloud, KirraOffice and KirraPhotos installed by default** —
+  the App Store Default section shows only Kirra apps. KirraCloud
+  (Nextcloud files + KirraOffice/OnlyOffice editing, SSO, PDF viewer,
+  external storage and home folders) and KirraPhotos install by default
+  on 64-bit systems, once, in the background with progress; KirraOffice
+  comes inside KirraCloud (one shared document server). KirraPlay Suite,
+  KirraNVR, PikiStudio, KirraEncode, KirraBackup and KirraWatch stay in
+  the Default section, installed only if you choose them (KirraPlay
+  Suite fixes ship in upcoming releases). Every other app is a normal
+  App Store app, installed only if you choose it.
   Normal users never hit setup pain: bundles self-configure and
   health-check before reporting ready.
 - 🔄 **KirraBackup & Sync (rclone + Duplicati + UrBackup, [design](docs/KIRRABACKUP.md), [KirraBackup repo](https://github.com/KirraSyncAU/kirrabackup))** — rclone GUI for local, NAS and 70+ cloud
@@ -122,7 +125,7 @@ All screenshots use demo/sample data.
 
 ![App Store with single sign-on](docs/screenshot-appstore.svg)
 
-*App Store: Default section with only Kirra apps — KirraCloud (Nextcloud + KirraOffice/OnlyOffice, KirraOffice installed by default), KirraPhotos, KirraPlay Suite, KirraNVR, KirraTeam Vault, PikiStudio — then Other apps (normal upstream apps like Immich, Jellyfin alternative, Dockhand), installed only if chosen. SSO prewired, admin role carried through, no per-app passwords.*
+*App Store: Default section with only Kirra apps — KirraCloud, KirraOffice and KirraPhotos installed by default; KirraPlay Suite, KirraNVR, KirraTeam Vault, PikiStudio in the Default section, installed only if chosen — then Other apps (normal upstream apps like Immich, Jellyfin alternative, Dockhand). SSO prewired, admin role carried through, no per-app passwords.*
 
 ![KirraBackup and Sync](docs/screenshot-backup.svg)
 

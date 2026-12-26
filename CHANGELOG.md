@@ -1,5 +1,17 @@
 # KirraNAS OS changelog
 ## Unreleased
+- ☁️📘📷 Default installs (Rasel 26 Dec): **KirraCloud, KirraOffice
+  and KirraPhotos are installed by default** on 64-bit systems (once,
+  background, task-bar progress; never live/demo/32-bit NAS-only;
+  admin opt-out `default_apps_install: false`). KirraOffice comes
+  inside KirraCloud — one shared OnlyOffice document server on port
+  8082; if standalone KirraOffice already owns 8082, KirraCloud
+  reuses it instead of starting a second one. Existing systems get
+  the new default set once after updating (new attempted flag).
+  KirraPlay Suite (fixes in upcoming releases), KirraNVR, PikiStudio,
+  KirraEncode, KirraBackup and KirraWatch stay in the App Store
+  Default section, installed only if chosen. App Store badges,
+  descriptions, README/Help/Pages updated.
 - 🖨️ Network printers (Rasel 26 Dec): Settings → Printers discovers
   LAN printers (mDNS IPP/AirPrint) and adds them driverless via CUPS
   (IPP Everywhere; manual IP for other subnets), test page/default/
