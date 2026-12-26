@@ -55,9 +55,9 @@ itself, not bolted on per app:
   HTTP 3868 kept as LAN fallback (never port-forward either). All credited
   upstream. We prewire great apps; we never fork or rebrand them.
 
-**Install — four ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
+**Install — five ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
 (graphical ISO installer · boot-menu install · existing Debian/Ubuntu/Mint ·
-**Proxmox LXC — [docs/LXC.md](docs/LXC.md)**)
+**Proxmox LXC — [docs/LXC.md](docs/LXC.md)** · **Docker — [docs/DOCKER.md](docs/DOCKER.md)**)
 
 - **A. Graphical installer in the live portal (recommended):** boot the
   KirraNAS ISO (Live), open the portal address from the console banner,
@@ -99,6 +99,21 @@ bash /root/kirranas-lxc-create.sh
 
   Full Proxmox LXC guide — privileged vs unprivileged, networking and
   speaker/TV discovery, optional support account: **[docs/LXC.md](docs/LXC.md)**.
+
+- **E. Docker (try the portal anywhere):** on any machine with Docker —
+
+```bash
+git clone https://github.com/KirraSyncAU/KirraNAS.git
+cd KirraNAS
+cp config.example.json config.json
+docker compose up -d --build
+```
+
+  Then open `https://<host>:8768`, accept the self-signed certificate
+  once, and create your admin on the first-run setup page. Docker mode
+  is for trying/evaluating the portal; for a real NAS (disks, pools,
+  Samba shares, App Store installs) use Way A–D. Full Docker guide —
+  volumes, updating, limits: **[docs/DOCKER.md](docs/DOCKER.md)**.
 
 Then open `https://<your-nas>:8768` and sign in with your admin/Linux
 account. 32-bit machines install NAS-only mode (no Docker) with
@@ -238,7 +253,7 @@ python3 app.py
 ```
 
 On Debian: `sudo ./install.sh` installs to `/opt/kirranas` with a systemd
-service. Docker: `docker compose up -d`.
+service. Docker: see **[docs/DOCKER.md](docs/DOCKER.md)** (`docker compose up -d --build`).
 
 ## How apps are installed
 

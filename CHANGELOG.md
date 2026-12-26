@@ -1,5 +1,12 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🐳 **Docker install instructions (Rasel 27 Dec):** new Way E —
+  run the portal in Docker (`docker compose up -d --build`) — in
+  README (five ways), docs/INSTALL.md and full docs/DOCKER.md guide
+  (quick start, volumes, updating, honest limits vs a real NAS
+  install). Dockerfile now includes OpenSSL (HTTPS certificate on
+  first start) and catalog.json; compose mounts config.json + ./srv
+  so data survives rebuilds.
 - 🛍️ **App Store opens maximised (Rasel 27 Dec):** both App Store
   buttons (dock + Installed Apps) open the store window in maximum
   view; the ▢ button still restores it smaller.

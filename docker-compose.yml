@@ -1,8 +1,12 @@
 services:
   kirranas:
     build: .
+    container_name: kirranas
     ports:
       - "8768:8768"
     volumes:
-      - ./config.json:/app/config.json:ro
+      # Your config (edit before first start: cp config.example.json config.json)
+      - ./config.json:/app/config.json
+      # NAS data + installed-app folders live here on the host
+      - ./srv:/srv
     restart: unless-stopped

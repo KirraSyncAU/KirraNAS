@@ -275,6 +275,31 @@ optional support account — in [LXC.md](LXC.md).
 
 ---
 
+## Way E — Docker (try the portal anywhere)
+
+On any Linux/Windows/macOS machine with Docker installed, run the
+KirraNAS portal in a container — no ISO, no changes to the host OS:
+
+```bash
+git clone https://github.com/KirraSyncAU/KirraNAS.git
+cd KirraNAS
+cp config.example.json config.json
+docker compose up -d --build
+```
+
+Then open `https://<host>:8768`, accept the self-signed certificate
+once, and create your admin account on the first-run setup page
+(no default password). Stop it with `docker compose down`; update
+with `git pull && docker compose up -d --build`.
+
+**Honest limits:** Docker mode is for trying/evaluating the portal and
+File Manager over the folders you mount (`./srv` on the host). Host
+disks/pools, Samba/NFS shares, users and App Store installs need
+KirraNAS on the host OS — use Way A, B, C or D for a real NAS.
+Full guide: [DOCKER.md](DOCKER.md).
+
+---
+
 ## After installing (all ways)
 
 1. **Sign in** at `https://<machine-ip>:8768` with your admin account.
