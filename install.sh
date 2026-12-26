@@ -523,6 +523,28 @@ NETEOF
   fi
 fi
 
+# --- Login-loop repair: ISO installs before 27 Dec 2026 could have
+# / (and /opt) mode 770 from the ISO build chroot. Non-root users then
+# cannot traverse /, dbus dies (200/CHDIR), pam_systemd cannot reach
+# the system bus and console login loops back to the banner even with
+# the correct password; missing ssh host keys also stop ssh starting.
+if [ "$DRY_RUN" = 1 ]; then
+  echo "[dry-run] chmod 755 / /opt if needed, generate ssh host keys if missing, restart dbus/ssh if repaired"
+elif [ "$(id -u)" = 0 ]; then
+  _repaired=0
+  for _d in / /opt; do
+    _m="$(stat -c %a "$_d" 2>/dev/null || echo 755)"
+    case "$_m" in *[0246]) chmod 755 "$_d" && _repaired=1 ;; esac
+  done
+  if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1; then
+    ssh-keygen -A >/dev/null 2>&1 && _repaired=1
+  fi
+  if [ "$_repaired" = 1 ]; then
+    log "Repaired root directory permissions / ssh host keys (login loop fix)"
+    systemctl restart dbus ssh 2>/dev/null || true
+  fi
+fi
+
 # --- Login banner: branding + portal address on console before/after login
 log "Installing login banner (portal address)"
 if [ "$DRY_RUN" = 1 ]; then

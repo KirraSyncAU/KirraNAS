@@ -293,6 +293,17 @@ else
         --exclude=/run/* --exclude=/tmp/* --exclude=/mnt/* \
         --exclude=/media/* --exclude=/run/live/* / "$MNT"/
 fi
+# The squashfs root (and /opt) can carry mode 770 from the ISO build
+# chroot. Installed as-is, / is not traversable by non-root users:
+# dbus dies with status 200/CHDIR, pam_systemd cannot reach the system
+# bus, and console login loops straight back to the banner even with
+# the correct password (VM103, Rasel 27 Dec 2026). Force sane modes.
+chmod 755 "$MNT"
+[ -d "$MNT/opt" ] && chmod 755 "$MNT/opt"
+# Fresh identity per install: a baked-in machine-id suppresses
+# first-boot (sshd host keys never generate, ssh fails to start).
+rm -f "$MNT/etc/machine-id" "$MNT/var/lib/dbus/machine-id"
+rm -f "$MNT"/etc/ssh/ssh_host_*_key "$MNT"/etc/ssh/ssh_host_*_key.pub
 
 ROOT_UUID="$(blkid -s UUID -o value "$ROOTP")"
 ESP_UUID="$(blkid -s UUID -o value "$ESP")"
@@ -361,6 +372,7 @@ printf '%s:%s\n' "$ADMIN_USER" "$ADMIN_PW" | chroot "$MNT" chpasswd
 chroot "$MNT" /bin/sh -c "
   set -e
   printf '@include common-auth\n@include common-account\n' > /etc/pam.d/kirranas
+  ssh-keygen -A 2>/dev/null || true
   systemctl enable kirranas kirranas-banner ssh smbd nmbd nfs-kernel-server 2>/dev/null || true
   # DHCP on first boot (see 20-kirranas-dhcp.network written above).
   # networkd/resolved are separate packages on bookworm; install them
