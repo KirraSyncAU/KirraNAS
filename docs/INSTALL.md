@@ -258,6 +258,23 @@ alternative panels, `--uninstall` to remove.
 
 ---
 
+## Way D — Proxmox LXC
+
+On your Proxmox host, as root, the creator script makes a Debian LXC,
+installs KirraNAS inside it and sets up your `netadmin` account
+(one-time temporary password, forced reset at first login):
+
+```bash
+curl -fsSL -o /root/kirranas-lxc-create.sh \
+  https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/scripts/kirranas-lxc-create.sh
+bash /root/kirranas-lxc-create.sh
+```
+
+Full guide — privileged vs unprivileged, networking/discovery, and the
+optional support account — in [LXC.md](LXC.md).
+
+---
+
 ## After installing (all ways)
 
 1. **Sign in** at `https://<machine-ip>:8768` with your admin account.
