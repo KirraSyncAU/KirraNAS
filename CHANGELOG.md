@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🛠️ **System Tools is KirraNAS own — CasaOS, Webmin and Cosmos removed
+  (Rasel 27 Dec):** System Tools now opens KirraNAS built-in Network,
+  Storage, Services, Scheduler, Logs, Audit, Shell, Users, Shares,
+  Docker, Backup and Settings. The CasaOS/Webmin/Cosmos cards, gate
+  panels, Cosmos bundle and Settings panel URLs are gone, and the
+  installer no longer installs CasaOS/Webmin by default
+  (`--with-panels` remains a legacy opt-in; existing installs are
+  untouched, nothing is uninstalled).
 - 🌐 **Static IP without NetworkManager fixed (Rasel 27 Dec):** Network →
   Static IP / DHCP now checks NetworkManager is actually running and
   managing the interface (and uses its real connection name) instead of

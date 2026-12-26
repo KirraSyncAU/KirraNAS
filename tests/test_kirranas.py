@@ -838,7 +838,7 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIn("KirraOffice", default[0]["name"])
         self.assertEqual(default[1]["id"], "nextcloud-onlyoffice")
         for bid in ("immich", "jellyfin", "kirraphotos", "adguard",
-                    "dockhand", "duplicati", "urbackup", "cosmos"):
+                    "dockhand", "duplicati", "urbackup"):
             self.assertIn(bid, [b["id"] for b in other], bid)
             self.assertFalse(app.is_kirra_app(
                 next(b for b in app.BUNDLES if b["id"] == bid)), bid)
@@ -905,41 +905,22 @@ class KirraNVRTests(unittest.TestCase):
         # Rasel 25 Dec: gatekeeper shows relevant app icon, not letter K
         expect={"kirranvr":"cctv","kirraoffice":"briefcase","nextcloud-onlyoffice":"cloud",
                 "kirraphotos":"image","jellyfin":"film",
-                "kirrateam-vault":"key","casaos":"house","webmin":"settings"}
+                "kirrateam-vault":"key"}
         for app_id,icon in expect.items():
             gate=app.gate_app(app_id)
             self.assertEqual(gate["icon"],icon,app_id)
             self.assertIn("<svg",gate["icon_svg"],app_id)
         for a in app.CATALOG:
             self.assertIn("<svg",app.app_icon_svg(a["id"],a["name"],a["category"]))
-    def test_casaos_https_proxy_gate(self):
-        # Rasel 25 Dec: CasaOS is HTTP-only; gate must open the KirraNAS
-        # HTTPS proxy (8447, KirraNAS cert), HTTP 3868 = LAN fallback.
-        gate=app.gate_app("casaos")
-        self.assertEqual((gate["port"],gate["scheme"]),(8447,"https"))
-        self.assertEqual(app.gate_url(gate,"nas","sso"),"https://nas:8447/")
-        self.assertEqual(app.gate_url(gate,"nas","app"),"https://nas:8447/")
-        self.assertEqual(app.CASAOS_HTTP_PORT,3868)
-        req,upgrade=app._rewrite_proxy_request(
-            b"GET / HTTP/1.1\r\nHost: nas:8447\r\nConnection: keep-alive","10.0.0.5")
-        self.assertFalse(upgrade)
-        self.assertIn(b"Host: 127.0.0.1:3868",req)
-        self.assertIn(b"X-Forwarded-Proto: https",req)
-        resp=app._rewrite_proxy_response(
-            b"HTTP/1.1 302 Found\r\nLocation: http://nas:3868/login\r\nSet-Cookie: a=b; Path=/")
-        self.assertIn(b"Location: https://nas:8447/login",resp)
-        self.assertIn(b"Secure",resp)
-        # old saved HTTP default migrates; custom URL untouched
-        orig=app.config
-        try:
-            app.config=lambda: {"system_links":{"casaos":"http://{host}:3868"}}
-            self.assertEqual(app.system_links()["casaos"],"https://{host}:8447")
-            app.config=lambda: {"system_links":{"casaos":"http://example:9999"}}
-            self.assertEqual(app.system_links()["casaos"],"http://example:9999")
-        finally:
-            app.config=orig
-        app.DEMO=True
-        self.assertIsNone(app.start_casaos_https_proxy())
+    def test_panels_removed_system_tools_own(self):
+        # Rasel 27 Dec: System Tools is KirraNAS own; Casa/Webmin/Cosmos gone.
+        self.assertEqual(app.GATE_PANELS, [])
+        for pid in ("casaos", "webmin", "cosmos"):
+            self.assertIsNone(app.gate_app(pid), pid)
+            self.assertNotIn(pid, [b["id"] for b in app.BUNDLES], pid)
+        src = open(app.__file__).read()
+        self.assertIn("KirraNAS own system tools", src)
+        self.assertNotIn("CasaOS ★ Recommended", src)
 
     def test_https_all_apps_gate_and_proxy(self):
         # Rasel 25 Dec 2026: everything HTTPS, especially Kirra apps.
@@ -949,8 +930,7 @@ class KirraNVRTests(unittest.TestCase):
                 "paperless":8460,"openwebui":8475,"kirrabackup":8478,
                 "nextcloud":8480,"photoprism":8446,"vaultwarden":8445,
                 "nextcloud-onlyoffice":8443,"kirraphotos":8446,
-                "kirrateam-vault":8445,"cosmos":8444,"webmin":10000,
-                "casaos":8447}
+                "kirrateam-vault":8445}
         for app_id,port in expect.items():
             gate=app.gate_app(app_id)
             self.assertIsNotNone(gate,app_id)
@@ -1111,12 +1091,13 @@ class TlsTests(unittest.TestCase):
         self.assertIn("https://$IP:$PORT", install)
         self.assertNotIn("http://$IP:$PORT", install)
 
-    def test_installer_installs_panels_by_default(self):
+    def test_installer_panels_removed_by_default(self):
         # Rasel Mint 25 Dec: panels were only enabled if present, never
         # installed, so a fresh machine showed "not installed (skipped)".
         install = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
-        self.assertIn('WITH_PANELS="1"', install)
-        self.assertIn("--no-panels", install)
+        # Rasel 27 Dec: System Tools own; Casa/Webmin/Cosmos removed.
+        self.assertIn('WITH_PANELS="0"', install)
+        self.assertIn("--with-panels", install)  # legacy opt-in only
         self.assertIn("webmin-setup-repo.sh", install)
         self.assertIn("apt-get install -y --install-recommends webmin", install)
         self.assertIn("https://get.casaos.io", install)

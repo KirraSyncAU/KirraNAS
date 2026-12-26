@@ -7,7 +7,7 @@
 #
 # Idempotent: safe to re-run to update. Existing config.json/state are kept.
 # Docker is installed by default so the app store works out of the box; use --no-docker to skip it.
-# CasaOS + Webmin alternative panels are installed by default; use --no-panels to skip them.
+# KirraNAS own System Tools built in; CasaOS/Webmin/Cosmos are NOT installed.
 set -euo pipefail
 
 APP="kirranas"
@@ -23,7 +23,7 @@ INSTALL_DIR="${KIRRA_INSTALL_DIR:-/opt/$APP}"
 # features being unavailable.
 SERVICE_USER="${KIRRA_SERVICE_USER:-root}"
 WITH_DOCKER="1"
-WITH_PANELS="1"  # CasaOS (default/recommended) + Webmin alternative panels by default; Cosmos is an opt-in advanced bundle
+WITH_PANELS="0"  # CasaOS/Webmin/Cosmos removed (Rasel 27 Dec): System Tools is KirraNAS own; --with-panels is legacy opt-in only
 DRY_RUN=0
 UNINSTALL=0
 PURGE=0
@@ -40,7 +40,7 @@ Usage:
 Options:
   --with-docker   Install Docker Engine + Compose plugin if missing
   --no-docker     Do not install Docker
-  --no-panels     Do not install CasaOS + Webmin alternative panels (default: install)
+  --with-panels   Legacy opt-in: also install CasaOS + Webmin (not installed by default)
   --branch NAME   GitHub branch to install (default: main)
   --dry-run       Print what would happen, change nothing
   --uninstall     Stop/remove the systemd service (keeps $INSTALL_DIR data)
@@ -472,14 +472,14 @@ install_casaos() {
 }
 
 if [ "$WITH_PANELS" = 1 ]; then
-  log "Installing alternative panels by default: CasaOS + Webmin (use --no-panels to skip)"
+  log "Installing legacy alternative panels (--with-panels): CasaOS + Webmin"
   install_casaos
   install_webmin
   echo "  Panels summary:"
   echo "    CasaOS: $PANEL_CASAOS"
   echo "    Webmin: $PANEL_WEBMIN"
 else
-  log "Skipping alternative panels (--no-panels)"
+  log "Alternative panels not installed (KirraNAS own System Tools built in)"
 fi
 
 # --- Network repair: ISO installs before 27 Dec 2026 booted with no
