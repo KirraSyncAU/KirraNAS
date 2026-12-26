@@ -199,3 +199,21 @@ html[data-theme="light"] .poster-fallback{background:linear-gradient(160deg,var(
 .dl-progress>div{height:100%;background:var(--accent);transition:width .5s ease}
 
 .yt-job-log{white-space:pre-wrap;word-break:break-word}
+
+/* KirraCast 3-dot menus */
+.menu-wrap { position: relative; display: inline-block; }
+.menu-btn { font-size: 1.25rem; line-height: 1; min-width: 2.5rem; min-height: 2.5rem; }
+.menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40;
+  display: flex; flex-direction: column; min-width: 15rem; max-width: 85vw;
+  padding: .35rem; border-radius: .75rem; background: var(--surface);
+  border: 1px solid var(--border, #ccc); box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+.menu[hidden] { display: none !important; }
+.menu-item { text-align: left; padding: .65rem .8rem; border: 0; border-radius: .5rem;
+  background: transparent; color: inherit; font: inherit; cursor: pointer; min-height: 2.75rem; }
+.menu-item:hover, .menu-item:focus-visible { background: rgba(127,127,127,.18); }
+.menu-item.danger { color: #c0392b; }
+
+.mini-player{position:fixed;left:12px;right:12px;bottom:12px;z-index:60;display:flex;gap:8px;align-items:center;padding:10px 14px;border-radius:14px;background:var(--card,#fff);box-shadow:0 8px 30px rgba(0,0,0,.25);border:1px solid rgba(127,127,127,.3)}
+.mini-player[hidden]{display:none!important}
+
+body.embed-mode .topbar,body.embed-mode .side-nav{display:none!important}

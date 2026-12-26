@@ -23,10 +23,12 @@ var state = {
   openPlaylist: null, // {id,name,tracks}
   rooms: [],
   kirraRooms: [],
+  editRoomId: null,
+  openMenu: null,
   diagnostics: [],
   diagnosticsDetail: null,
   castTimer: null,
-  folder: { path: '', parent: null, mode: 'library', selected: '' },
+  folder: { path: '', parent: null, mode: 'library', selected: '', editId: null },
   pendingPlaylistTrack: null,
   playOn: null,       // {trackIds:[], title, startIndex}
   lastProgressSent: 0,
@@ -153,7 +155,7 @@ function setArea(area) {
     btn.classList.toggle('is-active', btn.getAttribute('data-area') === area);
   });
   closeSideNav();
-  if (area === 'cast') { loadRooms(); startCastPolling(); } else { stopCastPolling(); }
+  if (area === 'cast') { loadRooms(); loadScanSettings(); startCastPolling(); } else { stopCastPolling(); }
   if (area === 'media') { loadLibraries().then(function () { setMediaTab(state.mediaTab || 'home'); }); }
   if (area === 'play') { loadRecent(); }
   window.scrollTo(0, 0);
@@ -355,12 +357,26 @@ function refreshStatusThenEnter() {
 }
 
 /* ---------- folder picker (browse only — never type a path) ---------- */
-function openFolderPicker(mode) {
+function openFolderPicker(mode, lib) {
   if (!state.user) { showLogin('Please sign in first — your session is not active.'); return; }
   state.folder.mode = mode;
-  $('folderNameInput').value = mode === 'wizard' ? 'Music' : '';
+  state.folder.editId = (mode === 'edit' && lib) ? lib.id : null;
+  $('folderNameInput').value = mode === 'wizard' ? 'Music'
+    : (mode === 'edit' && lib ? lib.name : '');
+  $('folderKindInput').value = (mode === 'edit' && lib && lib.kind)
+    ? lib.kind : 'mixed';
+  $('folderTitle').textContent = mode === 'edit'
+    ? 'Edit library' : 'Choose a music folder';
+  $('folderHelp').textContent = mode === 'edit'
+    ? 'Rename it, change what it mostly holds, or browse to a different ' +
+      'folder and select it — then it rescans. Your files are not moved ' +
+      'or deleted.'
+    : 'Tap a folder to open it, then choose it. No typing paths.';
+  $('folderSelectBtn').textContent = mode === 'edit'
+    ? 'Save with this folder & rescan' : 'Select this folder';
+  $('folderSaveOnlyBtn').hidden = mode !== 'edit';
   $('folderModal').hidden = false;
-  browseFolder('');
+  browseFolder(mode === 'edit' && lib ? lib.path : '');
 }
 function closeFolderPicker() { $('folderModal').hidden = true; }
 $('folderCloseBtn').addEventListener('click', closeFolderPicker);
@@ -406,7 +422,28 @@ $('folderUpBtn').addEventListener('click', function () {
 $('folderSelectBtn').addEventListener('click', function () {
   if (state.folder.path) chooseFolder(state.folder.path, '');
 });
+function saveLibraryEdit(path) {
+  var id = state.folder.editId;
+  var name = $('folderNameInput').value.trim();
+  if (!id) return;
+  if (!name) { toast('Give the library a name.', true); return; }
+  var body = { name: name, kind: $('folderKindInput').value };
+  if (path) body.path = path;
+  closeFolderPicker();
+  api('/api/libraries/' + encodeURIComponent(id), { method: 'PUT', body: body })
+    .then(function (lib) {
+      toast('Library “' + lib.name + '” updated. Rescanning…');
+      return loadLibraries().then(function () { return ytLoadLibraries(); })
+        .then(function () { return scanLibrary(lib.id); })
+        .then(function () { loadHome(); });
+    })
+    .catch(function (err) { toast(err.message, true); });
+}
+$('folderSaveOnlyBtn').addEventListener('click', function () {
+  saveLibraryEdit(null);
+});
 function chooseFolder(path, suggestedName) {
+  if (state.folder.mode === 'edit') { saveLibraryEdit(path); return; }
   var name = $('folderNameInput').value.trim() || suggestedName || 'Music';
   closeFolderPicker();
   if (state.folder.mode === 'wizard') {
@@ -462,6 +499,8 @@ function renderQueue() {
       '<div class="track-sub">' + esc(item.artist || (item.kind === 'local' ? 'File on this device' : item.kind === 'stream' ? 'Open stream' : '')) + '</div></div>' +
       '<div class="track-actions">' +
       '<button type="button" class="btn small-btn" data-queue-play="' + i + '">▶ Play now</button>' +
+      (item.kind === 'track' && item.track
+        ? '<button type="button" class="btn small-btn" data-queue-cast="' + i + '">Play on…</button>' : '') +
       '<button type="button" class="btn small-btn" data-queue-remove="' + i + '" aria-label="Remove from queue">✕ Remove</button>' +
       '</div></div>';
   }).join('');
@@ -469,6 +508,9 @@ function renderQueue() {
 $('queueList').addEventListener('click', function (e) {
   var play = e.target.closest('[data-queue-play]');
   var remove = e.target.closest('[data-queue-remove]');
+  var cast = e.target.closest('[data-queue-cast]');
+  if (cast) { var qi = state.queue[Number(cast.getAttribute('data-queue-cast'))];
+    if (qi && qi.track) { trackCache[qi.track.id] = qi.track; openPlayOn([qi.track.id], qi.track.title); } return; }
   if (play) playQueueIndex(Number(play.getAttribute('data-queue-play')), 0);
   if (remove) {
     var i = Number(remove.getAttribute('data-queue-remove'));
@@ -491,10 +533,14 @@ function setNowPlaying(item) {
     ? (item.artist || (item.kind === 'local' ? 'File on this device' : item.kind === 'stream' ? 'Open stream' : ''))
     : 'Pick a track in KirraMedia, open a file, or resume below.';
   document.title = item ? (item.title + ' · KirraPlay Suite') : 'KirraPlay Suite — KirraPlay · KirraMedia · KirraCast';
+  $('miniPlayer').hidden = !item;
+  if (item) { $('miniTitle').textContent = item.title;
+    $('miniArtist').textContent = item.artist || ''; }
   updatePlayPauseBtn();
 }
 function updatePlayPauseBtn() {
   $('playPauseBtn').textContent = (!media.paused && !media.ended) ? '⏸' : '▶';
+  $('miniPlayPause').textContent = $('playPauseBtn').textContent;
 }
 function queueTrack(track, playNow, resumeAt) {
   var item = { kind: 'track', title: track.title || 'Untitled', artist: isVideo(track) ? trackSub(track) : (track.artist || ''), track: track, mediaType: track.media_type || 'audio', resumeAt: resumeAt || 0 };
@@ -615,6 +661,10 @@ function togglePlay() {
   else media.pause();
 }
 $('nextBtn').addEventListener('click', function () { playNext(false); });
+$('miniNext').addEventListener('click', function () { playNext(false); });
+$('miniPrev').addEventListener('click', playPrev);
+$('miniPlayPause').addEventListener('click', togglePlay);
+$('miniOpen').addEventListener('click', function () { setArea('play'); });
 $('prevBtn').addEventListener('click', playPrev);
 $('shuffleBtn').addEventListener('click', function () {
   state.shuffle = !state.shuffle;
@@ -674,11 +724,14 @@ el.addEventListener('timeupdate', function () {
 media.addEventListener('loadedmetadata', function () {
   $('durTime').textContent = fmtTime(media.duration);
 });
-media.addEventListener('ended', function () {
-  saveProgress(true);
-  if (state.repeat === 'one') { media.currentTime = 0; media.play(); return; }
-  playNext(true);
-  loadRecent();
+[audio, video].forEach(function (el) {
+  el.addEventListener('ended', function () {
+    if (el !== media) return;
+    saveProgress(true);
+    if (state.repeat === 'one') { media.currentTime = 0; media.play(); return; }
+    playNext(true);   // autoplay next in queue
+    loadRecent();
+  });
 });
 media.addEventListener('error', function () {
   if (!media.src) return;
@@ -831,6 +884,50 @@ function addLibrary() {
 document.addEventListener('click', function (e) {
   if (e.target.closest && e.target.closest('[data-add-library]')) addLibrary();
 });
+function libraryActions(lib, withScan) {
+  if (!state.user) return '';
+  if (!state.user.is_admin) return '<p class="muted small">Only an admin can edit or remove libraries.</p>';
+  return '<div class="row wrap" style="margin-top:.5rem">' +
+    (withScan ? '<button type="button" class="btn small-btn btn-primary" data-lib-scan="' +
+      esc(lib.id) + '">Scan now</button>' : '') +
+    '<button type="button" class="btn small-btn" data-lib-edit="' +
+    esc(lib.id) + '">Edit</button>' +
+    '<button type="button" class="btn small-btn btn-danger" data-lib-delete="' +
+    esc(lib.id) + '" data-lib-name="' + esc(lib.name) + '">Remove</button></div>';
+}
+function editLibrary(id) {
+  if (state.user && !state.user.is_admin) {
+    toast('Only an admin can edit libraries.', true); return;
+  }
+  var lib = state.libraries.filter(function (l) {
+    return String(l.id) === String(id);
+  })[0];
+  if (!lib) { toast('Library not found — refresh and try again.', true); return; }
+  openFolderPicker('edit', lib);
+}
+function removeLibrary(btn) {
+  var name = btn.getAttribute('data-lib-name');
+  if (!window.confirm('Remove library “' + name + '” from KirraMedia?\n\n' +
+      'Your files will NOT be deleted. Only this library entry and its ' +
+      'indexed tracks, favourites and resume points are removed.')) return;
+  var done = busy(btn, 'Removing…');
+  api('/api/libraries/' + encodeURIComponent(btn.getAttribute('data-lib-delete')),
+      { method: 'DELETE' })
+    .then(function () {
+      toast('Library removed. Your files were not deleted.');
+      return loadLibraries().then(function () { return ytLoadLibraries(); })
+        .then(function () { loadTracks(true); loadFacets(); loadHome(); });
+    })
+    .catch(function (err) { toast(err.message, true); })
+    .then(done);
+}
+document.addEventListener('click', function (e) {
+  if (!e.target.closest) return;
+  var mod = e.target.closest('[data-lib-edit]');
+  var del = e.target.closest('[data-lib-delete]');
+  if (mod) editLibrary(mod.getAttribute('data-lib-edit'));
+  if (del) removeLibrary(del);
+});
 function loadLibraries() {
   return api('/api/libraries').then(function (libs) {
     state.libraries = Array.isArray(libs) ? libs : (libs.libraries || []);
@@ -842,6 +939,15 @@ function loadLibraries() {
       }).join('');
       libSel.value = cur;
     }
+    var fv = $('folderViewLibrary');
+    if (fv) {
+      var fvCur = fv.value;
+      fv.innerHTML = state.libraries.map(function (lib) {
+        return '<option value="' + esc(lib.id) + '">' + esc(lib.name) + '</option>';
+      }).join('');
+      if (fvCur) fv.value = fvCur;
+    }
+    renderCatalogLibraryActions();
     if (!state.libraries.length) {
       $('librariesList').innerHTML = '<p class="muted">No libraries yet. Add your first folder — browse and select where your movies, shows or music live.</p>' +
         '<button type="button" class="btn btn-primary" data-add-library="1">＋ Add library</button>';
@@ -854,9 +960,7 @@ function loadLibraries() {
         '<span class="badge">' + (lib.movie_count || 0) + ' movies · ' + (lib.episode_count || 0) + ' episodes · ' + (lib.song_count || 0) + ' songs</span></div>' +
         '<div class="path">' + esc(lib.path) + '</div>' +
         '<div class="muted small">Last scan: ' + esc(fmtDate(lib.last_scan)) + '</div>' +
-        '<div class="row wrap" style="margin-top:.5rem">' +
-        '<button type="button" class="btn small-btn btn-primary" data-lib-scan="' + esc(lib.id) + '">Scan now</button>' +
-        '<button type="button" class="btn small-btn btn-danger" data-lib-delete="' + esc(lib.id) + '" data-lib-name="' + esc(lib.name) + '">Remove folder</button></div>' +
+        libraryActions(lib, true) +
         '<div class="scan-box" id="scan-box-' + esc(lib.id) + '" hidden>' +
         '<p data-scan-status>Scanning…</p>' +
         '<div class="progress" role="progressbar" aria-label="Scan progress"><div class="progress-bar indeterminate" data-scan-bar></div></div>' +
@@ -867,17 +971,7 @@ function loadLibraries() {
 }
 $('librariesList').addEventListener('click', function (e) {
   var scan = e.target.closest('[data-lib-scan]');
-  var del = e.target.closest('[data-lib-delete]');
   if (scan) scanLibrary(scan.getAttribute('data-lib-scan'));
-  if (del) {
-    var name = del.getAttribute('data-lib-name');
-    if (!window.confirm('Remove folder “' + name + '” from KirraMedia? Your music files are not deleted.')) return;
-    var done = busy(del, 'Removing…');
-    api('/api/libraries/' + encodeURIComponent(del.getAttribute('data-lib-delete')), { method: 'DELETE' })
-      .then(function () { toast('Folder removed. Your files were not deleted.'); loadLibraries(); loadTracks(true); loadFacets(); })
-      .catch(function (err) { toast(err.message, true); })
-      .then(done);
-  }
 });
 function scanLibrary(id) {
   var box = $('scan-box-' + id);
@@ -1127,6 +1221,11 @@ $('playPlaylistBtn').addEventListener('click', function () {
   playQueueIndex(start, 0);
   setArea('play');
 });
+$('shufflePlaylistBtn').addEventListener('click', function () {
+  var p = state.openPlaylist;
+  if (!p || !(p.tracks || []).length) { toast('This playlist has no tracks yet.', true); return; }
+  playTracks(shuffled(p.tracks), false);
+});
 $('castPlaylistBtn').addEventListener('click', function () {
   var p = state.openPlaylist;
   if (!p || !(p.tracks || []).length) { toast('This playlist has no tracks yet.', true); return; }
@@ -1273,7 +1372,7 @@ function loadHome() {
     var c = h.counts || {};
     $('homeLibraries').innerHTML =
       '<div class="row wrap">' +
-      [['Movies', c.movies, 'movies'], ['Shows', c.shows, 'shows'],
+      [['Movies', c.movies, 'movies'], ['Shows', c.shows, 'shows'], ['Music Videos', c.music_videos, 'music_videos'],
        ['Albums', c.albums, 'albums'], ['Artists', c.artists, 'artists'],
        ['Songs', c.songs, 'albums']].map(function (x) {
         return '<button type="button" class="btn" data-home-tab="' + x[2] + '">' +
@@ -1283,7 +1382,9 @@ function loadHome() {
         return '<div class="library-row"><strong>' + esc(lib.name) + '</strong> ' +
           '<span class="badge">' + esc(lib.kind || 'mixed') + '</span> ' +
           '<span class="muted small">' + (lib.movie_count || 0) + ' movies · ' +
-          (lib.episode_count || 0) + ' episodes · ' + (lib.song_count || 0) + ' songs</span></div>';
+          (lib.episode_count || 0) + ' episodes · ' + (lib.song_count || 0) + ' songs</span>' +
+          '<div class="path">' + esc(lib.path || '') + '</div>' +
+          libraryActions(lib, false) + '</div>';
       }).join('') : '<p class="muted">No libraries yet — add your first folder to fill KirraMedia.</p>' +
         '<button type="button" class="btn btn-primary" data-add-library="1">＋ Add library</button>');
   }).catch(function (err) {
@@ -1297,17 +1398,106 @@ function setMediaTab(tab) {
   });
   $('mediaDetail').hidden = true;
   $('mediaTab-home').hidden = tab !== 'home';
-  $('mediaTab-catalog').hidden = ['movies', 'shows', 'albums', 'artists'].indexOf(tab) === -1;
+  $('mediaTab-catalog').hidden = ['movies', 'shows', 'music_videos', 'albums', 'artists'].indexOf(tab) === -1;
   $('mediaTab-search').hidden = tab !== 'search';
   $('mediaTab-folders').hidden = tab !== 'folders';
   if (tab === 'home') loadHome();
-  else if (tab === 'folders') { loadLibraries(); loadFacets(); loadTracks(true); loadPlaylists(); loadRecent(); }
+  else if (tab === 'folders') { loadLibraries().then(function () { loadFolderView(); }); loadFacets(); loadTracks(true); loadPlaylists(); loadRecent(); }
   else if (tab !== 'search') loadCatalog();
 }
 document.querySelectorAll('[data-media-tab]').forEach(function (b) {
   b.addEventListener('click', function () { setMediaTab(b.getAttribute('data-media-tab')); });
 });
+
+function renderCatalogLibraryActions() {
+  var box = $('catalogLibraryActions');
+  if (!box) return;
+  var id = $('catalogLibrary') ? $('catalogLibrary').value : '';
+  var lib = state.libraries.filter(function (l) {
+    return String(l.id) === String(id);
+  })[0];
+  box.innerHTML = lib
+    ? '<div class="row wrap"><span class="muted small">Library: <strong>' +
+      esc(lib.name) + '</strong></span>' + libraryActions(lib, true) + '</div>'
+    : (state.libraries.length
+        ? '<p class="muted small">Select a library above to edit or remove it — or use Edit / Remove on its card in Home or Folders.</p>'
+        : '');
+}
+
+/* ---------- library folder view ---------- */
+state.folderView = { folder: '', tracks: [] };
+function loadFolderView(folder) {
+  var sel = $('folderViewLibrary');
+  if (!sel || !sel.value) {
+    $('folderViewGrid').innerHTML = '<p class="muted">Add a library first, then browse it by folder here.</p>';
+    $('folderViewTracks').innerHTML = ''; $('folderViewCrumbs').innerHTML = '';
+    return Promise.resolve();
+  }
+  if (folder !== undefined) state.folderView.folder = folder;
+  var params = new URLSearchParams();
+  params.set('library_id', sel.value);
+  params.set('folder', state.folderView.folder || '');
+  if ($('folderViewSearch').value.trim()) params.set('q', $('folderViewSearch').value.trim());
+  if ($('folderViewType').value) params.set('type', $('folderViewType').value);
+  $('folderViewGrid').innerHTML = '<p class="muted">Loading folders…</p>';
+  return api('/api/library-folders?' + params.toString()).then(function (d) {
+    state.folderView.tracks = d.play_all_tracks || [];
+    state.folderView.tracks.forEach(function (tr) { trackCache[tr.id] = tr; });
+    $('folderViewCrumbs').innerHTML = (d.breadcrumbs || []).map(function (c, i) {
+      return (i ? '<span aria-hidden="true">›</span>' : '') +
+        '<button type="button" class="btn small-btn" data-folder-view="' +
+        esc(c.folder) + '">' + esc(c.name) + '</button>';
+    }).join('') + '<span class="muted small">' + d.total + ' item(s) in this folder and below</span>';
+    $('folderViewGrid').innerHTML = (d.folders || []).length
+      ? d.folders.map(function (f) {
+          return '<article class="poster-card"><div class="poster-img poster-fallback" aria-hidden="true">📁</div>' +
+            '<div class="poster-body"><div class="track-title">' + esc(f.name) + '</div>' +
+            '<div class="track-sub">' + f.count + ' item(s)</div>' +
+            '<div class="row wrap poster-actions">' +
+            '<button type="button" class="btn small-btn btn-primary" data-folder-view="' + esc(f.folder) + '">Open ›</button>' +
+            '<button type="button" class="btn small-btn" data-folder-playall="' + esc(f.folder) + '">▶ Play All</button>' +
+            '</div></div></article>';
+        }).join('')
+      : '<p class="muted">No subfolders here.</p>';
+    $('folderViewTracks').innerHTML = (d.tracks || []).length
+      ? d.tracks.map(detailRow).join('')
+      : '<p class="muted">No items directly in this folder' +
+        ($('folderViewSearch').value.trim() ? ' matching your search/filter' : '') + '.</p>';
+  }).catch(function (err) {
+    $('folderViewGrid').innerHTML = '<p class="error-text">' + esc(err.message) + '</p>';
+  });
+}
+document.addEventListener('click', function (e) {
+  if (!e.target.closest) return;
+  var open = e.target.closest('[data-folder-view]');
+  var playAll = e.target.closest('[data-folder-playall]');
+  if (playAll) {
+    loadFolderView(playAll.getAttribute('data-folder-playall')).then(function () {
+      playTracks(state.folderView.tracks, false);
+    });
+  } else if (open) loadFolderView(open.getAttribute('data-folder-view'));
+});
+['folderViewLibrary', 'folderViewType'].forEach(function (id) {
+  var el = $(id);
+  if (el) el.addEventListener('change', function () {
+    if (id === 'folderViewLibrary') state.folderView.folder = '';
+    loadFolderView();
+  });
+});
+var folderViewDebounce = null;
+if ($('folderViewSearch')) $('folderViewSearch').addEventListener('input', function () {
+  clearTimeout(folderViewDebounce);
+  folderViewDebounce = setTimeout(loadFolderView, 350);
+});
+if ($('folderViewPlayAll')) $('folderViewPlayAll').addEventListener('click', function () {
+  playTracks(state.folderView.tracks, false);
+});
+if ($('folderViewShuffleAll')) $('folderViewShuffleAll').addEventListener('click', function () {
+  playTracks(shuffled(state.folderView.tracks), false);
+});
+
 function loadCatalog() {
+  renderCatalogLibraryActions();
   var params = new URLSearchParams();
   params.set('kind', state.mediaTab);
   if ($('catalogSearch').value.trim()) params.set('q', $('catalogSearch').value.trim());
@@ -1333,6 +1523,25 @@ $('catalogSearch').addEventListener('input', function () {
   clearTimeout(catalogDebounce);
   catalogDebounce = setTimeout(loadCatalog, 350);
 });
+function catalogTracks() {
+  var out = [];
+  (state.catalogItems || []).forEach(function (i) {
+    if (i.episodes) out = out.concat(i.episodes);
+    else if (i.tracks) out = out.concat(i.tracks);
+    else if (i.id) out.push(i);
+  });
+  out.forEach(function (t) { trackCache[t.id] = t; });
+  return out;
+}
+function shuffled(list) {
+  var a = list.slice();
+  for (var i = a.length - 1; i > 0; i--) {
+    var k = Math.floor(Math.random() * (i + 1)), tmp = a[i]; a[i] = a[k]; a[k] = tmp;
+  }
+  return a;
+}
+$('catalogPlayAll').addEventListener('click', function () { playTracks(catalogTracks(), false); });
+$('catalogShuffleAll').addEventListener('click', function () { playTracks(shuffled(catalogTracks()), false); });
 ['catalogOnly', 'catalogSort', 'catalogLibrary'].forEach(function (id) {
   $(id).addEventListener('change', loadCatalog);
 });
@@ -1371,6 +1580,7 @@ function openDetail(kind, name, artist, id) {
       '<div><h2>' + esc(title) + '</h2><p class="muted">' + esc(sub) + '</p>' +
       '<div class="row wrap">' +
       '<button type="button" class="btn btn-primary" data-detail-playall>▶ Play all</button>' +
+      '<button type="button" class="btn" data-detail-shuffle>⇄ Shuffle all</button>' +
       '<button type="button" class="btn" data-detail-queueall>+ Queue all</button>' +
       (tracks.length
         ? '<button type="button" class="btn" data-detail-cast>Play on…</button>' : '') +
@@ -1458,6 +1668,7 @@ function mediaClick(e) {
   }
   if (e.target.closest('[data-detail-close]')) { $('mediaDetail').hidden = true; return; }
   if (e.target.closest('[data-detail-playall]')) return playTracks(state.detailTracks, false);
+  if (e.target.closest('[data-detail-shuffle]')) return playTracks(shuffled(state.detailTracks), false);
   if (e.target.closest('[data-detail-queueall]')) return playTracks(state.detailTracks, true);
   if (e.target.closest('[data-detail-cast]')) {
     return openPlayOn(state.detailTracks.map(function (t) { return t.id; }), 'Album');
@@ -1584,9 +1795,29 @@ function renderRooms() {
     var playing = /play/i.test(room.state || '');
     var dur = Number(room.duration) || 0;
     var pos = Number(room.position) || 0;
+    var menuId = 'device:' + room.id;
+    var roomChoices = (state.kirraRooms || []).map(function (kr) {
+      var member = (kr.members || []).indexOf(room.id) !== -1;
+      return '<button type="button" class="menu-item" data-device-add-room="' + esc(room.id) +
+        '" data-target-room="' + kr.id + '">' + (member ? '✓ In ' : 'Add to ') + esc(kr.name) + '</button>';
+    }).join('');
     return '<article class="room-card">' +
       '<div class="row space-between wrap"><h2>' + esc(room.name || 'Speaker') + '</h2>' +
-      '<span class="badge ' + (room.online ? 'ok' : 'off') + '">' + esc(roomStateLabel(room)) + '</span></div>' +
+      '<span class="row wrap"><span class="badge ' + (room.online ? 'ok' : 'off') + '">' + esc(roomStateLabel(room)) + '</span>' +
+      '<span class="menu-wrap"><button type="button" class="icon-btn menu-btn" data-menu-toggle="' + esc(menuId) +
+      '" aria-haspopup="menu" aria-expanded="' + (state.openMenu === menuId) +
+      '" aria-label="More options for ' + esc(room.name || 'device') + '">⋮</button>' +
+      '<span class="menu" role="menu"' + (state.openMenu === menuId ? '' : ' hidden') + '>' +
+      roomChoices +
+      '<button type="button" class="menu-item" data-device-create-room="' + esc(room.id) +
+      '" data-room-name="' + esc(room.name || '') + '">Create room with this device</button>' +
+      '<button type="button" class="menu-item" data-room-rename="' + esc(room.id) +
+      '" data-room-name="' + esc(room.name || '') + '">Rename</button>' +
+      '<button type="button" class="menu-item" data-device-volume="' + esc(room.id) + '">Volume</button>' +
+      '<button type="button" class="menu-item" data-device-diagnostics="' + esc(room.id) + '">Diagnostics</button>' +
+      '<button type="button" class="menu-item danger" data-room-forget="' + esc(room.id) +
+      '" data-room-name="' + esc(room.name || '') + '">Forget</button>' +
+      '</span></span></span></div>' +
       '<p class="muted small">' + deviceKindLabel(room) + ' · ' + esc(room.model || (room.kind === 'tv' ? 'TV' : 'Speaker')) +
       (room.online ? '' : ' · last seen ' + esc(fmtDate(room.last_seen))) + '</p>' +
       (room.controlled_elsewhere
@@ -1612,8 +1843,6 @@ function renderRooms() {
       '<button type="button" class="btn small-btn" data-room-next="' + esc(room.id) + '">⏭ Next</button>' +
       '<button type="button" class="btn small-btn" data-room-stop="' + esc(room.id) + '">⏹ Stop</button>' +
       '<button type="button" class="btn small-btn" data-room-queue-toggle="' + esc(room.id) + '">Queue</button>' +
-      '<button type="button" class="btn small-btn" data-room-rename="' + esc(room.id) + '" data-room-name="' + esc(room.name || '') + '">Rename</button>' +
-      '<button type="button" class="btn small-btn btn-ghost" data-room-forget="' + esc(room.id) + '" data-room-name="' + esc(room.name || '') + '">Forget</button>' +
       '</div>' +
       '<div class="volume-row"><button type="button" class="icon-btn" data-room-mute="' + esc(room.id) + '" data-muted="' + (room.muted ? '1' : '0') + '" aria-label="Mute or unmute ' + esc(room.name || 'room') + '">' + (room.muted ? '🔇' : '🔊') + '</button>' +
       '<input type="range" min="0" max="100" value="' + esc(room.volume == null ? 50 : room.volume) + '" data-room-volume="' + esc(room.id) + '" aria-label="Volume in ' + esc(room.name || 'room') + '"></div>' +
@@ -1632,7 +1861,17 @@ function renderRooms() {
     if (restored) restored.focus();
   }
 }
+function toggleMenu(id) {
+  state.openMenu = state.openMenu === id ? null : id;
+  renderKirraRooms(); renderRooms();
+}
+document.addEventListener('click', function (e) {
+  if (state.openMenu && !e.target.closest('.menu-wrap')) {
+    state.openMenu = null; renderKirraRooms(); renderRooms();
+  }
+});
 function castAction(roomId, action, body, successMsg) {
+  state.openMenu = null;
   return api('/api/cast/rooms/' + encodeURIComponent(roomId) + '/' + action, { method: 'POST', body: body || {} })
     .then(function () { if (successMsg) toast(successMsg); return loadRooms(true); })
     .catch(function (err) { toast(err.message, true); });
@@ -1640,20 +1879,64 @@ function castAction(roomId, action, body, successMsg) {
 function renderKirraRooms() {
   var box = $('kirraRoomsList');
   if (!box) return;
+  var draftName = null;
+  if (state.editRoomId != null) {
+    var draft = box.querySelector('[data-kroom-edit-name="' + state.editRoomId + '"]');
+    if (draft && document.activeElement === draft) draftName = draft.value;
+  }
   var rooms = state.kirraRooms || [];
   if (!rooms.length) { box.innerHTML = '<p class="muted">No rooms of your own yet.</p>'; return; }
-  box.innerHTML = rooms.map(function (room) {
+  box.innerHTML = rooms.map(function (room, roomIndex) {
     var members = room.members || [];
-    var checks = (state.rooms || []).map(function (sp) {
+    var byId = {};
+    (state.rooms || []).forEach(function (sp) { byId[sp.id] = sp; });
+    var ordered = members.map(function (id) { return byId[id]; }).filter(Boolean)
+      .concat((state.rooms || []).filter(function (sp) {
+        return members.indexOf(sp.id) === -1;
+      }));
+    var checks = ordered.map(function (sp) {
       var on = members.indexOf(sp.id) !== -1;
-      return '<label class="check-row"><input type="checkbox" data-kroom-member="' + room.id +
-        '" value="' + esc(sp.id) + '"' + (on ? ' checked' : '') + '> ' + esc(sp.name) +
-        (sp.online ? '' : ' <span class="muted">(offline)</span>') + '</label>';
+      var pos = members.indexOf(sp.id);
+      return '<div class="row wrap"><label class="check-row"><input type="checkbox" data-kroom-member="' + room.id +
+        '" value="' + esc(sp.id) + '"' + (on ? ' checked' : '') + '> ' + deviceKindLabel(sp) + ' ' + esc(sp.name) +
+        (sp.online ? ' <span class="badge ok">online</span>' : ' <span class="muted">(offline)</span>') +
+        (pos === 0 ? ' <span class="badge">coordinator</span>' : '') + '</label>' +
+        (on ? '<button type="button" class="btn small-btn" data-kroom-member-move="' + room.id +
+          '" data-device-id="' + esc(sp.id) + '" data-direction="up"' + (pos === 0 ? ' disabled' : '') +
+          ' aria-label="Move ' + esc(sp.name) + ' up">↑</button>' +
+          '<button type="button" class="btn small-btn" data-kroom-member-move="' + room.id +
+          '" data-device-id="' + esc(sp.id) + '" data-direction="down"' +
+          (pos === members.length - 1 ? ' disabled' : '') +
+          ' aria-label="Move ' + esc(sp.name) + ' down">↓</button>' : '') + '</div>';
     }).join('');
-    return '<article class="room-card"><div class="row space-between wrap"><h3>' + esc(room.name) +
+    var editing = state.editRoomId === room.id;
+    var memberNames = members.map(function (id) {
+      var sp = byId[id];
+      return sp ? sp.name + (sp.online ? '' : ' (offline)') : id;
+    }).join(', ');
+    var kMenuId = 'room:' + room.id;
+    return '<article class="room-card" data-kroom-card="' + room.id + '"><div class="row space-between wrap"><h3>' + esc(room.name) +
       (room.preset ? ' <span class="badge ok">★ Preset</span>' : '') +
-      '</h3><span class="badge ok">' + members.length + (members.length === 1 ? ' device' : ' devices') +
-      (room.online_count != null ? ' · ' + room.online_count + ' online' : '') + '</span></div>' +
+      '</h3><span class="row wrap"><span class="badge ok">' + members.length + (members.length === 1 ? ' device' : ' devices') +
+      (room.online_count != null ? ' · ' + room.online_count + ' online' : '') + '</span>' +
+      '<span class="menu-wrap"><button type="button" class="icon-btn menu-btn" data-menu-toggle="' + kMenuId +
+      '" aria-haspopup="menu" aria-expanded="' + (state.openMenu === kMenuId) +
+      '" aria-label="More options for room ' + esc(room.name) + '">⋮</button>' +
+      '<span class="menu" role="menu"' + (state.openMenu === kMenuId ? '' : ' hidden') + '>' +
+      '<button type="button" class="menu-item" data-kroom-rename="' + room.id +
+      '" data-kroom-name="' + esc(room.name) + '">Rename room</button>' +
+      '<button type="button" class="menu-item" data-kroom-edit="' + room.id + '">' +
+      (editing ? 'Close edit' : 'Edit group') + '</button>' +
+      '<button type="button" class="menu-item" data-kroom-move="' + room.id +
+      '" data-direction="up"' + (roomIndex === 0 ? ' disabled' : '') + '>Move group up</button>' +
+      '<button type="button" class="menu-item" data-kroom-move="' + room.id +
+      '" data-direction="down"' + (roomIndex === rooms.length - 1 ? ' disabled' : '') + '>Move group down</button>' +
+      '<button type="button" class="menu-item" data-kroom-members="' + room.id + '">Members</button>' +
+      '<button type="button" class="menu-item" data-kroom-preset="' + room.id +
+      '" data-preset="' + (room.preset ? '1' : '0') + '">' +
+      (room.preset ? '★ Preset saved — tap to remove' : '☆ Save as preset') + '</button>' +
+      '<button type="button" class="menu-item danger" data-kroom-delete="' + room.id + '">Delete room</button>' +
+      '</span></span></span></div>' +
       '<p class="muted small">' + esc(syncLabel(room)) +
       (room.coordinator ? ' · Coordinator: ' + esc(room.coordinator) : '') +
       (room.joined && room.joined.length ? ' · In sync: ' + esc(room.joined.join(', ')) : '') +
@@ -1662,26 +1945,38 @@ function renderKirraRooms() {
         (room.now_playing.artist ? ' — ' + esc(room.now_playing.artist) : '') : '') +
       (room.queue_length ? '<br>Queue ' + (room.queue_index + 1) + ' of ' + room.queue_length : '') +
       '</p>' +
-      (checks || '<p class="muted small">Discover speakers first, then tick them into this room.</p>') +
+      '<p class="muted small">' + (memberNames ? 'Members: ' + esc(memberNames) : 'No members yet — Edit group to add speakers or TVs.') + '</p>' +
+      '<div class="row wrap"><button type="button" class="btn small-btn" data-kroom-edit="' + room.id + '">' +
+      (editing ? 'Close edit' : '✎ Edit group') + '</button></div>' +
+      (editing
+        ? '<div class="edit-panel" data-kroom-edit-panel="' + room.id + '">' +
+          '<label>Group name <input type="text" data-kroom-edit-name="' + room.id +
+          '" value="' + esc(room.name) + '"></label>' +
+          '<p class="muted small">Tick members (newly scanned devices included). First member is the coordinator; use ↑ ↓ to reorder.</p>' +
+          (checks || '<p class="muted small">Discover speakers or TVs first, then tick them into this group.</p>') +
+          '<div class="row wrap"><button type="button" class="btn small-btn btn-primary" data-kroom-edit-save="' + room.id + '">Save group</button>' +
+          '<button type="button" class="btn small-btn" data-kroom-edit="' + room.id + '">Cancel</button></div></div>'
+        : '') +
       '<div class="row wrap">' +
       '<button type="button" class="btn small-btn btn-primary" data-kroom-play="' + room.id + '">▶ Group &amp; play current track</button>' +
       '<button type="button" class="btn small-btn" data-kroom-apply="' + room.id + '">Apply preset (group only)</button>' +
-      '<button type="button" class="btn small-btn" data-kroom-preset="' + room.id + '" data-preset="' + (room.preset ? '1' : '0') + '">' +
-        (room.preset ? '★ Preset saved' : '☆ Save as preset') + '</button>' +
       '<button type="button" class="btn small-btn" data-kroom-prev="' + room.id + '">⏮ Prev</button>' +
       '<button type="button" class="btn small-btn" data-kroom-pause="' + room.id + '">⏸ Pause</button>' +
       '<button type="button" class="btn small-btn" data-kroom-resume="' + room.id + '">▶ Resume</button>' +
       '<button type="button" class="btn small-btn" data-kroom-next="' + room.id + '">⏭ Next</button>' +
       '<button type="button" class="btn small-btn" data-kroom-stop="' + room.id + '">⏹ Stop</button>' +
       '<button type="button" class="btn small-btn" data-kroom-ungroup="' + room.id + '">Ungroup</button>' +
-      '<button type="button" class="btn small-btn" data-kroom-rename="' + room.id + '" data-kroom-name="' + esc(room.name) + '">Rename room</button>' +
-      '<button type="button" class="btn small-btn" data-kroom-delete="' + room.id + '">Delete room</button>' +
       '</div><div class="volume-row"><span aria-hidden="true">🔊</span>' +
       '<input type="range" min="0" max="100" value="40" data-kroom-volume="' + room.id +
       '" aria-label="Volume for ' + esc(room.name) + '"></div></article>';
   }).join('');
+  if (draftName != null) {
+    var restored = box.querySelector('[data-kroom-edit-name="' + state.editRoomId + '"]');
+    if (restored) { restored.value = draftName; restored.focus(); }
+  }
 }
 function kirraRoomAction(roomId, action, body, successMsg) {
+  state.openMenu = null;
   return api('/api/cast/kirra-rooms/' + roomId + '/' + action, { method: 'POST', body: body || {} })
     .then(function (data) {
       if (data.kirra_rooms) { state.kirraRooms = data.kirra_rooms; renderKirraRooms(); }
@@ -1706,6 +2001,56 @@ function loadRoomQueue(roomId) {
   });
 }
 $('roomsList').addEventListener('click', function (e) {
+  var menuBtn = e.target.closest('[data-menu-toggle]');
+  if (menuBtn) { toggleMenu(menuBtn.getAttribute('data-menu-toggle')); return; }
+  var addRoom = e.target.closest('[data-device-add-room]');
+  if (addRoom) {
+    state.openMenu = null;
+    kirraRoomAction(addRoom.getAttribute('data-target-room'), 'members',
+      { device_id: addRoom.getAttribute('data-device-add-room'), add: true },
+      'Device added to the room.');
+    return;
+  }
+  var createRoom = e.target.closest('[data-device-create-room]');
+  if (createRoom) {
+    state.openMenu = null;
+    var devId = createRoom.getAttribute('data-device-create-room');
+    var roomName = window.prompt('New room name',
+      (createRoom.getAttribute('data-room-name') || 'My') + ' room');
+    if (roomName && roomName.trim()) {
+      api('/api/cast/kirra-rooms', { method: 'POST', body: { name: roomName.trim() } })
+        .then(function (data) {
+          return api('/api/cast/kirra-rooms/' + data.id + '/members',
+            { method: 'POST', body: { device_id: devId, add: true } });
+        }).then(function () {
+          toast('Room “' + roomName.trim() + '” created with this device.');
+          loadRooms(true);
+        }).catch(function (err) { toast(err.message, true); });
+    }
+    return;
+  }
+  var volBtn = e.target.closest('[data-device-volume]');
+  if (volBtn) {
+    state.openMenu = null; renderRooms();
+    var slider = document.querySelector('[data-room-volume="' +
+      volBtn.getAttribute('data-device-volume') + '"]');
+    if (slider) { slider.scrollIntoView({ block: 'center' }); slider.focus(); }
+    return;
+  }
+  var diag = e.target.closest('[data-device-diagnostics]');
+  if (diag) {
+    state.openMenu = null;
+    var dev = (state.rooms || []).filter(function (r) {
+      return String(r.id) === diag.getAttribute('data-device-diagnostics');
+    })[0];
+    renderRooms();
+    if (dev) toast(deviceKindLabel(dev) + ' · ' + (dev.model || '') + ' · ' +
+      roomStateLabel(dev) + (dev.online ? '' : ' · last seen ' + fmtDate(dev.last_seen)) +
+      '. See Network check above for scan diagnostics.');
+    var box = $('castDiagnostics');
+    if (box && !box.hidden) box.scrollIntoView({ block: 'center' });
+    return;
+  }
   var map = [
     ['data-room-pause', 'pause', 'Paused.'],
     ['data-room-resume', 'resume', 'Playing.'],
@@ -1788,11 +2133,71 @@ var krList = $('kirraRoomsList');
 if (krList) {
   krList.addEventListener('change', function (e) {
     var cb = e.target.closest('[data-kroom-member]');
+    if (cb && state.editRoomId === Number(cb.getAttribute('data-kroom-member'))) return;
     if (cb) kirraRoomAction(cb.getAttribute('data-kroom-member'), 'members',
       { device_id: cb.value, add: cb.checked },
       cb.checked ? 'Device added to the room.' : 'Device removed from the room.');
   });
   krList.addEventListener('click', function (e) {
+    var menuBtn = e.target.closest('[data-menu-toggle]');
+    if (menuBtn) { toggleMenu(menuBtn.getAttribute('data-menu-toggle')); return; }
+    var editBtn = e.target.closest('[data-kroom-edit]');
+    if (editBtn) {
+      var eid = Number(editBtn.getAttribute('data-kroom-edit'));
+      state.editRoomId = state.editRoomId === eid ? null : eid;
+      state.openMenu = null; renderKirraRooms();
+      return;
+    }
+    var moveBtn = e.target.closest('[data-kroom-move]');
+    if (moveBtn) {
+      kirraRoomAction(moveBtn.getAttribute('data-kroom-move'), 'reorder',
+        { direction: moveBtn.getAttribute('data-direction') }, 'Group moved.');
+      return;
+    }
+    var memberMove = e.target.closest('[data-kroom-member-move]');
+    if (memberMove) {
+      kirraRoomAction(memberMove.getAttribute('data-kroom-member-move'), 'reorder',
+        { direction: memberMove.getAttribute('data-direction'),
+          device_id: memberMove.getAttribute('data-device-id') }, 'Member moved.');
+      return;
+    }
+    var saveBtn = e.target.closest('[data-kroom-edit-save]');
+    if (saveBtn) {
+      var sid = saveBtn.getAttribute('data-kroom-edit-save');
+      var nameInput = document.querySelector('[data-kroom-edit-name="' + sid + '"]');
+      var ticked = Array.prototype.slice.call(document.querySelectorAll(
+        '[data-kroom-member="' + sid + '"]:checked')).map(function (cb) { return cb.value; });
+      var newName = nameInput ? nameInput.value.trim() : '';
+      var chain = Promise.resolve();
+      if (newName) chain = chain.then(function () {
+        return api('/api/cast/kirra-rooms/' + sid + '/rename',
+          { method: 'POST', body: { name: newName } });
+      });
+      chain.then(function () {
+        return api('/api/cast/kirra-rooms/' + sid + '/members',
+          { method: 'POST', body: { device_ids: ticked } });
+      }).then(function () {
+        state.editRoomId = null;
+        toast('Group saved.');
+        loadRooms(true);
+      }).catch(function (err) { toast(err.message, true); });
+      return;
+    }
+    var membersBtn = e.target.closest('[data-kroom-members]');
+    if (membersBtn) {
+      state.openMenu = null;
+      state.editRoomId = Number(membersBtn.getAttribute('data-kroom-members'));
+      renderKirraRooms();
+      var card = document.querySelector('[data-kroom-card="' +
+        membersBtn.getAttribute('data-kroom-members') + '"]');
+      if (card) {
+        card.scrollIntoView({ block: 'center' });
+        var first = card.querySelector('[data-kroom-member]');
+        if (first) first.focus();
+        else toast('Discover speakers or TVs first, then tick them into this room.');
+      }
+      return;
+    }
     var play = e.target.closest('[data-kroom-play]');
     if (play) {
       var item = currentItem();
@@ -1865,19 +2270,116 @@ $('roomsList').addEventListener('change', function (e) {
   if (!dur) return;
   castAction(seek.getAttribute('data-room-seek'), 'seek', { position: (Number(seek.value) / 1000) * dur }, 'Seeked.');
 });
-$('discoverBtn').addEventListener('click', function () {
-  var done = busy($('discoverBtn'), 'Discovering…');
-  $('castStatus').textContent = 'Looking for speakers and TVs on your network… this can take a few seconds.';
-  api('/api/cast/discover', { method: 'POST', body: {} })
+var castScanId = null;
+function scanResultText(info) {
+  if (!info) return 'No scan yet this session — tap Scan for speakers & TVs.';
+  var when = info.at ? ' at ' + new Date(info.at * 1000).toLocaleTimeString() : '';
+  return 'Last scan' + when + ': found ' + info.found + ' device(s) — ' +
+    (info.found_speakers || 0) + ' speaker(s), ' + (info.found_tvs || 0) + ' TV(s)' +
+    (info.subnets ? ' (including extra subnets ' + info.subnets + ')' : ' (this network only)') + '.';
+}
+function showScanSettings(data) {
+  $('scanSubnets').value = data.subnets || '';
+  $('scanSettingsStatus').textContent = data.subnets
+    ? ('Saved: ' + data.subnets + ' (' + data.hosts + ' extra addresses).')
+    : 'Saved: blank — this network only.';
+  if (data.last_scan !== undefined) {
+    $('lastScanResult').textContent = scanResultText(data.last_scan);
+  }
+}
+function loadScanSettings() {
+  return api('/api/cast/scan-settings').then(showScanSettings)
+    .catch(function () { /* older server: leave blank */ });
+}
+$('scanSettingsForm').addEventListener('submit', function (e) {
+  e.preventDefault();
+  api('/api/cast/scan-settings', { method: 'POST',
+      body: { subnets: $('scanSubnets').value.trim() } })
     .then(function (data) {
+      showScanSettings(data);
+      toast(data.subnets ? 'Extra subnets saved — tap Scan now to use them.'
+                         : 'Saved blank — scans use this network only.');
+    })
+    .catch(function (err) { toast(err.message, true); });
+});
+function pollCastScan(done) {
+  if (!castScanId) { done(); return; }
+  api('/api/cast/discover/' + castScanId, { timeout: 10000 }).then(function (st) {
+    $('castScanProgress').hidden = false;
+    $('castScanBar').style.width = (st.percent || 0) + '%';
+    $('castScanText').textContent = 'Scanning ' + st.subnets + ' — ' +
+      st.checked + ' of ' + st.total + ' addresses (' + (st.percent || 0) +
+      '%), ' + st.found + ' found so far (' + (st.found_speakers || 0) +
+      ' speaker(s), ' + (st.found_tvs || 0) + ' TV(s))…';
+    if (st.status === 'running') {
+      setTimeout(function () { pollCastScan(done); }, 800);
+      return;
+    }
+    castScanId = null;
+    $('castScanProgress').hidden = true;
+    loadRooms().then(function () {
+      if (st.last_scan) $('lastScanResult').textContent = scanResultText(st.last_scan);
+      if (st.status === 'cancelled') toast('Scan cancelled — ' + st.found + ' device(s) found before cancelling.');
+      else if (st.status === 'error') toast(st.error || 'The scan stopped.', true);
+      else toast(scanFocusResult(st), !scanFocusCount(st));
+      done();
+    });
+  }).catch(function (err) {
+    castScanId = null; $('castScanProgress').hidden = true;
+    toast(err.message, true); done();
+  });
+}
+$('castScanCancel').addEventListener('click', function () {
+  if (!castScanId) return;
+  api('/api/cast/discover/' + castScanId + '/cancel', { method: 'POST', body: {} })
+    .catch(function (err) { toast(err.message, true); });
+});
+function scanFocusCount(info) {
+  if (!info) return 0;
+  if (info.focus === 'tvs') return info.found_tvs || 0;
+  if (info.focus === 'speakers') return info.found_speakers || 0;
+  return info.found || 0;
+}
+function scanFocusResult(info) {
+  var n = scanFocusCount(info);
+  if (info.focus === 'tvs') return n ? ('Found ' + n + ' TV(s) — ' +
+    (info.found_speakers || 0) + ' speaker(s) also seen.')
+    : 'No TVs found. Switch the TV on, enable its network/media-sharing setting, then scan again — or add it by address below.';
+  if (info.focus === 'speakers') return n ? ('Found ' + n + ' speaker(s) — ' +
+    (info.found_tvs || 0) + ' TV(s) also seen.')
+    : 'No speakers found. Work through the network check below, or add one by address.';
+  return n ? ('Found ' + n + ' device(s): ' + (info.found_speakers || 0) +
+    ' speaker(s), ' + (info.found_tvs || 0) + ' TV(s).')
+    : 'No speakers or TVs found. Work through the network check below, or add one by address.';
+}
+function runCastScan(focus, btn, label) {
+  var done = busy(btn, label);
+  var subnets = $('scanSubnets').value.trim();
+  var what = focus === 'tvs' ? 'TVs' : focus === 'speakers' ? 'speakers' : 'speakers and TVs';
+  $('castStatus').textContent = 'Scanning for ' + what +
+    (subnets ? ' on this network plus extra subnets ' + subnets + '…' : ' on this network…');
+  api('/api/cast/discover', { method: 'POST', body: { subnets: subnets, focus: focus } })
+    .then(function (data) {
+      if (data.scan_id) { castScanId = data.scan_id; pollCastScan(done); return; }
+      if (data.last_scan) $('lastScanResult').textContent = scanResultText(data.last_scan);
       return loadRooms().then(function () {
-        var found = data && data.found != null ? data.found : state.rooms.length;
-        toast(found ? ('Found ' + found + (found === 1 ? ' device.' : ' devices.'))
-                    : 'No speakers or TVs found. Work through the network check below, or add one by address.', !found);
+        toast(scanFocusResult(data), !scanFocusCount(data));
+        done();
       });
     })
-    .catch(function (err) { toast(err.message, true); $('castStatus').textContent = ''; })
-    .then(done);
+    .catch(function (err) { toast(err.message, true); $('castStatus').textContent = ''; done(); });
+}
+$('discoverBtn').addEventListener('click', function () {
+  runCastScan('all', $('discoverBtn'), 'Scanning…');
+});
+$('scanSpeakersBtn').addEventListener('click', function () {
+  runCastScan('speakers', $('scanSpeakersBtn'), 'Scanning…');
+});
+$('scanTvsBtn').addEventListener('click', function () {
+  runCastScan('tvs', $('scanTvsBtn'), 'Scanning…');
+});
+$('scanNowBtn').addEventListener('click', function () {
+  runCastScan('all', $('scanNowBtn'), 'Scanning…');
 });
 $('manualAddForm').addEventListener('submit', function (e) {
   e.preventDefault();
@@ -1908,9 +2410,9 @@ $('playOnBtn').addEventListener('click', function () {
 });
 function openPlayOn(trackIds, title, startIndex) {
   if (!state.user) { showLogin('Please sign in first — your session is not active.'); return; }
-  var first = trackCache[trackIds[0]];
   state.playOn = { trackIds: trackIds, title: title, startIndex: startIndex || 0,
-                   video: !!(first && isVideo(first)) };
+                   video: trackIds.some(function (id) {
+                     return trackCache[id] && isVideo(trackCache[id]); }) };
   $('playOnTitle').textContent = 'Play on…';
   $('playOnSubtitle').textContent = title;
   $('playOnModal').hidden = false;
@@ -1938,19 +2440,20 @@ function openPlayOn(trackIds, title, startIndex) {
         '<div class="track-title">🏠 ' + esc(room.name) + (room.preset ? ' ★' : '') + '</div>' +
         '<div class="track-sub">Your room · ' + esc(syncLabel(room)) + '</div></div>' +
         '<div class="track-actions">' +
-        '<button type="button" class="btn small-btn btn-primary" data-playon-kroom="' + esc(room.id) + '">▶ Play in room</button>' +
+        '<button type="button" class="btn small-btn btn-primary" data-playon-kroom="' + esc(room.id) + '"' +
+        '>▶ ' + (state.playOn.video ? 'Play audio in room' : 'Play in room') + '</button>' +
         '</div></div>';
     }).join('');
     $('playOnList').innerHTML =
-      (video ? '<p class="muted small">Video plays on a TV. Speakers are audio-only and are shown greyed out.</p>' : '') +
+      (video ? '<p class="muted small">Video plays on a TV. On a speaker, just the audio track plays.</p>' : '') +
       roomRows + state.rooms.map(function (room) {
-      var blocked = video && !room.supports_video;
+      var blocked = false; var audioOnly = video && !room.supports_video;
       return '<div class="track-row"><div class="track-main">' +
         '<div class="track-title">' + esc(room.name || 'Speaker') + '</div>' +
         '<div class="track-sub">' + deviceKindLabel(room) + ' · ' + esc(room.model || '') + ' · ' + esc(roomStateLabel(room)) +
-        (blocked ? ' · audio only' : '') + '</div></div>' +
+        (audioOnly ? ' · audio track only' : '') + '</div></div>' +
         '<div class="track-actions">' +
-        '<button type="button" class="btn small-btn btn-primary" data-playon-now="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>▶ Play here</button>' +
+        '<button type="button" class="btn small-btn btn-primary" data-playon-now="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>' + (audioOnly ? '▶ Play audio on speaker' : '▶ Play here') + '</button>' +
         (single ? '<button type="button" class="btn small-btn" data-playon-next="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>Play next</button>' +
                   '<button type="button" class="btn small-btn" data-playon-append="' + esc(room.id) + '"' + (blocked ? ' disabled' : '') + '>Add to end</button>' : '') +
         '</div></div>';
@@ -2311,3 +2814,21 @@ function ytInit() { ytStatus(); ytLoadLibraries(); ytLoadDownloads(); }
 
 renderQueue();
 boot();
+
+/* File Browser preview embed: ?embed=1&path=/abs/file.mp4 (KirraNAS portal) */
+(function () {
+  var q = new URLSearchParams(location.search);
+  if (!q.get('embed') || !q.get('path')) return;
+  document.body.classList.add('embed-mode');
+  var tries = 0;
+  (function openEmbed() {
+    if (!state.user) { if (++tries < 40) setTimeout(openEmbed, 500); return; }
+    api('/api/embed/open', { method: 'POST', body: { path: q.get('path') } })
+      .then(function (d) {
+        setArea('play');
+        state.queue = [{ kind: 'stream', title: d.title, artist: 'File Browser preview',
+                         url: d.url, media_type: d.media_type }];
+        playQueueIndex(0, 0);
+      }).catch(function (err) { toast(err.message, true); });
+  })();
+})();

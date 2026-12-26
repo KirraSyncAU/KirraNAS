@@ -14,13 +14,13 @@ remain their own projects, credited, never rebranded.
 Single file, Python 3.9+ standard library only, SQLite database.
 Run:  python3 app.py --port 8771     then open http://<server-ip>:8771/
 """
-import argparse, base64, hashlib, hmac, json, mimetypes, os, re, secrets
+import argparse, base64, hashlib, hmac, ipaddress, json, mimetypes, os, re, secrets
 import shutil, socket, sqlite3, struct, subprocess, sys, threading, time
 import urllib.parse, urllib.request, xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.7.1"
+VERSION = "0.7.7"
 # Standalone modes (Phase 2 step 4): one codebase, four entry points.
 # KIRRAPLAY_MODE=suite (default, all three apps) | play | media | cast.
 # A single-app mode opens on that app and hides the other apps' nav;
@@ -109,9 +109,10 @@ CREATE TABLE IF NOT EXISTS devices(
   sink_protocols TEXT DEFAULT '', custom_name TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS kirra_rooms(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL,
-  preset INTEGER DEFAULT 0);
+  preset INTEGER DEFAULT 0, sort_order INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS kirra_room_members(
   room_id INTEGER NOT NULL, device_id TEXT NOT NULL,
+  sort_order INTEGER DEFAULT 0,
   PRIMARY KEY(room_id, device_id));
 CREATE TABLE IF NOT EXISTS user_state(
   user_id INTEGER NOT NULL, track_id INTEGER NOT NULL,
@@ -174,6 +175,17 @@ def init_db():
         room_cols = {r[1] for r in c.execute("PRAGMA table_info(kirra_rooms)")}
         if "preset" not in room_cols:
             c.execute("ALTER TABLE kirra_rooms ADD COLUMN preset INTEGER DEFAULT 0")
+        if "sort_order" not in room_cols:
+            c.execute("ALTER TABLE kirra_rooms ADD COLUMN sort_order INTEGER DEFAULT 0")
+            for i, r in enumerate(c.execute(
+                    "SELECT id FROM kirra_rooms ORDER BY preset DESC, name")):
+                c.execute("UPDATE kirra_rooms SET sort_order=? WHERE id=?",
+                          (i, r[0]))
+        member_cols = {r[1] for r in c.execute(
+            "PRAGMA table_info(kirra_room_members)")}
+        if member_cols and "sort_order" not in member_cols:
+            c.execute("ALTER TABLE kirra_room_members "
+                      "ADD COLUMN sort_order INTEGER DEFAULT 0")
         row = c.execute("SELECT value FROM settings WHERE key='stream_secret'").fetchone()
         if not row:
             c.execute("INSERT INTO settings VALUES('stream_secret',?)",
@@ -698,6 +710,109 @@ def find_folder_art(media_path):
     return ""
 
 # --------------------------------------------------------------- libraries
+class _Desc:
+    """Reverse-order wrapper for descending string sort."""
+    def __init__(self, v): self.v = v
+    def __lt__(self, o): return self.v > o.v
+    def __eq__(self, o): return self.v == o.v
+
+LIBRARY_KINDS = ("mixed", "music", "movies", "shows", "music_videos")
+
+def _cleanup_track_rows(c, track_ids):
+    """Drop indexed state for tracks being un-indexed. Files on disk are
+    never touched — this only cleans KirraMedia's own database rows."""
+    ids = [(int(t),) for t in track_ids]
+    if not ids:
+        return
+    c.executemany("DELETE FROM user_state WHERE track_id=?", ids)
+    c.executemany("DELETE FROM progress WHERE track_id=?", ids)
+    c.executemany("DELETE FROM playlist_tracks WHERE track_id=?", ids)
+    c.executemany("DELETE FROM tracks WHERE id=?", ids)
+
+def modify_library(library_id, body):
+    """Rename / re-type / re-point a library. Returns (status, payload).
+    A folder change remaps indexed tracks that exist at the same relative
+    path in the new folder (keeping favourites/resume/playlists); tracks
+    with no counterpart are un-indexed. Caller rescans afterwards."""
+    body = body or {}
+    name = kind = lib_path = None
+    if "name" in body:
+        name = (body.get("name") or "").strip()
+        if not name:
+            return 400, {"error": "Give the library a name"}
+    if "kind" in body:
+        kind = body.get("kind")
+        if kind not in LIBRARY_KINDS:
+            return 400, {"error": "Library type must be mixed, music, "
+                                  "movies or shows"}
+    if "path" in body:
+        lib_path = os.path.normpath(body.get("path") or "")
+        if not os.path.isdir(lib_path):
+            return 400, {"error": "That folder is not reachable — pick it "
+                                  "with the folder browser"}
+    remapped = removed = 0
+    with _db_lock, db() as c:
+        lib = c.execute("SELECT * FROM libraries WHERE id=?",
+                        (library_id,)).fetchone()
+        if not lib:
+            return 404, {"error": "Library not found"}
+        new_name = name if name is not None else lib["name"]
+        new_kind = kind if kind is not None else (lib["kind"] or "mixed")
+        new_path = lib_path if lib_path is not None else lib["path"]
+        path_changed = new_path != lib["path"]
+        if path_changed and c.execute(
+                "SELECT id FROM libraries WHERE path=? AND id<>?",
+                (new_path, library_id)).fetchone():
+            return 409, {"error": "That folder is already a library"}
+        if path_changed:
+            taken = {r[0] for r in c.execute(
+                "SELECT path FROM tracks WHERE library_id<>?", (library_id,))}
+            gone = []
+            for t in c.execute("SELECT id,path,art_path FROM tracks "
+                               "WHERE library_id=?", (library_id,)).fetchall():
+                rel = os.path.relpath(t["path"], lib["path"])
+                candidate = os.path.join(new_path, rel)
+                if rel.startswith("..") or candidate in taken or \
+                        not os.path.isfile(candidate):
+                    gone.append(t["id"])
+                    continue
+                art = t["art_path"] or ""
+                if art:
+                    art_rel = os.path.relpath(art, lib["path"])
+                    art = "" if art_rel.startswith("..") else \
+                        os.path.join(new_path, art_rel)
+                c.execute("UPDATE tracks SET path=?,art_path=? WHERE id=?",
+                          (candidate, art, t["id"]))
+                taken.add(candidate)
+                remapped += 1
+            _cleanup_track_rows(c, gone)
+            removed = len(gone)
+        c.execute("UPDATE libraries SET name=?,kind=?,path=?,last_scan=? "
+                  "WHERE id=?",
+                  (new_name, new_kind, new_path,
+                   0 if path_changed else lib["last_scan"], library_id))
+    return 200, {"id": library_id, "name": new_name, "kind": new_kind,
+                 "path": new_path, "path_changed": path_changed,
+                 "tracks_remapped": remapped, "tracks_removed": removed}
+
+def remove_library(library_id):
+    """Remove a library entry and its indexed tracks/state. The media
+    files themselves are NOT deleted. Returns (status, payload)."""
+    with _db_lock, db() as c:
+        lib = c.execute("SELECT * FROM libraries WHERE id=?",
+                        (library_id,)).fetchone()
+        if not lib:
+            return 404, {"error": "Library not found"}
+        ids = [r[0] for r in c.execute(
+            "SELECT id FROM tracks WHERE library_id=?", (library_id,))]
+        _cleanup_track_rows(c, ids)
+        c.execute("UPDATE downloads SET library_id=0 WHERE library_id=?",
+                  (library_id,))
+        c.execute("DELETE FROM libraries WHERE id=?", (library_id,))
+    return 200, {"ok": True, "id": library_id, "name": lib["name"],
+                 "removed_tracks": len(ids), "files_deleted": False,
+                 "message": "Library removed. Your files were not deleted."}
+
 _scans = {}
 _scans_lock = threading.Lock()
 
@@ -863,10 +978,11 @@ def sign_stream(track_id, transcode=False, ttl=STREAM_TTL):
                    hashlib.sha256).hexdigest()
     return exp, sig
 
-def stream_url(base, track_id, transcode=False):
-    exp, sig = sign_stream(track_id, transcode)
-    return "%s/stream/%s?exp=%s&sig=%s%s" % (
-        base.rstrip("/"), track_id, exp, sig, "&t=1" if transcode else "")
+def stream_url(base, track_id, transcode=False, audio_only=False):
+    exp, sig = sign_stream(track_id, transcode or audio_only)
+    return "%s/stream/%s?exp=%s&sig=%s%s%s" % (
+        base.rstrip("/"), track_id, exp, sig,
+        "&t=1" if transcode else "", "&a=1" if audio_only else "")
 
 def verify_stream(track_id, exp, sig, transcode):
     try:
@@ -890,6 +1006,69 @@ def local_ip_toward(host):
         return ip
     except Exception:
         return "127.0.0.1"
+
+
+def library_folders(user, qs):
+    """Folder view inside one library: subfolders + tracks at a relative
+    folder, search/filter within library/folder, recursive Play All ids."""
+    try:
+        library_id = int(qs.get("library_id", ["0"])[0])
+    except ValueError:
+        return 400, {"error": "Choose a library."}
+    rel = (qs.get("folder", [""])[0] or "").strip("/")
+    if ".." in rel.split("/"):
+        return 400, {"error": "That folder is outside the library."}
+    q = (qs.get("q", [""])[0] or "").strip().lower()
+    mtype = qs.get("type", [""])[0]
+    with db() as c:
+        lib = c.execute("SELECT * FROM libraries WHERE id=?",
+                        (library_id,)).fetchone()
+        if not lib:
+            return 404, {"error": "Library not found."}
+        rows = c.execute("SELECT * FROM tracks WHERE library_id=? "
+                         "ORDER BY path", (library_id,)).fetchall()
+    root = os.path.normpath(lib["path"])
+    def rel_of(path):
+        r = os.path.relpath(path, root)
+        return "" if r == "." else r.replace(os.sep, "/")
+    def matches(row):
+        if mtype in ("audio", "video") and (row["media_type"] or "audio") != mtype:
+            return False
+        if q:
+            hay = " ".join(str(row[k] or "") for k in
+                           ("title", "artist", "album", "show", "path")).lower()
+            if q not in hay:
+                return False
+        return True
+    prefix = (rel + "/") if rel else ""
+    folders, direct, recursive = {}, [], []
+    for row in rows:
+        r = rel_of(row["path"])
+        if rel and not (r == rel or r.startswith(prefix)):
+            continue
+        if not matches(row):
+            continue
+        recursive.append(row)
+        rest = r[len(prefix):]
+        if "/" in rest:
+            name = rest.split("/")[0]
+            f = folders.setdefault(name, {"name": name,
+                "folder": prefix + name, "count": 0})
+            f["count"] += 1
+        else:
+            direct.append(row)
+    crumbs = [{"name": lib["name"], "folder": ""}]
+    parts = rel.split("/") if rel else []
+    for i, part in enumerate(parts):
+        crumbs.append({"name": part, "folder": "/".join(parts[:i+1])})
+    return 200, {"library": {"id": lib["id"], "name": lib["name"],
+                             "kind": lib["kind"]},
+                 "folder": rel, "breadcrumbs": crumbs,
+                 "folders": sorted(folders.values(), key=lambda f: f["name"].lower()),
+                 "tracks": tracks_with_state(user["id"], direct),
+                 "play_all_ids": [r["id"] for r in recursive],
+                 "play_all_tracks": tracks_with_state(user["id"], recursive),
+                 "total": len(recursive)}
 
 # --------------------------------------------------------------- playlists
 def playlist_tracks(playlist_id):
@@ -945,7 +1124,7 @@ AVT = "urn:schemas-upnp-org:service:AVTransport:1"
 RCS = "urn:schemas-upnp-org:service:RenderingControl:1"
 CMS = "urn:schemas-upnp-org:service:ConnectionManager:1"
 
-_TV_HINTS = ("tv", "television", "display panel", "projector", "oled",
+_TV_HINTS = ("tv", "linuxtv", "linux tv", "television", "display panel", "projector", "oled",
              "qled", "led tv", "smart tv", "android tv", "google tv",
              "fire tv", "roku tv", "bravia", "webos", "tizen", "vidaa")
 
@@ -1075,24 +1254,65 @@ def remember_device(dev, manual=False):
              dev.get("kind") or classify_device(dev.get("name"), dev.get("model")),
              dev.get("manufacturer", ""), dev.get("connection_url", "")))
 
-def ssdp_discover(timeout=3.0):
+SSDP_TARGETS = [
+    # Sonos speakers are ZonePlayers with an embedded MediaRenderer;
+    # many ignore MediaRenderer/ssdp:all searches, so ask for the
+    # ZonePlayer device and AVTransport service explicitly.
+    "urn:schemas-upnp-org:device:ZonePlayer:1",
+    "urn:schemas-upnp-org:service:AVTransport:1",
+    "urn:schemas-upnp-org:device:MediaRenderer:1",
+    "urn:schemas-upnp-org:device:MediaRenderer:2",
+    "urn:schemas-upnp-org:device:MediaRenderer:3",
+    "urn:schemas-upnp-org:device:TV:1",
+    "upnp:rootdevice", "ssdp:all"]
+
+def _local_ipv4_addresses():
+    """Every local IPv4 address, so M-SEARCH goes out each interface.
+    Multi-homed hosts (two LANs, Docker/Hyper-V bridges) otherwise
+    search only the default-route network and miss speakers."""
+    addrs = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None,
+                                       socket.AF_INET):
+            addrs.add(info[4][0])
+    except OSError:
+        pass
+    for probe in ("192.168.1.1", "10.0.0.1", "172.16.0.1", "8.8.8.8"):
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect((probe, 9)); addrs.add(s.getsockname()[0]); s.close()
+        except OSError:
+            pass
+    return sorted(a for a in addrs if not a.startswith("127."))
+
+def ssdp_discover(timeout=5.0):
     """M-SEARCH for media renderers; returns list of device dicts."""
-    targets = ["urn:schemas-upnp-org:device:MediaRenderer:1",
-               "urn:schemas-upnp-org:device:MediaRenderer:2",
-               "urn:schemas-upnp-org:device:MediaRenderer:3",
-               "urn:schemas-upnp-org:device:TV:1", "ssdp:all"]
     locations = set()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.settimeout(0.5)
     try:
-        for st in targets:
-            msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
-                   "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: %s\r\n\r\n" % st)
-            try:
-                sock.sendto(msg.encode(), ("239.255.255.250", 1900))
-            except OSError:
-                pass
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 4)
+    except OSError:
+        pass
+    sock.settimeout(0.5)
+    interfaces = _local_ipv4_addresses()
+    try:
+        for _burst in range(2):
+            for st in SSDP_TARGETS:
+                msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+                       "MAN: \"ssdp:discover\"\r\nMX: 3\r\nST: %s\r\n\r\n" % st)
+                # Default interface first, then each local address.
+                for iface in [None] + interfaces:
+                    try:
+                        if iface:
+                            sock.setsockopt(socket.IPPROTO_IP,
+                                            socket.IP_MULTICAST_IF,
+                                            socket.inet_aton(iface))
+                        sock.sendto(msg.encode(), ("239.255.255.250", 1900))
+                    except OSError:
+                        pass
+            if _burst == 0:
+                time.sleep(0.4)
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -1106,17 +1326,263 @@ def ssdp_discover(timeout=3.0):
                     locations.add(line.split(":", 1)[1].strip())
     finally:
         sock.close()
-    devices = []
+    devices, seen = [], set()
     def _fetch(loc):
         try:
-            return fetch_description(loc, timeout=2)
+            return fetch_description(loc, timeout=3)
         except Exception:
             return []
     if locations:
         with ThreadPoolExecutor(max_workers=min(16, len(locations))) as ex:
             for found in ex.map(_fetch, sorted(locations)):
-                devices.extend(found)
+                for dev in found:
+                    if dev["id"] not in seen:
+                        seen.add(dev["id"]); devices.append(dev)
     return devices
+
+# --- Wide-network speaker scan (Rasel: enter subnets, or leave blank) ---
+# Blank = default SSDP multicast scan only. With subnets entered, also
+# probe every host in those subnets directly (unicast SSDP + known
+# description addresses), so speakers on another subnet/VLAN that
+# multicast cannot reach are still found, as long as this server can
+# route to them. Private (home/LAN) ranges only, capped, cancellable.
+_PRIVATE_NETS = [ipaddress.ip_network(n) for n in
+                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+MAX_SCAN_HOSTS = 4096
+MAX_SCAN_SUBNETS = 16
+DESCRIPTION_CANDIDATES = [
+    # Speakers first, then common TV DLNA description addresses
+    # (Samsung/LG/Sony/Panasonic/Philips/Android-TV style endpoints).
+    (1400, "/xml/device_description.xml"), (9197, "/dmr"),
+    (7676, "/description.xml"), (7676, "/smp_2_"),
+    (8080, "/description.xml"), (55000, "/nrc/ddd.xml"),
+    (55000, "/description.xml"), (52323, "/dmr.xml"),
+    (49152, "/description.xml"), (49153, "/description.xml"),
+    (49154, "/description.xml"), (8008, "/description.xml"),
+    (2870, "/description.xml"), (9000, "/description.xml"),
+    (5000, "/description.xml"), (7000, "/description.xml"),
+    (49152, "/dmr.xml"), (8080, "/dmr.xml"), (9197, "/description.xml"), (80, "/description.xml"),
+    (80, "/rootDesc.xml"), (8080, "/rootDesc.xml"),
+    (49152, "/rootDesc.xml"), (1400, "/status/zp")]
+
+def parse_scan_subnets(value):
+    """Validate/normalise entered subnets -> (networks, hosts).
+    Accepts a list or text separated by commas, semicolons or lines;
+    each entry is CIDR (192.168.22.0/24) or a single address."""
+    if value is None:
+        value = ""
+    if isinstance(value, (list, tuple)):
+        parts = [str(v) for v in value]
+    else:
+        parts = re.split(r"[,;\s]+", str(value))
+    parts = [p.strip() for p in parts if p and p.strip()]
+    if len(parts) > MAX_SCAN_SUBNETS:
+        raise ValueError("Too many subnets — enter at most %d." % MAX_SCAN_SUBNETS)
+    networks, hosts, seen = [], [], set()
+    for part in parts:
+        if "-" in part and "/" not in part:
+            # IP range: 192.168.11.100-120 or 192.168.11.100-192.168.11.120
+            lo_s, _, hi_s = part.partition("-")
+            try:
+                lo = ipaddress.IPv4Address(lo_s.strip())
+                hi_s = hi_s.strip()
+                hi = (ipaddress.IPv4Address(hi_s) if "." in hi_s else
+                      ipaddress.IPv4Address(
+                          str(lo).rsplit(".", 1)[0] + "." + hi_s))
+            except ValueError:
+                raise ValueError(
+                    "\u201c%s\u201d is not a valid range. Use a form like "
+                    "192.168.11.100-120." % part)
+            if int(hi) < int(lo):
+                raise ValueError(
+                    "\u201c%s\u201d ends before it starts." % part)
+            if not any(lo in priv and hi in priv for priv in _PRIVATE_NETS):
+                raise ValueError(
+                    "\u201c%s\u201d is not a private home-network range." % part)
+            networks.append(part)
+            for value in range(int(lo), int(hi) + 1):
+                host = str(ipaddress.IPv4Address(value))
+                if host not in seen:
+                    seen.add(host); hosts.append(host)
+            if len(hosts) > MAX_SCAN_HOSTS:
+                raise ValueError(
+                    "That covers more than %d addresses \u2014 narrow the "
+                    "scan and try again." % MAX_SCAN_HOSTS)
+            continue
+        try:
+            net = ipaddress.ip_network(part, strict=False)
+        except ValueError:
+            raise ValueError(
+                "\u201c%s\u201d is not valid. Use a subnet like "
+                "192.168.22.0/24, a single address like 192.168.11.110, "
+                "or a range like 192.168.11.100-120." % part)
+        if not isinstance(net, ipaddress.IPv4Network) or not any(
+                net.subnet_of(priv) for priv in _PRIVATE_NETS):
+            raise ValueError(
+                "\u201c%s\u201d is not a private home-network range. "
+                "Only 192.168.x.x, 10.x.x.x and 172.16\u201331.x.x subnets "
+                "can be scanned." % part)
+        if net.prefixlen < 20:
+            raise ValueError(
+                "\u201c%s\u201d is too wide. Use /20 or narrower "
+                "(for example 192.168.22.0/24)." % part)
+        networks.append(net)
+        for host in net.hosts() if net.prefixlen < 31 else [net.network_address]:
+            if str(host) not in seen:
+                seen.add(str(host)); hosts.append(str(host))
+        if len(hosts) > MAX_SCAN_HOSTS:
+            raise ValueError(
+                "That covers more than %d addresses — narrow the subnets "
+                "and try again." % MAX_SCAN_HOSTS)
+    return networks, hosts
+
+def saved_scan_subnets():
+    return setting("cast_scan_subnets", "")
+
+def save_scan_subnets(value):
+    networks, hosts = parse_scan_subnets(value)
+    text = ", ".join(str(n) for n in networks)
+    with _db_lock, db() as c:
+        c.execute("INSERT INTO settings VALUES('cast_scan_subnets',?)"
+                  " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (text,))
+    return text, hosts
+
+def kind_counts(devices):
+    tvs = sum(1 for d in devices if d.get("kind") == "tv")
+    return {"found": len(devices), "found_tvs": tvs,
+            "found_speakers": len(devices) - tvs}
+
+def record_last_scan(focus, devices, subnets_text):
+    info = kind_counts(devices)
+    info.update({"focus": focus, "subnets": subnets_text,
+                 "at": int(time.time())})
+    try:
+        with _db_lock, db() as c:
+            c.execute("INSERT INTO settings VALUES('cast_last_scan',?)"
+                      " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                      (json.dumps(info),))
+    except Exception:
+        pass  # a scan result must never fail because bookkeeping did
+    return info
+
+def last_scan():
+    try:
+        return json.loads(setting("cast_last_scan", "") or "null")
+    except ValueError:
+        return None
+
+def _unicast_ssdp_locations(host, timeout=0.7):
+    locations = set()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    sock.settimeout(0.25)
+    try:
+        for st in SSDP_TARGETS:
+            msg = ("M-SEARCH * HTTP/1.1\r\nHOST: %s:1900\r\n"
+                   "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: %s\r\n\r\n"
+                   % (host, st))
+            try:
+                sock.sendto(msg.encode(), (host, 1900))
+            except OSError:
+                return locations
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                data, _ = sock.recvfrom(8192)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            for line in data.decode("utf-8", "replace").splitlines():
+                if line.lower().startswith("location:"):
+                    locations.add(line.split(":", 1)[1].strip())
+    finally:
+        sock.close()
+    return locations
+
+def probe_host(host, timeout=0.7):
+    """Find a renderer at one address: unicast SSDP first, then the
+    usual description addresses (only where the port answers)."""
+    devices, seen = [], set()
+    urls = sorted(_unicast_ssdp_locations(host, timeout))
+    for port, path in DESCRIPTION_CANDIDATES:
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                pass
+        except OSError:
+            continue
+        urls.append("http://%s:%d%s" % (host, port, path))
+    for url in urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        try:
+            found = fetch_description(url, timeout=3)
+        except Exception:
+            continue
+        if found:
+            devices.extend(found)
+            break
+    return devices
+
+_cast_scans = {}
+_cast_scans_lock = threading.Lock()
+
+def start_cast_scan(hosts, subnets_text, focus="all"):
+    scan_id = secrets.token_hex(6)
+    state = {"id": scan_id, "status": "running", "subnets": subnets_text,
+             "total": len(hosts), "checked": 0, "found": 0, "percent": 0,
+             "focus": focus, "found_tvs": 0, "found_speakers": 0,
+             "devices": [], "error": "", "cancelled": False}
+    with _cast_scans_lock:
+        _cast_scans[scan_id] = state
+    threading.Thread(target=_run_cast_scan, args=(hosts, state),
+                     daemon=True).start()
+    return state
+
+def _run_cast_scan(hosts, state):
+    found, seen = [], set()
+    def add(devices):
+        for dev in devices:
+            key = dev.get("id") or dev.get("description_url")
+            if key in seen:
+                continue
+            seen.add(key); found.append(dev); remember_device(dev)
+        state.update(kind_counts(found))
+        state["devices"] = [{"name": display_name(d),
+                              "kind": d.get("kind", "speaker"),
+                              "model": d.get("model", "")} for d in found]
+    try:
+        # Default multicast scan runs alongside the wide probe; results merge.
+        multi = {}
+        def _multi():
+            try:
+                multi["devices"] = ssdp_discover()
+            except Exception:
+                multi["devices"] = []
+        t = threading.Thread(target=_multi, daemon=True); t.start()
+        with ThreadPoolExecutor(max_workers=32) as ex:
+            futures = {ex.submit(probe_host, h): h for h in hosts}
+            for fut in as_completed(futures):
+                if state["cancelled"]:
+                    for f in futures:
+                        f.cancel()
+                    break
+                state["checked"] += 1
+                state["percent"] = int(100 * state["checked"] / max(1, len(hosts)))
+                try:
+                    add(fut.result())
+                except Exception:
+                    pass
+        t.join(timeout=8)
+        if not state["cancelled"]:
+            add(multi.get("devices", []))
+        state["percent"] = 100 if not state["cancelled"] else state["percent"]
+        state["status"] = "cancelled" if state["cancelled"] else "done"
+        state["last_scan"] = record_last_scan(
+            state.get("focus", "all"), found, state["subnets"])
+    except Exception as exc:
+        state["status"] = "error"
+        state["error"] = "The wide scan stopped: %s" % exc
 
 def soap_call(control_url, service_type, action, args, timeout=6):
     inner = "".join("<%s>%s</%s>" % (k, _xml_escape(str(v)), k)
@@ -1239,11 +1705,11 @@ def sonos_uuid(dev):
 def kirra_rooms():
     with db() as c:
         rooms = [dict(r) for r in c.execute(
-            "SELECT * FROM kirra_rooms ORDER BY preset DESC, name")]
+            "SELECT * FROM kirra_rooms ORDER BY sort_order, preset DESC, name")]
         for room in rooms:
             room["members"] = [r[0] for r in c.execute(
-                "SELECT device_id FROM kirra_room_members WHERE room_id=?",
-                (room["id"],))]
+                "SELECT device_id FROM kirra_room_members WHERE room_id=? "
+                "ORDER BY sort_order, device_id", (room["id"],))]
             room["preset"] = bool(room.get("preset"))
     return rooms
 
@@ -1467,13 +1933,18 @@ def cast_play(dev, track, base_url, user_id):
     Speakers are audio-only: video to a speaker is refused plainly.
     TVs (DLNA renderers advertising video) get video + audio."""
     video = (track.get("media_type") or "audio") == "video"
-    if video and not device_supports_video(dev):
+    audio_only = video and not device_supports_video(dev)
+    if audio_only and not ffmpeg_path():
         raise ValueError(
-            "Speakers play audio only — video needs a TV. Pick a TV in "
-            "the list, or play the video in KirraPlay on this screen.")
+            "Speakers play audio only, and FFmpeg is needed on the server "
+            "to extract this video's audio track. Pick a TV, or install "
+            "FFmpeg and try again.")
     transcode = needs_transcode(track) and bool(ffmpeg_path())
-    uri = stream_url(base_url, track["id"], transcode)
-    if transcode:
+    uri = stream_url(base_url, track["id"], transcode and not audio_only,
+                     audio_only=audio_only)
+    if audio_only:
+        mime = "audio/mpeg"
+    elif transcode:
         mime = "video/mp4" if video else "audio/mpeg"
     else:
         mime = MIME.get(track.get("format"),
@@ -1670,8 +2141,6 @@ def ytdlp_status():
     with _ytdlp_lock:
         install = dict(_ytdlp_install)
     return {"available": bool(path), "version": version, "install": install,
-            "js_runtime": next((n for n in ("deno", "node")
-                                if shutil.which(n)), ""),
             "formats": [{"id": k, "label": v[0]}
                         for k, v in DOWNLOAD_FORMATS.items()],
             "guidance": ("" if path else
@@ -1881,6 +2350,7 @@ def youtube_info(raw_url):
 # FFmpeg into fragmented MP4 (seeking restarts the stream at an offset).
 # Embed remains only as an explicit fallback in the UI.
 _yt_streams = {}
+_embed_files = {}  # token -> {path, expires} File Browser preview
 _yt_streams_lock = threading.Lock()
 YT_STREAM_TTL = 2 * 3600
 
@@ -2730,6 +3200,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith("/stream/"):
                 return self.handle_stream(path, qs)
+            if path.startswith("/embed-stream/"):
+                return self.handle_embed_stream(path)
             if path.startswith("/yt-stream/"):
                 return self.handle_yt_stream(path, qs)
             if self.jf_route(path, qs, "GET"):
@@ -2937,19 +3409,67 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def stream_audio_only(self, track):
+        """FFmpeg-extracted audio track of a video, for speakers."""
+        if not ffmpeg_path():
+            return self.send_error_json(
+                502, "FFmpeg is needed on the server to extract audio.")
+        cmd = [ffmpeg_path(), "-v", "error", "-i", track["path"],
+               "-vn", "-codec:a", "libmp3lame", "-b:a", "192k",
+               "-f", "mp3", "pipe:1"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        try:
+            first = proc.stdout.read(65536)
+            if not first:
+                return self.send_error_json(
+                    502, "This video has no audio track to play on a speaker.")
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"%X\r\n%s\r\n" % (len(first), first))
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(b"%X\r\n%s\r\n" % (len(chunk), chunk))
+            self.wfile.write(b"0\r\n\r\n")
+        finally:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def handle_embed_stream(self, path):
+        token = path.rsplit("/", 1)[1]
+        entry = _embed_files.get(token) or {}
+        if not entry or entry.get("expires", 0) < int(time.time()):
+            return self.send_error_json(
+                404, "This preview link has expired — reopen the file.")
+        if not os.path.isfile(entry["path"]):
+            return self.send_error_json(404, "That file is no longer there")
+        return self.stream_file({"path": entry["path"],
+                                 "format": os.path.splitext(
+                                     entry["path"])[1].lower()})
+
     def handle_stream(self, path, qs):
         try:
             track_id = int(path.rsplit("/", 1)[1])
         except ValueError:
             return self.send_error_json(404, "Not found")
         transcode = qs.get("t", ["0"])[0] == "1"
+        audio_only = qs.get("a", ["0"])[0] == "1"
         if not verify_stream(track_id, qs.get("exp", [""])[0],
-                             qs.get("sig", [""])[0], transcode):
+                             qs.get("sig", [""])[0],
+                             transcode or audio_only):
             return self.send_error_json(403, "This play link has expired — "
                                         "press play again to get a fresh one")
         track = get_track(track_id)
         if not track or not os.path.isfile(track["path"]):
             return self.send_error_json(404, "That file is no longer there")
+        if audio_only:
+            return self.stream_audio_only(track)
         if transcode and (track.get("media_type") or "audio") == "video":
             state = transcode_state(track)
             if state["ready"]:
@@ -3115,9 +3635,6 @@ class Handler(BaseHTTPRequestHandler):
                 "user": ({"username": user["username"],
                           "is_admin": bool(user["is_admin"])} if user else None),
                 "ffmpeg": bool(ffmpeg_path()),
-                # Cheap presence checks (no subprocess): KirraNAS
-                # bundle-update verification reads these to prove the
-                # new backend + yt-dlp are really running.
                 "yt_dlp": bool(ytdlp_path()),
                 "js_runtime": next((n for n in ("deno", "node")
                                     if shutil.which(n)), ""),
@@ -3171,6 +3688,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_home(user)
         if path == "/api/catalog":
             return self.api_catalog(user, qs)
+        if path == "/api/library-folders":
+            code, payload = library_folders(user, qs)
+            return self.send_json(payload, code)
         if path == "/api/detail":
             return self.api_detail(user, qs)
         if path == "/api/search":
@@ -3270,6 +3790,22 @@ class Handler(BaseHTTPRequestHandler):
                 "rooms": rooms, "diagnostics": diagnostics,
                 "diagnostics_detail": diag,
                 "kirra_rooms": kirra_rooms_enriched(rooms)})
+        if path == "/api/cast/scan-settings":
+            text = saved_scan_subnets()
+            try:
+                _, hosts = parse_scan_subnets(text)
+            except ValueError:
+                hosts = []
+            return self.send_json({"subnets": text, "hosts": len(hosts),
+                                   "max_hosts": MAX_SCAN_HOSTS,
+                                   "last_scan": last_scan()})
+        m = re.match(r"^/api/cast/discover/([\w-]+)$", path)
+        if m:
+            with _cast_scans_lock:
+                state = _cast_scans.get(m.group(1))
+            if not state:
+                return self.send_error_json(404, "Scan not found")
+            return self.send_json(state)
         m = re.match(r"^/api/cast/rooms/(.+)/queue$", path)
         if m:
             dev = get_device(urllib.parse.unquote(m.group(1)))
@@ -3454,6 +3990,10 @@ class Handler(BaseHTTPRequestHandler):
             shows = c.execute(
                 "SELECT COUNT(DISTINCT show) FROM tracks WHERE media_type='video'"
                 " AND COALESCE(show,'')<>''").fetchone()[0]
+            music_videos = c.execute(
+                "SELECT COUNT(*) FROM tracks WHERE media_type='video'"
+                " AND EXISTS (SELECT 1 FROM libraries l WHERE l.id=tracks.library_id"
+                " AND l.kind='music_videos')").fetchone()[0]
             albums = c.execute(
                 "SELECT COUNT(DISTINCT album) FROM tracks"
                 " WHERE COALESCE(media_type,'audio')='audio' AND album<>''").fetchone()[0]
@@ -3465,7 +4005,7 @@ class Handler(BaseHTTPRequestHandler):
             "continue_listening": self._continue_rows(user, "audio"),
             "recently_added": [track_dict(r, states.get(r["id"])) for r in recent],
             "favorites": [track_dict(r, states.get(r["id"])) for r in favs],
-            "counts": {"movies": movies, "shows": shows, "albums": albums,
+            "counts": {"movies": movies, "shows": shows, "music_videos": music_videos, "albums": albums,
                        "artists": artists, "songs": counts.get("audio", 0),
                        "videos": counts.get("video", 0)}})
 
@@ -3485,10 +4025,13 @@ class Handler(BaseHTTPRequestHandler):
             args += ["%" + q + "%"] * 5
         clause = (" AND " + " AND ".join(where)) if where else ""
         with db() as c:
-            if kind == "movies":
+            if kind in ("movies", "music_videos"):
+                mv = ("EXISTS (SELECT 1 FROM libraries l WHERE l.id=tracks.library_id"
+                      " AND l.kind='music_videos')")
+                cond = mv if kind == "music_videos" else "NOT " + mv
                 rows = c.execute(
                     "SELECT * FROM tracks WHERE media_type='video'"
-                    " AND COALESCE(show,'')=''" + clause, args).fetchall()
+                    " AND COALESCE(show,'')='' AND " + cond + clause, args).fetchall()
                 items = [track_dict(r, states.get(r["id"])) for r in rows]
             elif kind == "shows":
                 rows = c.execute(
@@ -3513,6 +4056,8 @@ class Handler(BaseHTTPRequestHandler):
                     g["unplayed_count"] = sum(1 for e in g["episodes"]
                                               if not e["played"])
                     g["favorite"] = any(e["favorite"] for e in g["episodes"])
+                    g["duration"] = sum(e.get("duration") or 0 for e in g["episodes"])
+                    g["play_count"] = sum(e.get("play_count") or 0 for e in g["episodes"])
                     g["played"] = g["unplayed_count"] == 0
                     g["first_unplayed_id"] = next(
                         (e["id"] for e in g["episodes"] if not e["played"]),
@@ -3550,14 +4095,18 @@ class Handler(BaseHTTPRequestHandler):
                 for g in grouped.values():
                     g["track_count"] = len(g["tracks"])
                     g["favorite"] = any(t["favorite"] for t in g["tracks"])
+                    g["duration"] = sum(t.get("duration") or 0 for t in g["tracks"])
+                    g["play_count"] = sum(t.get("play_count") or 0 for t in g["tracks"])
                     g["played"] = all(t["played"] for t in g["tracks"])
                     items.append(g)
             else:
                 return self.send_error_json(400, "Unknown library section")
         if only == "favorites":
             items = [i for i in items if i.get("favorite")]
-        elif only == "unplayed":
+        elif only in ("unplayed", "unwatched"):
             items = [i for i in items if not i.get("played")]
+        elif only in ("played", "watched"):
+            items = [i for i in items if i.get("played")]
         keyfns = {
             "title": lambda i: (i.get("title") or i.get("name") or "").lower(),
             "year": lambda i: (-(i.get("year") or 0),
@@ -3565,6 +4114,16 @@ class Handler(BaseHTTPRequestHandler):
             "recent": lambda i: -(i.get("added_at") or 0),
             "artist": lambda i: ((i.get("artist") or i.get("name") or "").lower(),
                                  (i.get("title") or i.get("name") or "").lower()),
+            "duration": lambda i: (-(i.get("duration") or 0),
+                                   (i.get("title") or i.get("name") or "").lower()),
+            "duration_asc": lambda i: ((i.get("duration") or 0),
+                                       (i.get("title") or i.get("name") or "").lower()),
+            "rating": lambda i: (-(1 if i.get("favorite") else 0),
+                                 -(i.get("play_count") or 0),
+                                 (i.get("title") or i.get("name") or "").lower()),
+            "favorite": lambda i: (-(1 if i.get("favorite") else 0),
+                                   (i.get("title") or i.get("name") or "").lower()),
+            "title_desc": lambda i: _Desc((i.get("title") or i.get("name") or "").lower()),
         }
         items.sort(key=keyfns.get(sort, keyfns["title"]))
         return self.send_json({"kind": kind, "items": items, "total": len(items)})
@@ -3573,14 +4132,14 @@ class Handler(BaseHTTPRequestHandler):
         kind = qs.get("kind", [""])[0]
         states = user_states(user["id"])
         with db() as c:
-            if kind == "movie":
+            if kind in ("movie", "music_video"):
                 tid = qs.get("id", [""])[0]
                 row = c.execute("SELECT * FROM tracks WHERE id=?",
                                 (tid,)).fetchone() if tid.isdigit() else None
                 if not row:
                     return self.send_error_json(404, "Movie not found")
                 item = track_dict(row, states.get(row["id"]))
-                return self.send_json({"kind": "movie", "item": item,
+                return self.send_json({"kind": kind, "item": item,
                                        "tracks": [item]})
             if kind == "show":
                 name = qs.get("name", [""])[0]
@@ -3776,12 +4335,30 @@ class Handler(BaseHTTPRequestHandler):
             if (track.get("media_type") or "audio") != "video":
                 return self.send_error_json(400, "Only video needs conversion")
             return self.send_json(start_transcode(track))
+        if path == "/api/embed/open":
+            user = self.require_user()
+            if not user:
+                return
+            fpath = os.path.normpath(body.get("path") or "")
+            ext = os.path.splitext(fpath)[1].lower()
+            if ext not in AUDIO_EXTS and ext not in VIDEO_EXTS:
+                return self.send_error_json(
+                    400, "KirraPlay preview is for audio and video files.")
+            if not os.path.isfile(fpath):
+                return self.send_error_json(404, "That file is no longer there")
+            token = secrets.token_urlsafe(24)
+            _embed_files[token] = {"path": fpath,
+                                   "expires": int(time.time()) + 3600}
+            return self.send_json({
+                "title": os.path.splitext(os.path.basename(fpath))[0],
+                "media_type": "video" if ext in VIDEO_EXTS else "audio",
+                "url": "/embed-stream/" + token})
         if path == "/api/libraries":
             if not self.require_admin():
                 return
             name = (body.get("name") or "").strip() or "Music"
             kind = body.get("kind") if body.get("kind") in (
-                "mixed", "music", "movies", "shows") else "mixed"
+                "mixed", "music", "movies", "shows", "music_videos") else "mixed"
             lib_path = os.path.normpath(body.get("path") or "")
             if not os.path.isdir(lib_path):
                 return self.send_error_json(
@@ -3903,13 +4480,51 @@ class Handler(BaseHTTPRequestHandler):
             if row["status"] in ("queued", "downloading", "converting"):
                 cancel_download(row["id"])
             return self.send_json({"ok": True})
+        if path == "/api/cast/scan-settings":
+            try:
+                text, hosts = save_scan_subnets(body.get("subnets", ""))
+            except ValueError as exc:
+                return self.send_error_json(400, str(exc))
+            audit(user["username"], "cast_scan_settings", text or "(default)")
+            return self.send_json({"ok": True, "subnets": text,
+                                   "hosts": len(hosts)})
+        m = re.match(r"^/api/cast/discover/([\w-]+)/cancel$", path)
+        if m:
+            with _cast_scans_lock:
+                state = _cast_scans.get(m.group(1))
+            if not state:
+                return self.send_error_json(404, "Scan not found")
+            state["cancelled"] = True
+            return self.send_json({"ok": True, "status": state["status"]})
         if path == "/api/cast/discover":
+            # Blank subnets = default network scan. Entered subnets are
+            # saved and scanned wide, merged with the default results.
+            try:
+                if "subnets" in body:
+                    text, hosts = save_scan_subnets(body.get("subnets", ""))
+                else:
+                    text = saved_scan_subnets()
+                    _, hosts = parse_scan_subnets(text)
+            except ValueError as exc:
+                return self.send_error_json(400, str(exc))
+            focus = body.get("focus") or "all"
+            if focus not in ("all", "speakers", "tvs"):
+                return self.send_error_json(400, "Scan for speakers, TVs, or both.")
+            if hosts:
+                state = start_cast_scan(hosts, text, focus)
+                audit(user["username"], "cast_discover_wide", text)
+                return self.send_json({"scan_id": state["id"],
+                                       "status": "running", "focus": focus,
+                                       "subnets": text, "total": len(hosts)})
             found = ssdp_discover()
             for dev in found:
                 remember_device(dev)
             audit(user["username"], "cast_discover", str(len(found)))
+            info = record_last_scan(focus, found, "")
             return self.send_json({
-                "found": len(found),
+                "found": len(found), "found_tvs": info["found_tvs"],
+                "found_speakers": info["found_speakers"], "focus": focus,
+                "last_scan": info, "status": "done", "subnets": "",
                 "devices": [{"name": display_name(d),
                              "kind": d.get("kind", "speaker"),
                              "model": d.get("model", "")} for d in found]})
@@ -3920,15 +4535,17 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 return self.send_error_json(400, "Give the room a name")
             with _db_lock, db() as c:
+                nxt = c.execute("SELECT COALESCE(MAX(sort_order),-1)+1 "
+                                "FROM kirra_rooms").fetchone()[0]
                 cur = c.execute(
-                    "INSERT INTO kirra_rooms(name,created_at) VALUES(?,?)",
-                    (name, int(time.time())))
+                    "INSERT INTO kirra_rooms(name,created_at,sort_order) "
+                    "VALUES(?,?,?)", (name, int(time.time()), nxt))
                 room_id = cur.lastrowid
             audit(user["username"], "kirra_room_create", name)
             return self.send_json({"ok": True, "id": room_id,
                                    "kirra_rooms": kirra_rooms_enriched()})
         m = re.match(r"^/api/cast/kirra-rooms/(\d+)/(members|play|ungroup|"
-                     r"volume|delete|rename|preset|apply|next|prev|pause|"
+                     r"volume|delete|rename|preset|apply|reorder|next|prev|pause|"
                      r"resume|stop)$", path)
         if m:
             return self.api_kirra_room(user, int(m.group(1)), m.group(2), body)
@@ -3960,17 +4577,60 @@ class Handler(BaseHTTPRequestHandler):
         members = [d for d in members if d]
         try:
             if action == "members":
-                device_id = body.get("device_id") or ""
-                if not get_device(device_id):
-                    return self.send_error_json(404, "Speaker not found")
+                if isinstance(body.get("device_ids"), list):
+                    # Bulk edit from the Edit group panel: exact member
+                    # list, in the order given (first = coordinator).
+                    wanted = [str(d) for d in body["device_ids"]
+                              if get_device(str(d))]
+                    with _db_lock, db() as c:
+                        c.execute("DELETE FROM kirra_room_members "
+                                  "WHERE room_id=?", (room_id,))
+                        for i, device_id in enumerate(wanted):
+                            c.execute("INSERT OR IGNORE INTO "
+                                      "kirra_room_members VALUES(?,?,?)",
+                                      (room_id, device_id, i))
+                else:
+                    device_id = body.get("device_id") or ""
+                    if not get_device(device_id):
+                        return self.send_error_json(404, "Speaker not found")
+                    with _db_lock, db() as c:
+                        if body.get("add", True):
+                            nxt = c.execute(
+                                "SELECT COALESCE(MAX(sort_order),-1)+1 "
+                                "FROM kirra_room_members WHERE room_id=?",
+                                (room_id,)).fetchone()[0]
+                            c.execute("INSERT OR IGNORE INTO "
+                                      "kirra_room_members VALUES(?,?,?)",
+                                      (room_id, device_id, nxt))
+                        else:
+                            c.execute("DELETE FROM kirra_room_members WHERE"
+                                      " room_id=? AND device_id=?",
+                                      (room_id, device_id))
+            elif action == "reorder":
+                # Move this group up/down the list, or a member within it.
+                direction = -1 if body.get("direction") == "up" else 1
                 with _db_lock, db() as c:
-                    if body.get("add", True):
-                        c.execute("INSERT OR IGNORE INTO kirra_room_members"
-                                  " VALUES(?,?)", (room_id, device_id))
+                    if body.get("device_id"):
+                        ids = [r[0] for r in c.execute(
+                            "SELECT device_id FROM kirra_room_members "
+                            "WHERE room_id=? ORDER BY sort_order, device_id",
+                            (room_id,))]
+                        table, key = "kirra_room_members", "device_id"
+                        target = body["device_id"]
+                        where = " AND room_id=%d" % room_id
                     else:
-                        c.execute("DELETE FROM kirra_room_members WHERE"
-                                  " room_id=? AND device_id=?",
-                                  (room_id, device_id))
+                        ids = [r[0] for r in c.execute(
+                            "SELECT id FROM kirra_rooms "
+                            "ORDER BY sort_order, preset DESC, name")]
+                        table, key, target, where = "kirra_rooms", "id", room_id, ""
+                    if target in ids:
+                        i = ids.index(target)
+                        j = i + direction
+                        if 0 <= j < len(ids):
+                            ids[i], ids[j] = ids[j], ids[i]
+                    for pos, value in enumerate(ids):
+                        c.execute("UPDATE %s SET sort_order=? WHERE %s=?"
+                                  "%s" % (table, key, where), (pos, value))
             elif action == "rename":
                 name = (body.get("name") or "").strip()
                 if not name:
@@ -4086,32 +4746,32 @@ class Handler(BaseHTTPRequestHandler):
         address = (body.get("address") or "").strip()
         if not address:
             return self.send_error_json(400, "Enter the speaker's address")
-        candidates = [address] if address.startswith("http") else [
-            "http://%s:1400/xml/device_description.xml" % address,
-            "http://%s/description.xml" % address,
-            "http://%s:49152/description.xml" % address,
-            "http://%s:7676/description.xml" % address,
-            "http://%s:9197/dmr" % address,
-            "http://%s:8080/description.xml" % address,
-            "http://%s:55000/description.xml" % address]
-        for url in candidates:
+        if address.startswith("http"):
             try:
-                devices = fetch_description(url)
+                devices = fetch_description(address)
             except Exception:
-                continue
-            if devices:
-                for dev in devices:
-                    remember_device(dev, manual=True)
-                return self.send_json({
-                    "found": len(devices),
-                    "rooms": [d["name"] for d in devices],
-                    "devices": [{"name": d["name"],
-                                 "kind": d.get("kind", "speaker")}
-                                for d in devices]})
+                devices = []
+        else:
+            # Probe the address like a scan of one: unicast SSDP plus
+            # every known speaker/TV description port.
+            devices = probe_host(address.split(":")[0], timeout=1.2)
+        if devices:
+            for dev in devices:
+                remember_device(dev, manual=True)
+            return self.send_json({
+                "found": len(devices),
+                "rooms": [d["name"] for d in devices],
+                "devices": [{"name": d["name"],
+                             "kind": d.get("kind", "speaker")}
+                            for d in devices]})
         return self.send_error_json(
-            404, "No speaker or TV answered at that address. Check the "
-                 "address in your router's device list, that the device "
-                 "is awake, and that it is on the same network.")
+            404, "No speaker or TV answered at %s. We checked DLNA/UPnP "
+                 "discovery and the usual speaker/TV ports (1400, 9197, "
+                 "7676, 8080, 55000, 49152 and more). Check the TV is on "
+                 "(not standby), its DLNA / media-sharing / network "
+                 "remote setting is enabled, and it is on the same "
+                 "network as this server. Some TVs only answer while "
+                 "their media app or screen-sharing is open." % address)
 
     def api_cast_action(self, user, device_id, action, body):
         dev = get_device(device_id)
@@ -4206,6 +4866,16 @@ class Handler(BaseHTTPRequestHandler):
         user = self.require_user()
         if not user:
             return
+        m = re.match(r"^/api/libraries/(\d+)$", path)
+        if m:
+            if not self.require_admin():
+                return
+            status, payload = modify_library(int(m.group(1)), body)
+            if status == 200:
+                audit(user["username"], "library_modified",
+                      "%s -> %s" % (payload["name"], payload["path"]))
+                return self.send_json(payload)
+            return self.send_error_json(status, payload["error"])
         m = re.match(r"^/api/playlists/(\d+)$", path)
         if m:
             pl = self.own_playlist(user, int(m.group(1)))
@@ -4238,11 +4908,11 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             if not self.require_admin():
                 return
-            with _db_lock, db() as c:
-                c.execute("DELETE FROM tracks WHERE library_id=?",
-                          (int(m.group(1)),))
-                c.execute("DELETE FROM libraries WHERE id=?", (int(m.group(1)),))
-            return self.send_json({"ok": True})
+            status, payload = remove_library(int(m.group(1)))
+            if status == 200:
+                audit(user["username"], "library_removed", payload["name"])
+                return self.send_json(payload)
+            return self.send_error_json(status, payload["error"])
         m = re.match(r"^/api/playlists/(\d+)$", path)
         if m:
             pl = self.own_playlist(user, int(m.group(1)))

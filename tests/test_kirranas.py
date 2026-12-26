@@ -619,7 +619,7 @@ class KirraNVRTests(unittest.TestCase):
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"
         self.assertTrue((shipped/"app.py").exists())
         self.assertTrue((shipped/"static"/"index.html").exists())
-        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.7.1")
+        self.assertEqual((shipped/"VERSION").read_text().strip(),"0.7.7")
     def test_kirraplay_bundle_update_path(self):
         # Rasel hub12 26 Dec: reinstall kept pre-fix shell v2 running.
         # Embedded-code bundles pull + force-recreate; data/OIDC kept.
@@ -635,7 +635,7 @@ class KirraNVRTests(unittest.TestCase):
         src=Path(app.__file__).read_text()
         self.assertIn("systemctl enable {bundle_id} && systemctl restart {bundle_id}",src)
         shipped=Path(app.__file__).parent/"apps"/"kirraplaysuite"/"static"/"sw.js"
-        self.assertIn("kirraplay-suite-shell-v12",shipped.read_text())
+        self.assertIn("kirraplay-suite-shell-v18",shipped.read_text())
         compose=app.bundle_compose("kirraplaysuite")
         self.assertIn("./data:/opt/kirraplaysuite-data",compose)
         # hub12 stuck loading rooms: parallel poll, short timeout
@@ -724,7 +724,7 @@ class KirraNVRTests(unittest.TestCase):
             shipped=app.APPS_DIR/"kirraplaysuite"
             (shipped/"static").mkdir(parents=True)
             (shipped/"app.py").write_text("# engine")
-            (shipped/"VERSION").write_text("0.7.1")
+            (shipped/"VERSION").write_text("0.7.7")
             (app.APPS_DIR/"kirraplay").mkdir(parents=True)
             (app.APPS_DIR/"kirraplay"/"docker-compose.yml").write_text("x")
             app.STATE_PATH.write_text(json.dumps({"apps":{
@@ -755,14 +755,14 @@ class KirraNVRTests(unittest.TestCase):
                                  ["kirraplay"])
                 # current backend -> no refresh
                 app._kirraplay_backend_status=lambda bid,timeout=2: {
-                    "version":"0.7.1","yt_dlp":True,"js_runtime":"deno"}
+                    "version":"0.7.7","yt_dlp":True,"js_runtime":"deno"}
                 self.assertEqual(app.ensure_embedded_bundles_current(),[])
                 # stopped backend -> left alone
                 app._kirraplay_backend_status=lambda bid,timeout=2: {}
                 self.assertEqual(app.ensure_embedded_bundles_current(),[])
                 # verify: old then new backend, yt-dlp reported
                 seq=[{"version":"0.5.0"},
-                     {"version":"0.7.1","yt_dlp":True,
+                     {"version":"0.7.7","yt_dlp":True,
                       "js_runtime":"deno"}]
                 app._kirraplay_backend_status=lambda bid,timeout=2: (
                     seq.pop(0) if len(seq)>1 else seq[0])
@@ -773,7 +773,7 @@ class KirraNVRTests(unittest.TestCase):
                 self.assertIn("deno",msg)
                 # verify: yt-dlp missing is a plain warning, not fail
                 app._kirraplay_backend_status=lambda bid,timeout=2: {
-                    "version":"0.7.1","yt_dlp":False,"js_runtime":""}
+                    "version":"0.7.7","yt_dlp":False,"js_runtime":""}
                 ok,msg=app._verify_kirraplay_backend(
                     "kirraplay",wait=1,poll=0.01)
                 self.assertTrue(ok,msg)
@@ -2489,7 +2489,7 @@ class KirraPlaySeparateAppsTests(unittest.TestCase):
             gate = app.gate_app(bid)
             self.assertEqual(gate["sso_path"], "/auth/oidc/login")
         shipped = Path(app.__file__).parent / "apps" / "kirraplaysuite"
-        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.7.1")
+        self.assertEqual((shipped / "VERSION").read_text().strip(), "0.7.7")
         # bundle deps + icons (Rasel hub12 26 Dec: YouTube fetch failed,
         # icons missing — PNGs never shipped in embedded copy)
         for bid in ("kirraplay", "kirramedia", "kirracast", "kirraplaysuite"):
@@ -2508,7 +2508,7 @@ class KirraPlaySeparateAppsTests(unittest.TestCase):
         self.assertNotIn("-192.png", index)
         self.assertIn("icon-suite.svg", index)
         self.assertIn("ytdlp_common_args", (shipped / "app.py").read_text())
-        self.assertIn('VERSION = "0.7.1"', (shipped / "app.py").read_text())
+        self.assertIn('VERSION = "0.7.7"', (shipped / "app.py").read_text())
 
     def test_app_store_status_icons_per_card(self):
         # Every App Store card shows a status icon: running /
