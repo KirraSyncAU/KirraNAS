@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🖨️ Network printers (Rasel 26 Dec): Settings → Printers discovers
+  LAN printers (mDNS IPP/AirPrint) and adds them driverless via CUPS
+  (IPP Everywhere; manual IP for other subnets), test page/default/
+  remove (admin only). Print from File Browser ⋯ menu / selection bar
+  (printer + copies picker; PDF/image/text direct, office via
+  LibreOffice when present). KirraCloud/Nextcloud gets a
+  "🖨️ KirraPrint (drop files to print)" folder — copy a file in and
+  it prints to the default printer, then moves to Printed/ (Failed/
+  + error note). install.sh adds cups/avahi; existing installs
+  install CUPS on first printer add/print.
 - Bundle update backend + yt-dlp verification (Rasel hub12 26 Dec:
   curl updated KirraPlay UI, old backend kept answering YouTube
   fetch with 404 "Not found"): embedded-bundle fingerprint (v3)

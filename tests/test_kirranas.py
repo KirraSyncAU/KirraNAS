@@ -2404,3 +2404,42 @@ class KirraPlaySeparateAppsTests(unittest.TestCase):
         self.assertGreaterEqual(src.count("class='statusicon'"), 2)
         self.assertIn("app_status_icon(_inst,_run)", src)
         self.assertIn("app_status_icon(rec.get", src)
+
+class PrinterTests(unittest.TestCase):
+    def test_avahi_parse_and_name(self):
+        txt = ("=;eth0;IPv4;Office\\032Printer;_ipp._tcp;local;"
+               "printer.local;192.168.11.50;631;"
+               '"rp=ipp/print" "ty=HP LaserJet"\n'
+               "=;eth0;IPv4;Office\\032Printer;_ipps._tcp;local;"
+               "printer.local;192.168.11.50;443;\"rp=ipp/print\"\n"
+               "+;eth0;IPv4;ignored;_ipp._tcp;local\n")
+        found = app._parse_avahi_printers(txt)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0]["name"], "Office Printer")
+        self.assertIn("ipp://192.168.11.50:631/ipp/print",
+                      [f["uri"] for f in found])
+        self.assertEqual(app._printer_name("Office Printer!"), "Office-Printer")
+        self.assertEqual(app._printer_name(""), "Printer")
+
+    def test_printer_ui_and_routes_wired(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("🖨️ Printers", "printerDiscover", "printFiles",
+                    "data-a=print", "fmBBPrint", "/api/printers",
+                    "KirraPrint (drop files to print)",
+                    "ensure_print_queue_watcher", "-m\", \"everywhere\""):
+            self.assertIn(tok, src, tok)
+        install = (Path(app.__file__).parent / "install.sh").read_text()
+        self.assertIn("cups cups-client avahi-utils", install)
+
+    def test_print_rejects_bad_file_and_nonadmin_add(self):
+        old = app.DEMO
+        try:
+            app.DEMO = False
+            r = app.printer_action({"action": ["add"], "host": ["10.0.0.9"]},
+                                   role="user")
+            self.assertFalse(r["ok"])
+            self.assertIn("admin only", r["error"])
+            r = app.print_file("/srv/does-not-exist-xyz.pdf")
+            self.assertFalse(r["ok"])
+        finally:
+            app.DEMO = old

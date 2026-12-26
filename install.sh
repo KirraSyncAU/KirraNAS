@@ -179,7 +179,7 @@ case "$PKG" in
     export DEBIAN_FRONTEND=noninteractive
     run apt-get update -qq
     # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar samba samba-ad-dc krb5-user winbind ldb-tools nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs e2fsprogs exfatprogs f2fs-tools hdparm mdadm lvm2 cryptsetup-bin nvme-cli quota util-linux acl libpam0g keepassxc rclone python3-cryptography ffmpeg fonts-dejavu-core $EXTRA_PKGS ;;
+    run apt-get install -y -qq python3 ca-certificates curl tar samba samba-ad-dc krb5-user winbind ldb-tools nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs e2fsprogs exfatprogs f2fs-tools hdparm mdadm lvm2 cryptsetup-bin nvme-cli quota util-linux acl libpam0g keepassxc rclone python3-cryptography ffmpeg fonts-dejavu-core cups cups-client avahi-utils avahi-daemon $EXTRA_PKGS ;;
   dnf)
     # shellcheck disable=SC2086
     run dnf install -y -q python3 ca-certificates curl tar ffmpeg $EXTRA_PKGS ;;

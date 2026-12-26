@@ -2845,6 +2845,380 @@ def ssh_action(form, role="user"):
            "SSH is OFF and will stay off at boot. Portal, shares and apps are unaffected.")
     return {"ok": True, "message": msg, "status": ssh_status()}
 
+# ---- network printers (CUPS + driverless IPP) ----
+# Rasel 26 Dec 2026: "NAS print can we discover and add network
+# printers, so user can print document from file browser and
+# nextcloud?" Printer *management* (fleet/network) stays for the
+# future network project; the NAS side is: discover LAN printers
+# (mDNS _ipp/_ipps + manual address), add them driverless
+# (IPP Everywhere, no vendor driver), print from File Browser
+# (⋯ / selection bar), and a KirraPrint drop folder that appears
+# in KirraCloud/Nextcloud — copy a file into it and it prints to
+# the default printer, then moves to Printed/ (or Failed/).
+PRINT_EXTS = {"pdf", "txt", "md", "log", "jpg", "jpeg", "png", "gif",
+              "bmp", "tif", "tiff", "webp", "ps", "eps"}
+PRINT_OFFICE_EXTS = {"doc", "docx", "odt", "rtf", "xls", "xlsx", "ods",
+                     "csv", "ppt", "pptx", "odp"}
+
+def print_queue_dir():
+    """Drop folder shared with Nextcloud (under /srv so the existing
+    KirraCloud /mnt/srv mount sees it; falls back to portal dir)."""
+    base = Path("/srv/KirraPrint")
+    try:
+        if not DEMO:
+            base.mkdir(parents=True, exist_ok=True)
+            (base / "Printed").mkdir(exist_ok=True)
+            (base / "Failed").mkdir(exist_ok=True)
+        return base
+    except Exception:
+        base = ROOT / "KirraPrint"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            (base / "Printed").mkdir(exist_ok=True)
+            (base / "Failed").mkdir(exist_ok=True)
+        except Exception:
+            pass
+        return base
+
+def _cups(*args, timeout=30):
+    return subprocess.run(list(args), capture_output=True, text=True,
+                          timeout=timeout)
+
+def printers_status():
+    if DEMO:
+        return {"installed": True, "running": True, "demo": True,
+                "default": "Office-Printer",
+                "printers": [{"name": "Office-Printer", "state": "idle",
+                              "uri": "ipp://192.168.11.50/ipp/print",
+                              "default": True, "accepting": True}],
+                "queue_dir": "/srv/KirraPrint"}
+    installed = bool(shutil.which("lpstat") and shutil.which("lpadmin"))
+    printers, default = [], ""
+    if installed:
+        r = _cups("lpstat", "-d")
+        m = re.search(r":\s*(\S+)", r.stdout or "")
+        if m and "no system default" not in (r.stdout or ""):
+            default = m.group(1)
+        r = _cups("lpstat", "-p")
+        states = {}
+        for line in (r.stdout or "").splitlines():
+            m = re.match(r"printer\s+(\S+)\s+(.*)", line)
+            if m:
+                states[m.group(1)] = m.group(2).strip()
+        r = _cups("lpstat", "-v")
+        for line in (r.stdout or "").splitlines():
+            m = re.match(r"device for\s+(\S+):\s*(\S+)", line)
+            if m:
+                printers.append({"name": m.group(1), "uri": m.group(2),
+                                 "state": states.get(m.group(1), ""),
+                                 "default": m.group(1) == default,
+                                 "accepting": "disabled" not in
+                                 states.get(m.group(1), "")})
+    running = False
+    if installed:
+        running = subprocess.run(["systemctl", "is-active", "cups"],
+                                 capture_output=True, text=True,
+                                 timeout=10).stdout.strip() == "active"
+    return {"installed": installed, "running": running,
+            "default": default, "printers": printers,
+            "queue_dir": str(print_queue_dir())}
+
+def _parse_avahi_printers(text):
+    """Parse `avahi-browse -rtp _ipp._tcp` (+ _ipps) resolved lines:
+    =;iface;proto;name;type;domain;host;address;port;txt"""
+    found = {}
+    for line in (text or "").splitlines():
+        parts = line.split(";")
+        if len(parts) < 9 or parts[0] != "=":
+            continue
+        name = parts[3].replace("\\032", " ").strip()
+        host, addr, port = parts[6], parts[7], parts[8]
+        txt = parts[9] if len(parts) > 9 else ""
+        rp = re.search(r'"rp=([^"]*)"', txt)
+        path = (rp.group(1) if rp else "ipp/print").strip("/")
+        scheme = "ipps" if "_ipps" in parts[4] else "ipp"
+        target = addr or host
+        if not target:
+            continue
+        uri = f"{scheme}://{target}:{port}/{path}"
+        found[uri] = {"name": name or target, "host": target,
+                      "port": int(port) if port.isdigit() else 631,
+                      "uri": uri}
+    return sorted(found.values(), key=lambda x: x["name"].lower())
+
+def discover_printers():
+    """mDNS discovery (AirPrint/IPP printers announce _ipp._tcp).
+    Honest empty result + manual-address path when nothing answers
+    (different subnet/VLAN blocks mDNS — add by IP instead)."""
+    if DEMO:
+        return {"ok": True, "found": [
+            {"name": "Office Printer", "host": "192.168.11.50",
+             "port": 631, "uri": "ipp://192.168.11.50:631/ipp/print"}]}
+    if not shutil.which("avahi-browse"):
+        return {"ok": False, "found": [],
+                "error": "Discovery needs avahi-utils (install printing "
+                         "support first) — or add the printer by its "
+                         "IP address below."}
+    found = {}
+    for svc in ("_ipp._tcp", "_ipps._tcp", "_printer._tcp"):
+        try:
+            r = subprocess.run(["avahi-browse", "-rtp", svc],
+                               capture_output=True, text=True, timeout=20)
+            for p in _parse_avahi_printers(r.stdout):
+                if svc == "_printer._tcp":
+                    p = {**p, "uri": f"ipp://{p['host']}:631/ipp/print"}
+                found[p["uri"]] = p
+        except Exception:
+            pass
+    return {"ok": True, "found": sorted(found.values(),
+                                        key=lambda x: x["name"].lower())}
+
+def _printer_name(raw, fallback="Printer"):
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", (raw or "").strip()).strip("-")
+    return (name or fallback)[:64]
+
+def _ensure_cups():
+    if shutil.which("lpadmin") and shutil.which("lp"):
+        subprocess.run(["systemctl", "enable", "--now", "cups"],
+                       capture_output=True, text=True, timeout=60)
+        return True, ""
+    r = subprocess.run(["apt-get", "update", "-qq"],
+                       capture_output=True, text=True, timeout=600)
+    r = subprocess.run(["apt-get", "install", "-y", "-qq", "cups",
+                        "cups-client", "avahi-utils"],
+                       capture_output=True, text=True, timeout=900,
+                       env={**os.environ,
+                            "DEBIAN_FRONTEND": "noninteractive"})
+    if not (shutil.which("lpadmin") and shutil.which("lp")):
+        return False, ("Could not install CUPS printing support: "
+                       + (r.stderr or r.stdout or "")[-300:])
+    subprocess.run(["systemctl", "enable", "--now", "cups"],
+                   capture_output=True, text=True, timeout=60)
+    return True, ""
+
+def print_file(path, printer="", copies=1, user=""):
+    """Print one NAS file via CUPS. PDF/image/text go direct; office
+    documents convert to PDF with LibreOffice when present, else a
+    plain error (open in KirraOffice and print from there / export
+    PDF first). Original file is never modified."""
+    target = _safe_path(str(path))
+    if target is None or not target.is_file():
+        return {"ok": False, "error": "file not found"}
+    ext = target.suffix.lower().lstrip(".")
+    if ext not in PRINT_EXTS and ext not in PRINT_OFFICE_EXTS:
+        return {"ok": False,
+                "error": f".{ext or '?'} files cannot be printed — "
+                         "PDF, images, text and office documents can."}
+    if DEMO:
+        return {"ok": True, "message": f"DEMO: {target.name} sent to "
+                                       f"{printer or 'default printer'}"}
+    ok, err = _ensure_cups()
+    if not ok:
+        return {"ok": False, "error": err}
+    st = printers_status()
+    if not st["printers"]:
+        return {"ok": False, "error": "No printer added yet — Settings "
+                                      "→ 🖨️ Printers: Discover, then Add."}
+    if printer and printer not in [p["name"] for p in st["printers"]]:
+        return {"ok": False, "error": f"printer {printer} not found"}
+    copies = max(1, min(99, int(copies or 1)))
+    send, tmpdir = target, None
+    if ext in PRINT_OFFICE_EXTS:
+        soffice = shutil.which("soffice") or shutil.which("libreoffice")
+        if not soffice:
+            return {"ok": False,
+                    "error": "Office documents need LibreOffice on the "
+                             "NAS to convert for printing (not installed). "
+                             "Open it in KirraOffice and print/export PDF "
+                             "from there, then print the PDF."}
+        import tempfile
+        tmpdir = tempfile.mkdtemp(prefix="kirraprint-")
+        r = subprocess.run([soffice, "--headless", "--convert-to", "pdf",
+                            "--outdir", tmpdir, str(target)],
+                           capture_output=True, text=True, timeout=300)
+        pdf = Path(tmpdir) / (target.stem + ".pdf")
+        if r.returncode != 0 or not pdf.exists():
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return {"ok": False, "error": "Could not convert document "
+                                          "to PDF for printing: "
+                                          + (r.stderr or "")[-200:]}
+        send = pdf
+    args = ["lp", "-n", str(copies), "-t", target.name]
+    if printer:
+        args += ["-d", printer]
+    if user:
+        args += ["-U", user]
+    args.append(str(send))
+    r = _cups(*args, timeout=120)
+    if tmpdir:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    if r.returncode != 0:
+        return {"ok": False, "error": "Print failed: "
+                                      + (r.stderr or r.stdout or "")[-300:]}
+    audit("print.file", f"{target} -> {printer or 'default'} x{copies}")
+    return {"ok": True, "message": f"🖨️ {target.name} sent to "
+                                   f"{printer or st['default'] or 'printer'}"
+                                   f" ({copies} cop{'y' if copies == 1 else 'ies'})"}
+
+def printer_action(form, role="user", user=""):
+    action = form.get("action", [""])[0]
+    if action == "discover":
+        return discover_printers()
+    if action == "print":
+        return print_file(form.get("path", [""])[0],
+                          form.get("printer", [""])[0].strip(),
+                          form.get("copies", ["1"])[0] or 1, user=user)
+    if not DEMO and role != "admin":
+        return {"ok": False,
+                "error": "Adding/removing printers is admin only"}
+    if DEMO:
+        return {"ok": True, "message": f"Printer {action} (demo — "
+                                       "nothing changed)",
+                "status": printers_status()}
+    if action == "install":
+        ok, err = _ensure_cups()
+        return {"ok": ok, "error": err,
+                "message": "Printing support installed (CUPS)." if ok else "",
+                "status": printers_status()}
+    if action == "add":
+        uri = form.get("uri", [""])[0].strip()
+        host = form.get("host", [""])[0].strip()
+        if not uri and host:
+            if not re.match(r"^[A-Za-z0-9._-]+$", host):
+                return {"ok": False, "error": "invalid printer address"}
+            uri = f"ipp://{host}:631/ipp/print"
+        if not re.match(r"^ipps?://[A-Za-z0-9._-]+(:\d+)?/[\w./-]*$", uri):
+            return {"ok": False, "error": "invalid printer URI — use "
+                                          "Discover, or enter the "
+                                          "printer IP/hostname"}
+        ok, err = _ensure_cups()
+        if not ok:
+            return {"ok": False, "error": err}
+        name = _printer_name(form.get("name", [""])[0],
+                             _printer_name(host or "Printer"))
+        # Driverless IPP Everywhere first; raw queue fallback for
+        # older printers that do not speak IPP Everywhere.
+        r = _cups("lpadmin", "-p", name, "-E", "-v", uri, "-m", "everywhere",
+                  timeout=120)
+        if r.returncode != 0:
+            r = _cups("lpadmin", "-p", name, "-E", "-v", uri, timeout=120)
+        if r.returncode != 0:
+            return {"ok": False, "error": "Could not add printer: "
+                                          + (r.stderr or r.stdout or "")[-300:]}
+        _cups("cupsenable", name); _cups("cupsaccept", name)
+        if not printers_status()["default"]:
+            _cups("lpadmin", "-d", name)
+        audit("printer.add", f"{name} {uri}")
+        return {"ok": True, "message": f"🖨️ Printer {name} added.",
+                "status": printers_status()}
+    name = _printer_name(form.get("name", [""])[0], "")
+    if not name:
+        return {"ok": False, "error": "printer name required"}
+    if action == "remove":
+        r = _cups("lpadmin", "-x", name)
+        audit("printer.remove", name)
+        return {"ok": r.returncode == 0,
+                "message": f"Printer {name} removed." if r.returncode == 0 else "",
+                "error": (r.stderr or "")[-200:] if r.returncode else "",
+                "status": printers_status()}
+    if action == "default":
+        r = _cups("lpadmin", "-d", name)
+        audit("printer.default", name)
+        return {"ok": r.returncode == 0,
+                "message": f"{name} is now the default printer."
+                           if r.returncode == 0 else "",
+                "error": (r.stderr or "")[-200:] if r.returncode else "",
+                "status": printers_status()}
+    if action == "test":
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".txt",
+                                         delete=False) as fh:
+            fh.write("KirraNAS test page\n"
+                     "===================\n"
+                     f"Printer: {name}\n"
+                     "If you can read this, printing from KirraNAS "
+                     "(File Browser + Nextcloud KirraPrint folder) "
+                     "works.\n")
+            tmp = fh.name
+        r = _cups("lp", "-d", name, "-t", "KirraNAS test page", tmp,
+                  timeout=60)
+        Path(tmp).unlink(missing_ok=True)
+        audit("printer.test", name)
+        return {"ok": r.returncode == 0,
+                "message": f"Test page sent to {name}."
+                           if r.returncode == 0 else "",
+                "error": (r.stderr or r.stdout or "")[-200:]
+                         if r.returncode else "",
+                "status": printers_status()}
+    return {"ok": False, "error": "unknown printer action"}
+
+def print_queue_scan_once():
+    """Nextcloud path: files copied into the KirraPrint folder print
+    to the default printer, then move to Printed/ (Failed/ on error,
+    with a .error.txt note). Returns count handled."""
+    if DEMO:
+        return 0
+    qdir = print_queue_dir()
+    handled = 0
+    try:
+        entries = [p for p in qdir.iterdir()
+                   if p.is_file() and not p.name.startswith(".")]
+    except Exception:
+        return 0
+    for p in sorted(entries):
+        try:
+            if time.time() - p.stat().st_mtime < 5:
+                continue  # still uploading/copying
+        except Exception:
+            continue
+        # _safe_path only allows FILE_ROOTS; queue may be under ROOT.
+        res = print_file(str(p)) if str(p).startswith("/srv/") else \
+            _print_queue_file(p)
+        dest_dir = qdir / ("Printed" if res.get("ok") else "Failed")
+        dest = dest_dir / p.name
+        if dest.exists():
+            dest = dest_dir / (p.stem + "-" +
+                               time.strftime("%H%M%S") + p.suffix)
+        try:
+            shutil.move(str(p), str(dest))
+            if not res.get("ok"):
+                (dest_dir / (dest.name + ".error.txt")).write_text(
+                    res.get("error", "print failed") + "\n")
+        except Exception:
+            pass
+        handled += 1
+    return handled
+
+def _print_queue_file(p):
+    """print_file for a queue file outside FILE_ROOTS (portal dir)."""
+    ext = p.suffix.lower().lstrip(".")
+    if ext not in PRINT_EXTS and ext not in PRINT_OFFICE_EXTS:
+        return {"ok": False, "error": f".{ext} cannot be printed"}
+    ok, err = _ensure_cups()
+    if not ok:
+        return {"ok": False, "error": err}
+    if not printers_status()["printers"]:
+        return {"ok": False, "error": "no printer added yet"}
+    r = _cups("lp", "-t", p.name, str(p), timeout=120)
+    return {"ok": r.returncode == 0,
+            "error": (r.stderr or r.stdout or "")[-300:]
+                     if r.returncode else ""}
+
+def ensure_print_queue_watcher():
+    if DEMO:
+        return None
+    def _run():
+        while True:
+            try:
+                print_queue_scan_once()
+            except Exception:
+                pass
+            time.sleep(15)
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    return t
+
+
 def services_list():
     if DEMO:
         return [{"name": n, "state": "active", "sub": "running", "health": "green",
@@ -6922,6 +7296,9 @@ def configure_kirracloud():
         "local","null::null","-c","datadir=/mnt/srv")
     occ("files_external:create","KirraNAS Mounts",
         "local","null::null","-c","datadir=/mnt/mnt")
+    print_queue_dir()  # /srv/KirraPrint drop folder (prints on copy)
+    occ("files_external:create","🖨️ KirraPrint (drop files to print)",
+        "local","null::null","-c","datadir=/mnt/srv/KirraPrint")
     occ("app:install","twofactor_totp")
     occ("app:enable","twofactor_totp")
     occ("app:install","user_oidc")
@@ -7007,6 +7384,9 @@ def configure_kirracloud_native():
         "local","null::null","-c","datadir=/srv")
     occ("files_external:create","KirraNAS Mounts",
         "local","null::null","-c","datadir=/mnt")
+    print_queue_dir()
+    occ("files_external:create","🖨️ KirraPrint (drop files to print)",
+        "local","null::null","-c","datadir=/srv/KirraPrint")
     occ("app:install","user_oidc"); occ("app:enable","user_oidc")
     if oidc:
         occ("user_oidc:provider","KirraNAS","--clientid=kirranas-nextcloud",
@@ -9876,6 +10256,17 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p><button type=button onclick="sshHarden()">Apply SSH hardening</button></p>
 <div id=sshMsg></div>
 
+<h3>🖨️ Printers</h3>
+<p class=muted>Discover network printers on your LAN and add them driverless (IPP Everywhere / AirPrint — no vendor drivers). Then print from <b>File Browser</b> (⋯ menu or select files → 🖨️ Print), or in <b>KirraCloud/Nextcloud</b> copy a file into the <b>🖨️ KirraPrint</b> folder — it prints to the default printer and moves to Printed. Adding/removing printers is <b>admin only</b>; everyone can print. Printer on another subnet/VLAN? Discovery cannot see it — add it by IP address.</p>
+<div id=printerBox><p class=muted>Loading printers…</p></div>
+<p><button type=button onclick="printerDiscover()">🔍 Discover printers</button>
+<button type=button onclick="printerLoad()">Refresh</button></p>
+<div id=printerFound></div>
+<p><label>Add by address <input id=printerHost size=28 placeholder="Printer IP or hostname e.g. 192.168.11.50"></label>
+<label>Name <input id=printerName size=20 placeholder="e.g. Office"></label>
+<button type=button onclick="printerAddManual()">Add printer</button></p>
+<div id=printerMsg></div>
+
 <h3>🌐 Remote Access wizard</h3>
 <p class=muted>Reach this NAS safely from anywhere — for every user once an admin sets it up. Recommended order: <b>1 Tailscale</b> (private, no open ports) → <b>2 Cloudflare Tunnel</b> (your own hostname) → <b>3 Real SSL</b>. Port forwarding is last resort.</p>
 <p class=muted>📖 <a href="https://github.com/KirraSyncAU/KirraNAS/blob/main/docs/REMOTE-ACCESS.md" target=_blank style="color:#e8b64c">Remote Access user guide ↗</a> — step-by-step for Tailscale, Cloudflare Tunnel, real SSL, DDNS warning and troubleshooting. Status below is visible to all signed-in users; install/connect/certificate changes are <b>admin only</b>.</p>
@@ -10370,7 +10761,7 @@ if(q('#dockerInfo'))initDocker(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#raBox'))raLoad();
-if(q('#settingsForm')){q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};sshLoad();}}
+if(q('#settingsForm')){q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};sshLoad();printerLoad();}}
 
 const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
 
@@ -10483,6 +10874,58 @@ async function sshHarden(){const m=document.querySelector('#sshMsg');
  if(m)m.textContent='Applying…';
  const r=await post('/api/ssh',{action:'harden',permit_root_login:root,password_authentication:pw});
  if(m)m.textContent=r.message||r.error||'';sshLoad();}
+
+async function printerLoad(){const b=document.querySelector('#printerBox');if(!b)return;
+ try{const s=await(await fetch('/api/printers')).json();
+  if(!s.installed){b.innerHTML='<p>Printing support (CUPS) is not installed yet. <button type=button onclick="printerAct(\'install\')">Install printing support</button></p>';return;}
+  b.innerHTML='<p>CUPS: <b>'+(s.running?'🟢 running':'🔴 stopped')+'</b> · Nextcloud print folder: <code>'+escHtml(s.queue_dir||'')+'</code></p>'
+   +(s.printers.length?s.printers.map(p=>'<p>🖨️ <b>'+escHtml(p.name)+'</b>'+(p.default?' ⭐ default':'')+' <span class=muted>'+escHtml(p.uri||'')+' · '+escHtml(p.state||'')+'</span> '
+     +'<button type=button class=ghost onclick="printerAct(\'test\',\''+escHtml(p.name)+'\')">Test page</button> '
+     +(p.default?'':'<button type=button class=ghost onclick="printerAct(\'default\',\''+escHtml(p.name)+'\')">Make default</button> ')
+     +'<button type=button class=ghost onclick="printerRemove(\''+escHtml(p.name)+'\')">Remove</button></p>').join('')
+    :'<p class=muted>No printers added yet — Discover, then Add.</p>');
+ }catch(e){b.innerHTML='<p class=muted>Could not load printers.</p>';}}
+async function printerAct(action,name){const m=document.querySelector('#printerMsg');
+ if(m)m.textContent='Working…';
+ const r=await post('/api/printers',{action,name:name||''});
+ if(m)m.textContent=r.message||r.error||'';printerLoad();}
+async function printerRemove(name){if(!await kirraConfirm('Remove printer '+name+'?','Documents will no longer print to it from KirraNAS or the Nextcloud KirraPrint folder. The printer itself is untouched.','Remove printer',true,'🖨️'))return;
+ printerAct('remove',name);}
+async function printerDiscover(){const f=document.querySelector('#printerFound'),m=document.querySelector('#printerMsg');
+ if(f)f.innerHTML='<p class=muted>Scanning the LAN for printers (mDNS)…</p>';
+ const r=await post('/api/printers',{action:'discover'});
+ if(!r.ok){if(f)f.innerHTML='';if(m)m.textContent=r.error||'Discovery failed';return;}
+ if(!r.found.length){if(f)f.innerHTML='<p class=muted>No printers found on this network. Check the printer is on and on the same LAN, or add it by IP address below.</p>';return;}
+ window._printerFound=r.found;
+ if(f)f.innerHTML=r.found.map((p,i)=>'<p>🖨️ <b>'+escHtml(p.name)+'</b> <span class=muted>'+escHtml(p.host)+'</span> <button type=button onclick="printerAddFound('+i+')">Add</button></p>').join('');}
+async function printerAddFound(i){const p=(window._printerFound||[])[i];if(!p)return;
+ const m=document.querySelector('#printerMsg');if(m)m.textContent='Adding '+p.name+'…';
+ const r=await post('/api/printers',{action:'add',uri:p.uri,name:p.name,host:p.host});
+ if(m)m.textContent=r.message||r.error||'';printerLoad();}
+async function printerAddManual(){const h=document.querySelector('#printerHost').value.trim(),
+ n=document.querySelector('#printerName').value.trim(),m=document.querySelector('#printerMsg');
+ if(!h){if(m)m.textContent='Enter the printer IP address or hostname first.';return;}
+ if(m)m.textContent='Adding printer…';
+ const r=await post('/api/printers',{action:'add',host:h,name:n});
+ if(m)m.textContent=r.message||r.error||'';printerLoad();}
+async function printFiles(paths){paths=paths.filter(Boolean);if(!paths.length)return;
+ let printers=[];
+ try{const s=await(await fetch('/api/printers')).json();printers=s.printers||[];}catch(e){}
+ if(!printers.length){await kirraConfirm('No printer added yet','Add one first: Settings → 🖨️ Printers → Discover → Add. Then print from here, or copy files into the KirraPrint folder in Nextcloud.','OK',false,'🖨️');return;}
+ const win=makeWin('print-'+Date.now(),'🖨️ Print',480,380);focusWin(win.id);
+ const body=win.querySelector('.winbody');
+ body.innerHTML='<p><b>'+paths.length+' file(s)</b></p><p class=muted>'+paths.map(x=>escHtml(x.split('/').pop())).join('<br>')+'</p>'
+  +'<p><label>Printer<br><select id=prSel>'+printers.map(p=>'<option value="'+escHtml(p.name)+'"'+(p.default?' selected':'')+'>'+escHtml(p.name)+(p.default?' ⭐':'')+'</option>').join('')+'</select></label></p>'
+  +'<p><label>Copies <input id=prCopies type=number min=1 max=99 value=1 style="width:70px"></label></p>'
+  +'<p><button id=prGo>🖨️ Print</button></p><div id=prMsg></div>';
+ body.querySelector('#prGo').onclick=async()=>{
+  const msg=body.querySelector('#prMsg');msg.textContent='Sending to printer…';
+  const printer=body.querySelector('#prSel').value,copies=body.querySelector('#prCopies').value||1;
+  const out=[];
+  for(const path of paths){const r=await post('/api/printers',{action:'print',path,printer,copies});
+   out.push((r.ok?'✅ ':'❌ ')+(r.message||r.error||path));}
+  msg.innerHTML=out.map(escHtml).join('<br>');};}
+window.printFiles=printFiles;
 async function initServices(root){const q=s=>root.querySelector(s);let all=[];
  async function load(){q('#svcMsg').textContent='Loading services…';
   all=await(await fetch('/api/services')).json();render();
@@ -11141,11 +11584,13 @@ async function initFiles(root){
     +'<button id=fmBBOpen>🪟 Open in KirraNAS</button>'
     +'<button class=ghost id=fmBBTab>↗ Open in new tab</button>'
     +(one&&!one.dir?'<a class=ghost href="/api/files/download?path='+encodeURIComponent(one.full)+'">⬇ Download</a>':'')
+    +(items.some(i=>!i.dir)?'<button class=ghost id=fmBBPrint>🖨️ Print</button>':'')
     +(one?'<button class=ghost id=fmBBRen>✏️ Rename</button>':'')
     +'<button class=ghost id=fmBBDel>🗑️ Delete</button>'
     +'<button class=ghost id=fmBBClear>Clear</button></div>';
    bar.querySelector('#fmBBOpen').onclick=()=>items.forEach(i=>openInKirraNAS(i.full,i.dir));
    bar.querySelector('#fmBBTab').onclick=()=>items.forEach(i=>openNewTab(i.full,i.dir));
+   if(bar.querySelector('#fmBBPrint'))bar.querySelector('#fmBBPrint').onclick=()=>printFiles(items.filter(i=>!i.dir).map(i=>i.full));
    if(one)bar.querySelector('#fmBBRen').onclick=()=>renameItem(one.full);
    bar.querySelector('#fmBBDel').onclick=()=>deleteItems(items.map(i=>i.full));
    bar.querySelector('#fmBBClear').onclick=()=>go(cur);}
@@ -11158,6 +11603,7 @@ async function initFiles(root){
       +'<button data-a=dl>⬇ Download</button>')
     +(MEDIA.includes(extOf(full))?'<button data-a=photo>📷 KirraPhotos viewer</button>':'')
     +(OFFICE.includes(extOf(full))?'<button data-a=office>📘 KirraOffice</button>':'')
+    +(isDir?'':'<button data-a=print>🖨️ Print…</button>')
     +'<button data-a=ren>✏️ Rename</button><button data-a=sel>☑ Select</button>'
     +'<button data-a=del>🗑️ Delete</button>';
    document.body.appendChild(m);
@@ -11170,6 +11616,7 @@ async function initFiles(root){
     else if(a==='dl')location.href='/api/files/download?path='+encodeURIComponent(full);
     else if(a==='photo')openPhotoViewer(full,mediaList);
     else if(a==='office')openOffice(full);
+    else if(a==='print')printFiles([full]);
     else if(a==='ren')renameItem(full);
     else if(a==='del')deleteItems([full]);
     else if(a==='sel'){sel.add(full);syncSel();}});}
@@ -12424,6 +12871,8 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(services_list())
         elif path == "/api/ssh":
             self.send_json(ssh_status())
+        elif path == "/api/printers":
+            self.send_json(printers_status())
         elif path == "/api/cron":
             self.send_json(cron_list())
         elif path == "/api/docker":
@@ -12758,6 +13207,9 @@ management, and NAS mounts are not visible to those users.</p>
         if path == "/api/ssh":
             sess=self.session() or {}
             return self.send_json(ssh_action(form, role="admin" if DEMO else sess.get("role","user")))
+        if path == "/api/printers":
+            sess=self.session() or {}
+            return self.send_json(printer_action(form, role="admin" if DEMO else sess.get("role","user"), user=sess.get("username","")))
         if path == "/api/services":
             sess=self.session() or {}
             if not DEMO and sess.get("role")!="admin":
@@ -12916,6 +13368,7 @@ def main():
         # background, data/OIDC preserved — no manual reinstall.
         ensure_embedded_bundles_current()
         ensure_kirracloud_configured()
+        ensure_print_queue_watcher()
     def _sampler():
         while True:
             try: overview()
