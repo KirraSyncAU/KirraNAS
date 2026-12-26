@@ -600,7 +600,6 @@ def app_action(app_id, action):
             "message":"PikiStudio is built into KirraNAS and always running with the portal — there is no separate service to start or stop. Open it from Installed Apps.",
             "log":[]}
         return {"ok":True,"job":job_id,"message":JOBS[job_id]["message"]}
-    if NAS_ONLY: return nas_only_error()
     if action not in ("start","stop","restart"):
         return {"ok": False, "error": "unknown action"}
     if app_id in PANEL_SERVICES:
@@ -609,6 +608,30 @@ def app_action(app_id, action):
     if not app:
         return {"ok": False, "error": "unknown app"}
     s = state(); rec = s.setdefault("apps", {}).setdefault(app_id, {})
+    if rec.get("mode")=="native" or (APPS_DIR/app_id/"native"/"installed.json").exists():
+        # Native systemd app (bundle or catalog): start/stop the unit.
+        job_id=secrets.token_hex(6); verb={"start":"Starting","stop":"Stopping","restart":"Restarting"}[action]
+        JOBS[job_id]={"id":job_id,"kind":"app."+action,"name":app["name"],"app_id":app_id,
+                      "action":action,"pct":10,"stage":f"{verb} {app['name']} (native)…",
+                      "done":False,"ok":None,"message":"","log":[],"containers":[],
+                      "started":time.time(),"label":f"{verb} {app['name']} (native)"}
+        def _run_native():
+            audit("app."+action,app_id+" (native)")
+            if DEMO:
+                rec["running"]=(action!="stop"); rec["installed"]=True; save_state(state())
+                _job_update(job_id,pct=100,done=True,ok=True,stage="Done",
+                            message=f"{app['name']} native service {action}ed (demo).")
+                return
+            r=subprocess.run(["systemctl",action,app_id],capture_output=True,text=True,timeout=120)
+            ok=r.returncode==0
+            if ok:
+                rec["running"]=(action!="stop"); rec["installed"]=True; rec["mode"]="native"; save_state(state())
+            _job_update(job_id,pct=100,done=True,ok=ok,stage="Done" if ok else "Failed",
+                        message=(f"{app['name']} native service {action}ed." if ok
+                                 else f"systemctl {action} {app_id} failed: {(r.stderr or r.stdout).strip()[:300]}"),
+                        log=[(r.stdout+r.stderr).strip()[-500:]] if (r.stdout or r.stderr) else [])
+        threading.Thread(target=_run_native,daemon=True).start()
+        return {"ok":True,"job":job_id,"message":f"{verb} {app['name']} (native)…"}
     compose = Path(rec.get("compose") or (APPS_DIR / app_id / "docker-compose.yml"))
     verb={"start":"Starting","stop":"Stopping","restart":"Restarting"}[action]
     job_id = secrets.token_hex(6)
@@ -6975,7 +6998,19 @@ NATIVE_SUPPORT={
  "kirraencode":{"status":"available","note":"Native Python + ffmpeg systemd service; works on 32-bit (encoding slower)."},
  "kirrabackup":{"status":"available","note":"Native Python + rclone systemd service; works on 32-bit."},
  "kirrawatch":{"status":"available","note":"Native Python systemd service; works on 32-bit."},
- "pikistudio":{"status":"builtin","note":"Built into KirraNAS — zero setup, no Docker, works on 32-bit. Render engine built in by default; native/Docker service optional."}}
+ "pikistudio":{"status":"builtin","note":"Built into KirraNAS — zero setup, no Docker, works on 32-bit. Render engine built in by default; native/Docker service optional."},
+ # Catalog (Other apps) native — Rasel 27 Dec 2026: other apps must
+ # offer native beside Docker too, e.g. MeTube.
+ "metube":{"status":"available","note":"Native Python + yt-dlp/ffmpeg systemd service (upstream MeTube, credited); downloads to the app data folder. 64-bit (UI build needs Node 22)."},
+ "filebrowser":{"status":"available","note":"Native single-binary systemd service; works on 32-bit."},
+ "syncthing":{"status":"available","note":"Native apt package systemd service; works on 32-bit."},
+ "qbittorrent":{"status":"available","note":"Native qbittorrent-nox systemd service; works on 32-bit."},
+ "gitea":{"status":"available","note":"Native single-binary systemd service; amd64/arm64 (upstream also ships 32-bit)."},
+ "uptimekuma":{"status":"available","note":"Native Node systemd service; 64-bit."},
+ "vaultwarden":{"status":"available","note":"Native systemd via upstream apt package where available (amd64/arm64); no 32-bit upstream build."},
+ "grafana":{"status":"available","note":"Native apt package systemd service (Grafana repo); amd64/arm64."},
+ "photoprism":{"status":"available","note":"Native PhotoPrism binary systemd; amd64/arm64 — upstream has no 32-bit build."},
+ "nextcloud":{"status":"available","note":"Native Nextcloud (PHP+web server) systemd; works on 32-bit."}}
 def install_modes(bundle_id):
     """{'docker':bool,'native':'available|planned|docker-only|builtin','note':str}"""
     if bundle_id=="pikistudio":
@@ -8208,6 +8243,54 @@ for _bid,(_mode,_port,_https) in KIRRAPLAY_APPS.items():
         _env["KIRRAPLAY_PUBLIC_URL"]="https://{host}:"+str(_https)
         _env["KIRRAPLAY_OIDC_REDIRECT_URI"]="https://{host}:"+str(_https)+"/auth/oidc/callback"
         _spec["env"]=_env; NATIVE_SPECS[_bid]=_spec
+
+# Catalog native specs (Other apps) — same generic systemd installer
+# as bundles. Upstream credited, never forked/rebranded.
+CATALOG_NATIVE_SPECS={
+ "metube":{"port":8087,"arches":{"x86_64":"x64","aarch64":"arm64"},
+   "apt":"ca-certificates curl tar python3 python3-venv ffmpeg git aria2 unzip",
+   "script":"mkdir -p /opt/metube {home}/downloads {home}/state && (test -d /opt/metube/app || git clone --depth 1 https://github.com/alexta69/metube /opt/metube-src && cp -a /opt/metube-src/. /opt/metube/) && (test -x /opt/metube/.venv/bin/python || python3 -m venv /opt/metube/.venv) && /opt/metube/.venv/bin/pip install -q --upgrade pip yt-dlp && (test -f /opt/metube/requirements.txt && /opt/metube/.venv/bin/pip install -q -r /opt/metube/requirements.txt || /opt/metube/.venv/bin/pip install -q aiohttp python-socketio yt-dlp) && (test -d /opt/metube/ui/dist || (curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-{arch}.tar.xz | tar -xJ -C /opt && mv /opt/node-v22.14.0-linux-{arch} /opt/node22 2>/dev/null; cd /opt/metube/ui && PATH=/opt/node22/bin:$PATH npm install --no-audit --no-fund && PATH=/opt/node22/bin:$PATH npx ng build)) && (command -v deno >/dev/null || case $(uname -m) in x86_64) _da=x86_64-unknown-linux-gnu;; aarch64) _da=aarch64-unknown-linux-gnu;; *) _da=;; esac; if [ -n \"$_da\" ]; then curl -fsSL https://github.com/denoland/deno/releases/latest/download/deno-$_da.zip -o /tmp/deno.zip && unzip -qo /tmp/deno.zip -d /usr/local/bin && chmod +x /usr/local/bin/deno; fi) || true",
+   "exec":"/opt/metube/.venv/bin/python /opt/metube/app/main.py",
+   "env":{"DOWNLOAD_DIR":"{home}/downloads","STATE_DIR":"{home}/state","TEMP_DIR":"{home}/downloads","HOST":"0.0.0.0","PORT":"8087","URL_PREFIX":""}},
+ "filebrowser":{"port":8084,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"ca-certificates curl tar",
+   "script":"mkdir -p /opt/filebrowser {home} && curl -fsSL https://github.com/filebrowser/filebrowser/releases/latest/download/linux-{arch}-filebrowser.tar.gz | tar -xz -C /opt/filebrowser filebrowser && chmod +x /opt/filebrowser/filebrowser",
+   "exec":"/opt/filebrowser/filebrowser --address 0.0.0.0 --port 8084 --root /srv --database {home}/filebrowser.db","env":{}},
+ "syncthing":{"port":8384,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"syncthing",
+   "script":"mkdir -p {home}",
+   "exec":"/usr/bin/syncthing serve --no-browser --home={home} --gui-address=0.0.0.0:8384","env":{}},
+ "qbittorrent":{"port":8085,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
+   "apt":"qbittorrent-nox",
+   "script":"mkdir -p {home}/downloads",
+   "exec":"/usr/bin/qbittorrent-nox --webui-port=8085 --profile={home} --save-path={home}/downloads","env":{}},
+ "gitea":{"port":3002,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"arm-6"},
+   "apt":"ca-certificates curl git sqlite3",
+   "script":"mkdir -p /opt/gitea {home} && curl -fsSL https://dl.gitea.com/gitea/1.22.6/gitea-1.22.6-linux-{arch} -o /opt/gitea/gitea && chmod +x /opt/gitea/gitea",
+   "exec":"/opt/gitea/gitea web --port 3002 --work-path {home}","env":{"GITEA_WORK_DIR":"{home}"}},
+ "uptimekuma":{"port":3003,"arches":{"x86_64":"x64","aarch64":"arm64"},
+   "apt":"ca-certificates curl tar git python3 make g++",
+   "script":"mkdir -p /opt/uptimekuma {home} && (curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-{arch}.tar.xz | tar -xJ -C /opt && mv /opt/node-v22.14.0-linux-{arch} /opt/node22 2>/dev/null || true) && (test -d /opt/uptimekuma/server || git clone --depth 1 https://github.com/louislam/uptime-kuma /opt/uptimekuma-src && cp -a /opt/uptimekuma-src/. /opt/uptimekuma/) && cd /opt/uptimekuma && PATH=/opt/node22/bin:$PATH npm install --no-audit --no-fund && PATH=/opt/node22/bin:$PATH npm run download-dist || true",
+   "exec":"/opt/node22/bin/node /opt/uptimekuma/server/server.js",
+   "env":{"DATA_DIR":"{home}","UPTIME_KUMA_PORT":"3003","UPTIME_KUMA_HOST":"0.0.0.0"}},
+ "vaultwarden":{"port":8083,"arches":{"x86_64":"amd64","aarch64":"arm64"},
+   "apt":"ca-certificates curl",
+   "script":"apt-get install -y vaultwarden || (echo 'No vaultwarden apt package on this distro release; use Docker install.' >&2; exit 1)",
+   "exec":"/usr/bin/vaultwarden",
+   "env":{"DATA_FOLDER":"{home}","ROCKET_PORT":"8083","ROCKET_ADDRESS":"0.0.0.0","DOMAIN":"https://{host}:8445"}},
+ "grafana":{"port":3004,"arches":{"x86_64":"amd64","aarch64":"arm64"},
+   "apt":"ca-certificates curl gnupg",
+   "script":"mkdir -p /etc/apt/keyrings && curl -fsSL https://apt.grafana.com/gpg.key | gpg --dearmor -o /etc/apt/keyrings/grafana.gpg && echo 'deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main' > /etc/apt/sources.list.d/grafana.list && apt-get update -qq && apt-get install -y grafana && systemctl disable --now grafana-server || true",
+   "exec":"/usr/sbin/grafana server --homepath=/usr/share/grafana --config=/etc/grafana/grafana.ini",
+   "env":{"GF_SERVER_HTTP_PORT":"3004","GF_PATHS_DATA":"{home}","GF_PATHS_LOGS":"{home}/log","GF_PATHS_PLUGINS":"{home}/plugins"}},
+}
+# Catalog twins reuse bundle specs where the app is the same upstream.
+for _cid,_bid in (("photoprism","kirraphotos"),("jellyfin","jellyfin"),
+                  ("nextcloud","nextcloud-onlyoffice"),("adguard","adguard")):
+    if _bid in NATIVE_SPECS:
+        CATALOG_NATIVE_SPECS.setdefault(_cid, dict(NATIVE_SPECS[_bid]))
+def native_spec_for(app_id):
+    return NATIVE_SPECS.get(app_id) or CATALOG_NATIVE_SPECS.get(app_id)
 def _native_arch(spec):
     import platform
     return spec["arches"].get(platform.machine())
@@ -8247,9 +8330,9 @@ SETUP_WIZARD_NOTE=(" First time opening it? Choose Continue with KirraNAS "
   "the app and run its setup wizard (/setup on Kirra apps) to create "
   "your own app admin account.")
 def install_bundle_native_generic(bundle_id, job_id=None):
-    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None)
-    spec=NATIVE_SPECS.get(bundle_id)
-    if not meta or not spec: return {"ok":False,"error":"unknown bundle"}
+    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None) or next((a for a in CATALOG if a["id"]==bundle_id),None)
+    spec=native_spec_for(bundle_id)
+    if not meta or not spec: return {"ok":False,"error":"unknown app"}
     log=[]
     def upd(pct,stage,line=None):
         if line: log.append(str(line)[-300:])
@@ -8265,7 +8348,7 @@ def install_bundle_native_generic(bundle_id, job_id=None):
     (native_dir/f"{bundle_id}.service").write_text(unit)
     if DEMO:
         (native_dir/"installed.json").write_text(json.dumps({"mode":"native","demo":True,"port":spec["port"],"home":str(home)}))
-        st=state(); st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,"name":meta["name"],"port":spec["port"],"bundle":True,"mode":"native"}
+        st=state(); st.setdefault("apps",{})[bundle_id]={"installed":True,"running":True,"name":meta["name"],"port":spec["port"],"bundle":bundle_id in {b["id"] for b in BUNDLES},"mode":"native"}
         save_state(st); upd(100,"Done",f"DEMO native {bundle_id} simulated")
         return {"ok":True,"message":f"✅ {meta['name']} native (systemd) install simulated in demo — unit written, no Docker.","log":log}
     upd(15,f"Installing native packages for {meta['name']}…")
@@ -8302,7 +8385,7 @@ def install_bundle_native_generic(bundle_id, job_id=None):
         try: extra=" "+configure_kirracloud_native()
         except Exception as ex: extra=f" KirraCloud native configure failed: {ex}"
     (native_dir/"installed.json").write_text(json.dumps({"mode":"native","port":spec["port"],"home":str(home)}))
-    st=state(); st.setdefault("apps",{})[bundle_id]={"installed":True,"running":_port_open(spec["port"]),"name":meta["name"],"port":spec["port"],"bundle":True,"mode":"native"}
+    st=state(); st.setdefault("apps",{})[bundle_id]={"installed":True,"running":_port_open(spec["port"]),"name":meta["name"],"port":spec["port"],"bundle":bundle_id in {b["id"] for b in BUNDLES},"mode":"native"}
     save_state(st)
     msg=f"✅ {meta['name']} installed natively (systemd {bundle_id}.service, no Docker)"+(" and answering." if _port_open(spec["port"]) else " — service enabled, port not answering yet, give it a minute.")+extra+SETUP_WIZARD_NOTE
     upd(100,"Done",msg)
@@ -8313,12 +8396,12 @@ def install_bundle_native(bundle_id, job_id=None):
     KirraNVR first (Rasel 25 Dec 2026). Data home is shared with the
     Docker bundle (apps/kirranvr/data) so switching modes keeps
     cameras/recordings config."""
-    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None)
-    if not meta: return {"ok":False,"error":"unknown bundle"}
+    meta=next((b for b in BUNDLES if b["id"]==bundle_id),None) or next((a for a in CATALOG if a["id"]==bundle_id),None)
+    if not meta: return {"ok":False,"error":"unknown app"}
     if not native_available(bundle_id):
         m=install_modes(bundle_id)
         return {"ok":False,"error":f"{meta['name']} native install is {m['native']}. {m['note']} Use Docker install."}
-    if bundle_id in NATIVE_SPECS:
+    if native_spec_for(bundle_id):
         return install_bundle_native_generic(bundle_id, job_id=job_id)
     log=[]
     def upd(pct,stage,line=None):
@@ -8787,6 +8870,38 @@ def start_photos_index(role="admin"):
                                 "Check Docker logs for the PhotoPrism container.")
     threading.Thread(target=run,daemon=True).start()
     return {"ok":True,"job":job_id,"message":"Scanning photos…"}
+
+
+def start_catalog_install(app_id, mode="docker"):
+    """Catalog (Other apps) install as background job with progress.
+    mode docker (default) or native (systemd, no Docker) where
+    native_available — Rasel 27 Dec 2026 (MeTube example)."""
+    if mode not in ("docker","native"): mode="docker"
+    app=next((a for a in all_apps() if a["id"]==app_id),None)
+    if not app: return {"ok":False,"error":"unknown app"}
+    if mode=="native" and not native_available(app_id):
+        m=install_modes(app_id)
+        return {"ok":False,"error":f"{app['name']} native install is {m['native']}. {m['note']} Use Docker install."}
+    if NAS_ONLY and mode!="native": return nas_only_error()
+    name=app["name"]; job_id=secrets.token_hex(6)
+    JOBS[job_id]={"id":job_id,"kind":"app.install","name":name,"app_id":app_id,
+                  "action":"install","pct":5,"stage":f"Installing {name} ({mode}) — preparing…",
+                  "done":False,"ok":None,"message":"",
+                  "log":[f"Install requested for {name} ({mode}) — preparing…"],
+                  "containers":[],"started":time.time(),
+                  "label":f"Install {name} ({mode})"}
+    def run():
+        try:
+            r=(install_bundle_native(app_id,job_id=job_id) if mode=="native"
+               else install_app(app_id))
+        except Exception as ex:
+            r={"ok":False,"message":f"{name} install failed: {ex}","log":[]}
+        _job_update(job_id,pct=100,done=True,ok=bool(r.get("ok")),
+                    stage="Done" if r.get("ok") else "Failed",
+                    message=r.get("message") or r.get("error") or "",
+                    log=(r.get("log") or JOBS[job_id].get("log") or [])[-40:])
+    threading.Thread(target=run,daemon=True).start()
+    return {"ok":True,"job":job_id,"message":f"Installing {name} ({mode})…"}
 
 def start_bundle_install(bundle_id, mode="docker"):
     """Bundle install as background job: progress popup + bottom task bar.
@@ -10113,15 +10228,24 @@ def page(username="admin"):
     shares = "".join(_share_card(sh) for sh in cfg.get("shares", [])) or "<p class=muted>No shares yet — add one below.</p>"
     users = "".join(f"<tr><td>{e(u['name'])}</td><td>{e(u.get('role','user'))}</td></tr>" for u in cfg.get("users", [])) or "<tr><td colspan=2>No users yet</td></tr>"
     palette = ["#7c5cff", "#e8b64c", "#2ec4b6", "#ef476f", "#4cc9f0", "#90be6d", "#f9844a"]
-    apps = ""; kirra_apps = ""
+    apps = ""; kirra_apps = ""; _catalog_cards=[]
     for a in all_apps():
         rec = st.get(a["id"], {})
         _icon, status, dot = app_status_icon(rec.get("installed"), rec.get("running"))
+        _cm=install_modes(a['id'])
         if rec.get("installed"):
             btn = (f"<button class=ghost onclick=\"act('{a['id']}','stop')\">Stop</button>" if rec.get("running")
                    else f"<button onclick=\"act('{a['id']}','start')\">Start</button>")
+            if _cm['native']=="available" and rec.get("mode")!="native":
+                btn += f"<button class=ghost title='Switch to native OS install (systemd, no Docker); data kept' onclick=\"act('{a['id']}','install','native')\">🖥️ Install native (OS)</button>"
         else:
-            btn = f"<button onclick=\"act('{a['id']}','install')\">Install</button>"
+            btn = f"<button onclick=\"act('{a['id']}','install','docker')\">🐳 Install Docker</button>"
+            if _cm['native']=="available":
+                btn += f"<button class=ghost title='Install directly on the OS as a systemd service — lighter, no Docker' onclick=\"act('{a['id']}','install','native')\">🖥️ Install native (OS)</button>"
+        _mode_note=(f"<p class=muted>🐳 <b>Docker</b>: isolated container. "
+                    +("🖥️ <b>Native</b>: systemd service on the OS, lighter. " if _cm['native']=="available"
+                      else f"🖥️ Native: {_cm['native']} — {_cm['note']} ")
+                    +"Your choice; data kept if you switch.</p>")
         open_btn = (f"<button class=ghost onclick=\"openApp('{e(a['name'])}',{a['port']},'{a['id']}')\">Open</button>"
                     f"<button class=ghost title='Open in new browser tab' onclick=\"window.open('/gate/{a['id']}','_blank')\">↗ Tab</button>")
         initial = app_icon_svg(a["id"], a["name"], a.get("category",""), 24)
@@ -10137,12 +10261,16 @@ def page(username="admin"):
                  f"<div><h3>{e(a['name'])}</h3><p class=muted>{e(a.get('category',''))} · HTTPS {app_https_endpoint(a)[0]}</p></div>"
                  f"<span class='dot {dot}' title='{status}'></span></div>"
                  f"<p class=desc>{e(a.get('description',''))}</p>"
-                 f"<p class=muted><span class='statusicon' title='{status}'>{_icon}</span> {status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}</p>"
+                 f"<p class=muted><span class='statusicon' title='{status}'>{_icon}</span> {status}{' · Built-in' if a.get('builtin') else ''}{' · Custom' if a.get('custom') else ''}{' · Native (OS)' if rec.get('mode')=='native' else ''}</p>{_mode_note}"
                  f"<div class=btnrow>{btn}{open_btn}{site_link}</div></div>")
+        _catalog_cards.append((a,_card))
         if is_kirra_app(a): kirra_apps += _card
         else: apps += _card
-    if NAS_ONLY: apps = ""; kirra_apps = ""
-    installed_apps = [] if NAS_ONLY else [a for a in all_apps() if st.get(a["id"], {}).get("installed")]
+    if NAS_ONLY:
+        # 32-bit: no Docker, but native catalog apps still install.
+        apps = "".join(c for a,c in _catalog_cards if native_available(a["id"]) and not is_kirra_app(a))
+        kirra_apps = "".join(c for a,c in _catalog_cards if native_available(a["id"]) and is_kirra_app(a))
+    installed_apps = [a for a in all_apps() if st.get(a["id"], {}).get("installed") and (not NAS_ONLY or st.get(a["id"],{}).get("mode")=="native")]
     https_ports={8443,8444,8445,8446,8447,10000}|{v[0] for v in HTTPS_PROXY_PORTS.values()}|set(range(8500,8600))
     running_names=set()
     try:
@@ -12619,7 +12747,7 @@ async function scanPhotos(){
  if(!await kirraConfirm('Scan / Index photos?','KirraPhotos already watches your pools (/srv) and home folders (~/Photos and ~/Pictures) — there is no add-folder step inside PhotoPrism. This scan indexes new photos so they appear in the library. Originals stay in place.','🔍 Scan photos',false,'🖼️'))return;
  const {win,body}=jobShell('Scanning photos','Sending scan request…');
  let r;
- try{const resp=await fetch('/api/photos/index',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:''});r=await resp.json();}
+ try{const resp=await fetch('/api/photos/index',{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:mode?('mode='+encodeURIComponent(mode)):''});r=await resp.json();}
  catch(e){body.querySelector('#aaMsg').innerHTML='<p>❌ Could not contact KirraNAS: '+esc(e.message)+'</p>';return;}
  if(!r.job){body.querySelector('#aaBar').style.width='100%';
   body.querySelector('#aaMsg').innerHTML='<p>❌ '+esc(r.error||r.message||'Unknown error')+'</p>';return;}
@@ -12847,7 +12975,7 @@ async function pollTaskLog(){
     :'<tr><td colspan=4 class=muted>No tasks yet — start an app, service, pool or backup.</td></tr>';}
  }catch(e){}}
 setInterval(pollTaskLog,2500);document.addEventListener('DOMContentLoaded',pollTaskLog);
-async function act(id,action){
+async function act(id,action,mode){
  const verb={start:'Starting',stop:'Stopping',restart:'Restarting'}[action]||action;
  const {win,body}=jobShell(verb+' '+id,'Sending '+action+' request for '+id+'…');
  let r;
@@ -13814,7 +13942,7 @@ management, and NAS mounts are not visible to those users.</p>
         parts = [p for p in path.split("/") if p]
         if parts[:2] == ["api", "apps"] and len(parts) == 4:
             app_id, action = parts[2], parts[3]
-            if action == "install": return self.send_json(install_app(app_id))
+            if action == "install": return self.send_json(start_catalog_install(app_id,(form.get("mode") or ["docker"])[0]))
             if action in ("start", "stop", "restart"): return self.send_json(app_action(app_id, action))
         if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(start_bundle_install(parts[2], (form.get("mode") or ["docker"])[0]))
         if path == "/api/photos/index":

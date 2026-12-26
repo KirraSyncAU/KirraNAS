@@ -43,9 +43,10 @@
       "logo_url": "https://cdn.simpleicons.org/photoprism",
       "sso": true,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "docker-only"
+      "native_status": "available"
     },
     {
       "id": "jellyfin",
@@ -65,9 +66,10 @@
       "logo_url": "https://cdn.simpleicons.org/jellyfin",
       "sso": true,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "plex",
@@ -124,9 +126,10 @@
       "logo_url": "https://cdn.simpleicons.org/youtube",
       "sso": false,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "docker-only"
+      "native_status": "available"
     },
     {
       "id": "nextcloud",
@@ -143,9 +146,10 @@
       "logo_url": "https://cdn.simpleicons.org/nextcloud",
       "sso": true,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "onlyoffice",
@@ -182,9 +186,10 @@
       "logo_url": "https://cdn.simpleicons.org/files",
       "sso": false,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "paperless",
@@ -226,9 +231,10 @@
       "logo_url": "https://cdn.simpleicons.org/syncthing",
       "sso": false,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "adguard",
@@ -252,9 +258,10 @@
       "logo_url": "https://cdn.simpleicons.org/adguard",
       "sso": false,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "pihole",
@@ -295,9 +302,10 @@
       "logo_url": "https://cdn.simpleicons.org/bitwarden",
       "sso": true,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "tailscale",
@@ -385,9 +393,10 @@
       "logo_url": "https://cdn.simpleicons.org/qbittorrent",
       "sso": false,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "sonarr",
@@ -468,9 +477,10 @@
       "logo_url": "https://cdn.simpleicons.org/gitea",
       "sso": true,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "wordpress",
@@ -507,9 +517,10 @@
       "logo_url": "https://cdn.simpleicons.org/uptimekuma",
       "sso": false,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "grafana",
@@ -526,9 +537,10 @@
       "logo_url": "https://cdn.simpleicons.org/grafana",
       "sso": true,
       "install_modes": [
-        "docker"
+        "docker",
+        "native"
       ],
-      "native_status": "planned"
+      "native_status": "available"
     },
     {
       "id": "portainer",

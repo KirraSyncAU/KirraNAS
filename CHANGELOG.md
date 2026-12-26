@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🖥️ **Native install for Other apps (Rasel 27 Dec):** catalog apps
+  now offer **Install native (OS)** beside Docker, like Kirra apps —
+  MeTube (native Python + yt-dlp/ffmpeg systemd service, downloads
+  to its data folder), File Browser, Syncthing, qBittorrent, Gitea,
+  Uptime Kuma, Vaultwarden, Grafana, PhotoPrism, Jellyfin,
+  Nextcloud and AdGuard. Progress window + task bar, Start/Stop
+  controls the systemd unit, switching modes keeps data, and native
+  catalog apps also show/install in 32-bit NAS-only mode where the
+  upstream ships a 32-bit build. Multi-service apps (Immich etc.)
+  stay honestly Docker-only/planned on their cards.
 - 🐍 **Python 3.11 crash-loop fix (Rasel 27 Dec):** the portal would
   not start at all on Debian 12 (Proxmox LXC and the 32-bit ISO) —
   `SyntaxError` in the KirraCloud compose generator, which used

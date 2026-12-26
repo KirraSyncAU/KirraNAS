@@ -2803,3 +2803,30 @@ class FileManagerArchiveTests(unittest.TestCase):
                  src.index("function filterApps")]
         for banned in ("alert(", "confirm(", "prompt("):
             self.assertNotIn(banned, fm, banned)
+
+class CatalogNativeTests(unittest.TestCase):
+    def test_metube_and_other_catalog_native(self):
+        for aid in ("metube","filebrowser","syncthing","qbittorrent","gitea",
+                    "uptimekuma","vaultwarden","grafana","photoprism",
+                    "jellyfin","nextcloud","adguard"):
+            self.assertTrue(app.native_available(aid), aid)
+            self.assertIsNotNone(app.native_spec_for(aid), aid)
+            self.assertEqual(app.install_modes(aid)["native"], "available", aid)
+        spec = app.CATALOG_NATIVE_SPECS["metube"]
+        self.assertEqual(spec["port"], 8087)
+        unit = app._generic_native_unit("metube", spec, "/tmp/mt-home", "nas")
+        self.assertIn("DOWNLOAD_DIR=/tmp/mt-home/downloads", unit)
+        self.assertIn("PORT=8087", unit)
+        # catalog.json agrees
+        cat = {a["id"]: a for a in app.CATALOG}
+        self.assertEqual(cat["metube"]["native_status"], "available")
+        self.assertIn("native", cat["metube"]["install_modes"])
+        # docker-only stays honest
+        self.assertFalse(app.native_available("immich"))
+        r = app.start_catalog_install("immich", "native")
+        self.assertFalse(r["ok"]); self.assertIn("native", r["error"])
+    def test_catalog_native_ui_wiring(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("Install native (OS)", "start_catalog_install",
+                    "CATALOG_NATIVE_SPECS", "act('{a['id']}','install','native')"):
+            self.assertIn(tok, src, tok)
