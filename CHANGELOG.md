@@ -1,5 +1,18 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🌐 **First-boot DHCP fix (Rasel 27 Dec):** 32-bit and 64-bit ISO
+  installs completed but booted with "waiting for network/DHCP" and
+  no portal. Live mode gets its address from live-config in the
+  overlay only; the installed system had no network configuration at
+  all. The installer now writes a systemd-networkd DHCP config for
+  wired interfaces into the installed system (installing
+  networkd/resolved into the target if missing, ifupdown DHCP stanza
+  as fallback), and the ISO includes both packages. Portal Network
+  static/DHCP settings also work on ISO installs now (networkd
+  fallback when there is no NetworkManager/nmcli). Already-installed
+  systems: log in on the console and run `sudo dhcpcd` for an
+  immediate address, then re-run the curl installer to make it
+  permanent — no reinstall needed.
 - 🗜️📦 File Manager compress + extract (Rasel 26 Dec): tick items
   (or ⋯ on one) → **Compress to ZIP** with an in-app name/format
   dialog (ZIP or TAR.GZ), created beside the selection, originals

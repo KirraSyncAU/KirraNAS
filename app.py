@@ -2775,6 +2775,35 @@ def network_info():
         gw = m.group(1)
     return {"hostname": socket.gethostname(), "interfaces": ifaces, "dns": dns, "gateway": gw}
 
+def _networkd_apply(iface, addr=None, gw="", dns=""):
+    """Static/DHCP via systemd-networkd for ISO installs, which have
+    no NetworkManager/nmcli (Rasel 27 Dec 2026: installed system had
+    no DHCP at all). Per-interface file 10-... wins over the
+    installer's generic 20-kirranas-dhcp.network."""
+    if addr:
+        body = (f"[Match]\nName={iface}\n\n[Network]\nAddress={addr}\n"
+                + (f"Gateway={gw}\n" if gw else "")
+                + "".join(f"DNS={d}\n" for d in dns.split() if d))
+        detail = f"{iface} {addr}"
+    else:
+        body = f"[Match]\nName={iface}\n\n[Network]\nDHCP=yes\nIPv6AcceptRA=yes\n"
+        detail = iface
+    if DEMO:
+        return {"ok": True, "message": "DEMO simulated: write "
+                f"/etc/systemd/network/10-kirranas-{iface}.network:\n{body}"}
+    if os.geteuid() != 0:
+        return {"ok": False, "error": "KirraNAS service is not running as root."}
+    try:
+        d = Path("/etc/systemd/network")
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"10-kirranas-{iface}.network").write_text(body)
+    except OSError as e:
+        return {"ok": False, "error": f"could not write network config: {e}"}
+    return _run_steps(
+        [["systemctl", "enable", "systemd-networkd", "systemd-resolved"],
+         ["systemctl", "restart", "systemd-networkd"]],
+        "network.static" if addr else "network.dhcp", detail)
+
 def network_action(form):
     action = form.get("action", [""])[0]
     if action == "hostname":
@@ -2791,14 +2820,21 @@ def network_action(form):
             return {"ok": False, "error": "invalid interface"}
         if not re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", addr):
             return {"ok": False, "error": "address must be like 192.168.1.50/24"}
-        steps = [["nmcli", "con", "mod", iface, "ipv4.method", "manual",
-                  "ipv4.addresses", addr]]
-        if gw:
-            steps[0] += ["ipv4.gateway", gw]
-        if dns:
-            steps[0] += ["ipv4.dns", dns]
-        steps.append(["nmcli", "con", "up", iface])
-        result = _run_steps(steps, "network.static", f"{iface} {addr}")
+        if gw and not re.match(r"^\d+\.\d+\.\d+\.\d+$", gw):
+            return {"ok": False, "error": "gateway must be an IP address"}
+        if dns and not re.match(r"^[\d. ]+$", dns):
+            return {"ok": False, "error": "DNS must be IP addresses separated by spaces"}
+        if not shutil.which("nmcli"):
+            result = _networkd_apply(iface, addr, gw, dns)
+        else:
+            steps = [["nmcli", "con", "mod", iface, "ipv4.method", "manual",
+                      "ipv4.addresses", addr]]
+            if gw:
+                steps[0] += ["ipv4.gateway", gw]
+            if dns:
+                steps[0] += ["ipv4.dns", dns]
+            steps.append(["nmcli", "con", "up", iface])
+            result = _run_steps(steps, "network.static", f"{iface} {addr}")
         if result.get("ok") and not DEMO:
             # Address just changed: rewrite stored app URLs to it.
             threading.Timer(3, repair_host_change_async).start()
@@ -2810,8 +2846,12 @@ def network_action(form):
         iface = form.get("interface", [""])[0].strip()
         if not re.match(r"^[a-z0-9]+$", iface):
             return {"ok": False, "error": "invalid interface"}
-        result = _run_steps([["nmcli", "con", "mod", iface, "ipv4.method", "auto"],
-                           ["nmcli", "con", "up", iface]], "network.dhcp", iface)
+        if not shutil.which("nmcli"):
+            result = _networkd_apply(iface)
+        else:
+            result = _run_steps(
+                [["nmcli", "con", "mod", iface, "ipv4.method", "auto"],
+                 ["nmcli", "con", "up", iface]], "network.dhcp", iface)
         if result.get("ok") and not DEMO:
             threading.Timer(3, repair_host_change_async).start()
         return result

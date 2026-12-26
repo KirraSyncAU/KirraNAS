@@ -159,6 +159,8 @@ printf '' | cpio --quiet -o > config/bootloaders/isolinux/bootlogo
 cat > config/package-lists/kirranas.list.chroot <<EOF
 python3
 python3-cryptography
+systemd-networkd
+systemd-resolved
 openssh-server
 samba
 samba-ad-dc

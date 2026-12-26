@@ -312,6 +312,31 @@ if [ -n "$SWAPP" ]; then
 fi
 echo "$HOSTNAME_IN" > "$MNT/etc/hostname"
 printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$HOSTNAME_IN" > "$MNT/etc/hosts"
+# Network on first boot: DHCP on every wired interface. Live mode gets
+# its address from live-config at runtime (overlay only), and the
+# squashfs /etc/network/interfaces has no interface stanza at all --
+# without this, the installed system boots with no IP and the portal
+# is unreachable ("waiting for network/DHCP", Rasel 27 Dec 2026, both
+# 32-bit and 64-bit). systemd-networkd + resolved are enabled in the
+# chroot step below; if they cannot be installed there, an ifupdown
+# DHCP stanza for the live interface is written as fallback instead.
+mkdir -p "$MNT/etc/systemd/network"
+cat > "$MNT/etc/systemd/network/20-kirranas-dhcp.network" <<'EOF'
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+EOF
+# network-online must not stall boot for minutes on a second,
+# unplugged NIC: any one interface up is enough, 30s cap.
+mkdir -p "$MNT/etc/systemd/system/systemd-networkd-wait-online.service.d"
+cat > "$MNT/etc/systemd/system/systemd-networkd-wait-online.service.d/kirranas.conf" <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30
+EOF
 # First-boot wizard: portal /setup creates the portal admin; flag for banner.
 mkdir -p "$MNT/opt/kirranas"
 touch "$MNT/opt/kirranas/.first-boot"
@@ -337,6 +362,14 @@ chroot "$MNT" /bin/sh -c "
   set -e
   printf '@include common-auth\n@include common-account\n' > /etc/pam.d/kirranas
   systemctl enable kirranas kirranas-banner ssh smbd nmbd nfs-kernel-server 2>/dev/null || true
+  # DHCP on first boot (see 20-kirranas-dhcp.network written above).
+  # networkd/resolved are separate packages on bookworm; install them
+  # into the target now while the live network is up if missing.
+  if [ ! -e /usr/lib/systemd/systemd-networkd ] && [ ! -e /lib/systemd/systemd-networkd ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get install -y systemd-networkd systemd-resolved || echo networkd-install-failed-using-ifupdown-fallback
+  fi
+  systemctl enable systemd-networkd systemd-resolved 2>/dev/null || true
   for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable \"\$u\" 2>/dev/null || true; done
   systemctl disable kirranas-installer 2>/dev/null || true
   if ! command -v grub-install >/dev/null 2>&1 || ! command -v update-grub >/dev/null 2>&1; then
@@ -356,6 +389,22 @@ chroot "$MNT" /bin/sh -c "
   esac
   update-grub
 "
+if [ -e "$MNT/usr/lib/systemd/systemd-networkd" ] || [ -e "$MNT/lib/systemd/systemd-networkd" ]; then
+  # DNS from DHCP via systemd-resolved stub (replaces the live copy).
+  rm -f "$MNT/etc/resolv.conf"
+  ln -s ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
+else
+  # No networkd in target and it could not be installed: ifupdown +
+  # dhcpcd are in the image, so give the live wired interface (same
+  # hardware, same name after reboot) a DHCP stanza instead.
+  LIVE_IFACE="$(ip route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
+  if [ -n "$LIVE_IFACE" ]; then
+    mkdir -p "$MNT/etc/network/interfaces.d"
+    printf 'allow-hotplug %s\niface %s inet dhcp\n' "$LIVE_IFACE" "$LIVE_IFACE" \
+      > "$MNT/etc/network/interfaces.d/kirranas-dhcp"
+    echo "Network: ifupdown DHCP on $LIVE_IFACE (networkd unavailable)"
+  fi
+fi
 progress 95 "Finishing up"
 sync
 progress 100 "Done"

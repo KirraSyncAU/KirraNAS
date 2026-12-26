@@ -482,6 +482,47 @@ else
   log "Skipping alternative panels (--no-panels)"
 fi
 
+# --- Network repair: ISO installs before 27 Dec 2026 booted with no
+# DHCP config at all (live-config only configured the live overlay).
+# If nothing manages the wired interfaces (no NetworkManager, no
+# networkd .network file, no ifupdown dhcp/static stanza), configure
+# systemd-networkd DHCP. Systems with working network management
+# (Mint/Ubuntu NetworkManager, existing static config) are untouched.
+if [ "$DRY_RUN" = 1 ]; then
+  echo "[dry-run] if no network manager config exists, write /etc/systemd/network/20-kirranas-dhcp.network (DHCP) and enable systemd-networkd/resolved"
+elif [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
+     && ! command -v nmcli >/dev/null 2>&1 \
+     && ! ls /etc/systemd/network/*.network >/dev/null 2>&1 \
+     && ! grep -qsE '^[[:space:]]*iface[[:space:]]+[^[:space:]]+[[:space:]]+inet[[:space:]]+(dhcp|static)' \
+          /etc/network/interfaces /etc/network/interfaces.d/* 2>/dev/null; then
+  log "No network configuration found — setting up DHCP (systemd-networkd)"
+  if [ ! -e /usr/lib/systemd/systemd-networkd ] && [ ! -e /lib/systemd/systemd-networkd ] \
+     && command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-networkd systemd-resolved || true
+  fi
+  if [ -e /usr/lib/systemd/systemd-networkd ] || [ -e /lib/systemd/systemd-networkd ]; then
+    mkdir -p /etc/systemd/network
+    cat > /etc/systemd/network/20-kirranas-dhcp.network <<'NETEOF'
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+NETEOF
+    mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
+    cat > /etc/systemd/system/systemd-networkd-wait-online.service.d/kirranas.conf <<'NETEOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30
+NETEOF
+    systemctl enable --now systemd-networkd systemd-resolved 2>/dev/null || true
+    if systemctl is-enabled systemd-resolved >/dev/null 2>&1; then
+      ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf || true
+    fi
+  fi
+fi
+
 # --- Login banner: branding + portal address on console before/after login
 log "Installing login banner (portal address)"
 if [ "$DRY_RUN" = 1 ]; then

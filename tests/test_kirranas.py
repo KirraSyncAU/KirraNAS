@@ -2115,6 +2115,28 @@ class LiveInstallTests(unittest.TestCase):
         self.assertLess(sh.index("BIOS boot partition (ef02) was not created"),
                         sh.index('progress 25 "Formatting partitions"'))
 
+    def test_install_script_first_boot_dhcp(self):
+        # Rasel 27 Dec 2026: 32-bit AND 64-bit installs completed but
+        # booted with "waiting for network/DHCP" — live-config gives
+        # the live system its address in the overlay only, and the
+        # squashfs interfaces file has no stanza, so the installed
+        # system never asked DHCP for an address.
+        root = Path(__file__).resolve().parent.parent
+        sh = (root / "scripts/kirranas-install.sh").read_text()
+        self.assertIn("20-kirranas-dhcp.network", sh)
+        self.assertIn("Name=en* eth*", sh)
+        self.assertIn("DHCP=yes", sh)
+        self.assertIn("systemctl enable systemd-networkd systemd-resolved", sh)
+        self.assertIn("apt-get install -y systemd-networkd systemd-resolved", sh)
+        self.assertIn("interfaces.d/kirranas-dhcp", sh)  # ifupdown fallback
+        self.assertIn("stub-resolv.conf", sh)
+        iso = (root / "build-iso.sh").read_text()
+        self.assertIn("\nsystemd-networkd\nsystemd-resolved\n", iso)
+        # portal Network static/DHCP must work without nmcli (ISO installs)
+        src = (root / "app.py").read_text()
+        self.assertIn("def _networkd_apply", src)
+        self.assertIn('if not shutil.which("nmcli")', src)
+
     def test_install_script_no_silent_exit_and_shorthand(self):
         # Rasel, real 32-bit NAS 25 Dec 2026: installer exited silently
         # after he typed /dev/sda — unguarded lsblk PKNAME assignment

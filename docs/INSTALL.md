@@ -349,3 +349,22 @@ formatting) → system/data/swap, with GPT/alignment space reserved.
 **Use the 0.3.5.4 ISO and re-run the installer** on the same disk (it
 will be erased again; other disks are not touched). No live patch —
 the partition layout itself has to be recreated.
+
+### Installed system boots with no IP: `waiting for network/DHCP` (fixed after 0.3.5.4)
+Installs from the 0.3.5.4 ISOs (32-bit and 64-bit) could complete and
+then boot with no network address, so the portal never came up. Live
+mode gets DHCP from live-config at runtime, but that configuration
+only existed in the live overlay — the installed system had no
+network configuration at all. Fixed in the installer (systemd-networkd
+DHCP written into the installed system) and in `install.sh`.
+
+**No reinstall needed.** Log in on the console with the admin user
+created during installation, then:
+
+```bash
+sudo dhcpcd        # immediate DHCP address (check with: ip -br a)
+curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh | sudo bash
+```
+
+The curl update makes DHCP permanent (and brings the portal to the
+latest version). Then open `https://<ip-shown>:8768`.
