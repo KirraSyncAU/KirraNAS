@@ -2531,3 +2531,164 @@ class PrinterTests(unittest.TestCase):
             self.assertFalse(rr["ok"])
         finally:
             app.ROOT, app.DEMO = old_root, old_demo
+
+
+class FileManagerArchiveTests(unittest.TestCase):
+    # Rasel 26 Dec 2026: "Should we also have compress and uncompress
+    # features as well in the file manager".
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self._old = (app.FILE_ROOTS, app.DEMO, app.audit)
+        app.FILE_ROOTS = [str(self.root)]
+        app.DEMO = False
+        app.audit = lambda *a, **k: None
+        (self.root / "docs" / "sub").mkdir(parents=True)
+        (self.root / "docs" / "a.txt").write_text("hello")
+        (self.root / "docs" / "sub" / "b.txt").write_text("nested")
+        (self.root / "photo.jpg").write_bytes(b"\xff\xd8fake")
+
+    def tearDown(self):
+        app.FILE_ROOTS, app.DEMO, app.audit = self._old
+        self._td.cleanup()
+
+    def test_compress_zip_roundtrip_and_originals_untouched(self):
+        import zipfile
+        r = app.compress_files([str(self.root / "docs"),
+                                str(self.root / "photo.jpg")], "backup")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["name"], "backup.zip")
+        self.assertEqual(r["files"], 3)
+        with zipfile.ZipFile(self.root / "backup.zip") as zf:
+            self.assertEqual(sorted(zf.namelist()),
+                             ["docs/", "docs/a.txt", "docs/sub/",
+                              "docs/sub/b.txt", "photo.jpg"])
+            self.assertEqual(zf.read("docs/sub/b.txt"), b"nested")
+        self.assertEqual((self.root / "docs" / "a.txt").read_text(), "hello")
+        # extract to folder: new folder named after archive
+        x = app.extract_archive(str(self.root / "backup.zip"), "folder")
+        self.assertTrue(x["ok"], x)
+        self.assertEqual(Path(x["dest"]).name, "backup")
+        self.assertEqual((self.root / "backup" / "docs" / "a.txt").read_text(),
+                         "hello")
+        # again: unique folder, first extraction untouched
+        x2 = app.extract_archive(str(self.root / "backup.zip"), "folder")
+        self.assertTrue(x2["ok"], x2)
+        self.assertEqual(Path(x2["dest"]).name, "backup (2)")
+
+    def test_compress_never_overwrites_and_default_names(self):
+        (self.root / "docs.zip").write_bytes(b"keep me")
+        r = app.compress_files([str(self.root / "docs")], "")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["name"], "docs (2).zip")
+        self.assertEqual((self.root / "docs.zip").read_bytes(), b"keep me")
+        r = app.compress_files([str(self.root / "photo.jpg")], "photo.zip")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["name"], "photo.zip")
+        bad = app.compress_files([str(self.root / "photo.jpg")], "../evil")
+        self.assertFalse(bad["ok"])
+        self.assertFalse((self.root.parent / "evil.zip").exists())
+
+    def test_compress_targz_and_extract_here(self):
+        r = app.compress_files([str(self.root / "docs")], "docs",
+                               fmt="targz")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["name"], "docs.tar.gz")
+        out = self.root / "out"; out.mkdir()
+        import shutil
+        shutil.copy(self.root / "docs.tar.gz", out / "docs.tar.gz")
+        x = app.extract_archive(str(out / "docs.tar.gz"), "here")
+        self.assertTrue(x["ok"], x)
+        self.assertEqual((out / "docs" / "sub" / "b.txt").read_text(),
+                         "nested")
+        # second time: would overwrite -> refused, nothing changed
+        x2 = app.extract_archive(str(out / "docs.tar.gz"), "here")
+        self.assertFalse(x2["ok"])
+        self.assertIn("overwrite", x2["error"])
+        self.assertIn("Extract to folder", x2["error"])
+
+    def test_extract_refuses_zip_slip_absolute_and_links(self):
+        import zipfile, tarfile, io
+        evil = self.root / "evil.zip"
+        with zipfile.ZipFile(evil, "w") as zf:
+            zf.writestr("ok.txt", "ok")
+            zf.writestr("../escape.txt", "x")
+        r = app.extract_archive(str(evil), "folder")
+        self.assertFalse(r["ok"])
+        self.assertIn("Unsafe path", r["error"])
+        self.assertFalse((self.root.parent / "escape.txt").exists())
+        self.assertFalse((self.root / "evil").exists())  # nothing written
+        absz = self.root / "abs.zip"
+        with zipfile.ZipFile(absz, "w") as zf:
+            zf.writestr("/tmp/abs-escape.txt", "x")
+        self.assertFalse(app.extract_archive(str(absz), "here")["ok"])
+        link = self.root / "link.tar"
+        with tarfile.open(link, "w") as tf:
+            info = tarfile.TarInfo("sneaky")
+            info.type = tarfile.SYMTYPE; info.linkname = "/etc/passwd"
+            tf.addfile(info)
+            data = b"hi"
+            info = tarfile.TarInfo("hi.txt"); info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        r = app.extract_archive(str(link), "folder")
+        self.assertFalse(r["ok"])
+        self.assertIn("link", r["error"])
+        self.assertFalse((self.root / "link").exists())
+
+    def test_extract_corrupt_unsupported_and_duplicate(self):
+        (self.root / "broken.zip").write_bytes(b"not a zip at all")
+        r = app.extract_archive(str(self.root / "broken.zip"), "folder")
+        self.assertFalse(r["ok"])
+        self.assertIn("corrupt", r["error"])
+        self.assertFalse((self.root / "broken").exists())
+        (self.root / "old.7z").write_bytes(b"7z")
+        r = app.extract_archive(str(self.root / "old.7z"), "folder")
+        self.assertFalse(r["ok"])
+        self.assertIn("not supported yet", r["error"])
+        import zipfile
+        dup = self.root / "dup.zip"
+        with zipfile.ZipFile(dup, "w") as zf:
+            zf.writestr("a.txt", "1"); zf.writestr("a.txt", "2")
+        r = app.extract_archive(str(dup), "folder")
+        self.assertFalse(r["ok"])
+        self.assertIn("twice", r["error"])
+
+    def test_compress_skips_symlinks_and_outside_roots_refused(self):
+        import os
+        try:
+            os.symlink("/etc/passwd", self.root / "docs" / "link.txt")
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        r = app.compress_files([str(self.root / "docs")], "safe")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["skipped"], 1)
+        import zipfile
+        with zipfile.ZipFile(self.root / "safe.zip") as zf:
+            self.assertNotIn("docs/link.txt", zf.namelist())
+        self.assertFalse(app.compress_files(["/etc/passwd"], "x")["ok"])
+        self.assertFalse(app.extract_archive("/etc/passwd", "here")["ok"])
+
+    def test_file_action_wiring_and_ui(self):
+        import json
+        r = app.file_action(form(action="compress", path=str(self.root),
+                                 paths=json.dumps([str(self.root / "docs")]),
+                                 name="via-api", format="zip"))
+        self.assertTrue(r["ok"], r)
+        self.assertTrue((self.root / "via-api.zip").is_file())
+        r = app.file_action(form(action="extract",
+                                 path=str(self.root / "via-api.zip"),
+                                 mode="folder"))
+        self.assertTrue(r["ok"], r)
+        self.assertTrue((self.root / "via-api" / "docs" / "a.txt").is_file())
+        src = Path(app.__file__).read_text()
+        for tok in ("🗜️ Compress to ZIP", "📦 Extract here",
+                    "📦 Extract to folder", "fmBBZip", "data-a=compress",
+                    "data-a=extract-here", "data-a=extract-folder",
+                    "compressItems", "extractItem", "def compress_files",
+                    "def extract_archive"):
+            self.assertIn(tok, src, tok)
+        fm = src[src.index("async function initFiles"):
+                 src.index("function filterApps")]
+        for banned in ("alert(", "confirm(", "prompt("):
+            self.assertNotIn(banned, fm, banned)

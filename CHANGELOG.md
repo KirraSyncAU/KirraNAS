@@ -1,5 +1,17 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🗜️📦 File Manager compress + extract (Rasel 26 Dec): tick items
+  (or ⋯ on one) → **Compress to ZIP** with an in-app name/format
+  dialog (ZIP or TAR.GZ), created beside the selection, originals
+  untouched, never overwriting (auto-unique `name (2).zip`).
+  Archives (`.zip`/`.tar`/`.tar.gz`/`.tgz`) get **Extract here**
+  (refuses any overwrite) and **Extract to folder** (new folder
+  named after the archive, unique if taken) in the ⋯ menu and
+  selection bar. Safe by default: zip-slip/absolute paths and link
+  entries refuse the whole archive before anything is written,
+  corrupt/password-protected/`.7z`/`.rar` get plain messages, and
+  a failed extract leaves nothing behind. Stdlib only — works in
+  32-bit NAS-only mode too.
 - 🖼️☰ File Manager view options: **Thumbnails / List** toggle in the
   toolbar (list rows keep a small thumbnail, name, size and date;
   tick-box, ⋯ menu and bottom selection bar work in both), plus

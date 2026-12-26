@@ -226,6 +226,8 @@ ACLs give fine-grained access beyond owner/group/other — e.g. family can read 
 
 Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 - **Upload:** drag & drop files anywhere in the grid, or use Upload. **Download/rename/delete** from each file tile.
+- **Compress:** tick files/folders (or ⋯ on one item) → **🗜️ Compress to ZIP**, name the archive (ZIP or TAR.GZ). It is created beside the selection, originals are untouched, and an existing archive is never overwritten — a free name like `name (2).zip` is used.
+- **Extract:** ⋯ on a `.zip`, `.tar`, `.tar.gz` or `.tgz` → **📦 Extract here** (refuses if anything would be overwritten) or **📦 Extract to folder** (new folder named after the archive). Unsafe archives (paths escaping the folder, links) and corrupt files are refused with a plain message; `.7z`/`.rar` are not supported yet.
 - **Open:** text/config/code files open in an editor (Save writes back); PDF, images, video and audio open in the viewer; other types download.
 - **New folder** and inline rename — windows stay open, nothing reloads.
 - Can't see a pool? It may be unmounted — check Storage. Can't write? Check share/ACL permissions for your user.

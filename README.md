@@ -121,7 +121,7 @@ All screenshots use demo/sample data.
 
 ![File Manager](docs/screenshot-files.svg)
 
-*File Manager: drag-and-drop upload, viewer/editor for documents, images, PDF and media.*
+*File Manager: drag-and-drop upload, viewer/editor for documents, images, PDF and media, Thumbnails/List views, compress to ZIP/TAR.GZ and safe extract.*
 
 ![App Store with single sign-on](docs/screenshot-appstore.svg)
 
