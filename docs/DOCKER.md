@@ -86,6 +86,23 @@ docker compose down        # stop and remove the container
 Your `config.json` and `./srv` folder stay on the host. Delete those
 yourself only if you want the data gone too.
 
+## All apps: Docker, and Docker inside LXC
+
+Every App Store app has a Docker install route — all Kirra bundles
+(KirraCloud, KirraOffice, KirraPhotos, KirraPlay/Media/Cast + Suite,
+KirraNVR, KirraEncode, KirraBackup, KirraWatch, KirraTeam Vault and
+the alternative bundles) and every Other/catalog app (MeTube, Immich,
+Jellyfin, …). The one exception is PikiStudio, which is built into
+KirraNAS itself and needs no container. A regression test keeps it
+that way: a new app without a Docker route fails the test suite.
+
+That means the full App Store also works **inside a Proxmox LXC**
+(Way D): the LXC creator enables `nesting=1,keyctl=1` so Docker runs
+inside the container, and KirraNAS installs Docker there by default.
+Unprivileged LXC is enough for Docker apps; choose privileged only
+if KirraNAS must manage host disks/pools directly. See
+[LXC.md](LXC.md).
+
 ## Honest limits of Docker mode
 
 A container cannot manage the host's disks or services, so in Docker

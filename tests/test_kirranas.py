@@ -2903,3 +2903,23 @@ class AppStoreMaximisedTests(unittest.TestCase):
         self.assertEqual(
             src.count("openModule('store','App Store',980,680,true)"), 2)
         self.assertNotIn("openModule('store','App Store',980,680)\"", src)
+
+class AllAppsDockerLxcTests(unittest.TestCase):
+    def test_every_app_has_docker_route(self):
+        # Rasel 27 Dec: all apps Docker + LXC. Every bundle except the
+        # built-in PikiStudio must produce a Docker Compose definition,
+        # and every catalog (Other) app must name a Docker image — so
+        # the whole App Store installs in Docker, including inside a
+        # Proxmox LXC with nesting enabled.
+        for b in app.BUNDLES:
+            if b.get("builtin"):
+                continue
+            compose = app.bundle_compose(b["id"])
+            self.assertTrue(compose and "services:" in compose, b["id"])
+        for a in app.catalog():
+            self.assertTrue(a.get("image"), a["id"])
+    def test_lxc_creator_enables_docker(self):
+        script = (Path(app.__file__).parent
+                  / "scripts" / "kirranas-lxc-create.sh").read_text()
+        self.assertIn("nesting=1", script)
+        self.assertIn("keyctl=1", script)

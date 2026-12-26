@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🐳 **All apps Docker + LXC (Rasel 27 Dec):** verified every App
+  Store app has a Docker install route — all 19 non-built-in
+  bundles produce a Compose definition and all 32 catalog apps
+  name an image (PikiStudio is built in, no container needed).
+  Regression test added so a future app cannot ship without a
+  Docker route. Docs: DOCKER.md/LXC.md now state the full App
+  Store works inside a Proxmox LXC (creator enables
+  nesting=1,keyctl=1; Docker installed inside by default).
 - 🐳 **Docker install instructions (Rasel 27 Dec):** new Way E —
   run the portal in Docker (`docker compose up -d --build`) — in
   README (five ways), docs/INSTALL.md and full docs/DOCKER.md guide

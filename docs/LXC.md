@@ -39,6 +39,17 @@ you; nothing is deleted.
 - **Privileged:** full access like a VM — best if KirraNAS must manage
   disks/pools or mount shares directly. Less isolation from the host.
 
+## All apps in the LXC (Docker inside LXC)
+
+The creator enables `nesting=1,keyctl=1`, so **Docker runs inside
+the LXC** and the whole App Store works there: every Kirra bundle
+and every Other/catalog app has a Docker install route (PikiStudio
+is built in and needs no container). KirraNAS installs Docker inside
+the LXC by default during setup — just open the App Store and
+install. Apps that need LAN discovery (KirraCast speakers/TVs) use
+host networking inside the LXC, so keep the LXC on the same subnet
+as your speakers/TVs where possible.
+
 ## Networking / discovery
 
 The LXC gets its own IP on your bridge (`vmbr0` by default), so it is
