@@ -2466,3 +2466,36 @@ class PrinterTests(unittest.TestCase):
             self.assertFalse(r["ok"])
         finally:
             app.DEMO = old
+
+    def test_dock_grouped_system_menu(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("data-group=system", "🛠️ Kirra System",
+                    "data-group=files", "Files &amp; Sharing",
+                    "data-group=apps", "📦 Kirra Apps",
+                    "toggleDockGroup", "kirraDockCollapsed"):
+            self.assertIn(tok, src, tok)
+        # Kirra System group holds tools/network/storage/backup neighbours
+        seg = src[src.index("data-group=system"):src.index("data-group=files")]
+        for tok in ("data-win=system", "data-win=network",
+                    "data-win=storage", "data-win=services",
+                    "data-win=settings"):
+            self.assertIn(tok, seg, tok)
+        seg = src[src.index("data-group=apps"):src.index("data-group=help")]
+        self.assertIn("data-win=backup", seg)
+
+    def test_selfsigned_ssl_one_click_renew(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("renew-selfsigned", "Issue / renew self-signed SSL",
+                    "raRenew", "ensure_tls(force=True)", "days_left",
+                    "will not overwrite it"):
+            self.assertIn(tok, src, tok)
+        # non-admin cannot renew
+        old = app.DEMO
+        try:
+            app.DEMO = False
+            r = app.remote_access_action(
+                {"action": ["renew-selfsigned"]}, role="user")
+            self.assertFalse(r["ok"])
+            self.assertIn("admin only", r["error"])
+        finally:
+            app.DEMO = old

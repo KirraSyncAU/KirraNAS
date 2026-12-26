@@ -1,5 +1,19 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🛠️ Grouped System menu (Rasel 26 Dec): the left panel is now
+  grouped — **Kirra System** (Desktop, System Tools, Network,
+  Storage, Services, Scheduler, Logs, Audit, Shell, Settings),
+  **Files & Sharing**, **Kirra Apps** (App Store, KirraBackup,
+  KirraVault, KirraNVR, Docker) and **Help**. Group headers show in
+  the maximised menu, collapse/expand per group (remembered), and
+  become dividers in the icon-only menu.
+- 🔐 One-click self-signed SSL issue/renew (Rasel 26 Dec):
+  Settings → Remote Access → **Issue / renew self-signed SSL**
+  re-issues the leaf from the same KirraNAS CA (trusted devices stay
+  trusted) covering current IP, hostname, hostname.local and saved
+  domain; previous cert backed up and restored on failure; a real
+  certificate is never overwritten. Status shows days left with a
+  renew-soon / IP-not-covered warning. Portal restarts after renew.
 - ☁️📘📷 Default installs (Rasel 26 Dec): **KirraCloud, KirraOffice
   and KirraPhotos are installed by default** on 64-bit systems (once,
   background, task-bar progress; never live/demo/32-bit NAS-only;

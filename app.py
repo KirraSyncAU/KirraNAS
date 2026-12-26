@@ -920,7 +920,7 @@ def _cert_covers_current_ip():
     return (f"IP Address:{ip}" in out or f"IP:{ip}" in out
             or ip in ("127.0.0.1",""))
 
-def ensure_tls():
+def ensure_tls(force=False):
     """KirraNAS CA + leaf certificate (CA-as-leaf breaks strict OIDC clients).
 
     Runs on every start until a valid cert+key pair exists, so an ISO
@@ -931,7 +931,7 @@ def ensure_tls():
     covers it. Failures are logged to stderr (journal), never silent,
     and never crash the portal.
     """
-    if DEMO or (_tls_pair_ok() and _cert_covers_current_ip()):
+    if DEMO or (not force and _tls_pair_ok() and _cert_covers_current_ip()):
         return
     try:
         ip=lan_ip()
@@ -939,7 +939,10 @@ def ensure_tls():
         ip="127.0.0.1"
     name=socket.gethostname() or "kirranas"
     # SAN entries must be plain DNS names; drop anything openssl rejects.
-    dns=[d for d in ("kirranas",name,"localhost")
+    _dom=""
+    try: _dom=(config().get("remote_access",{}) or {}).get("domain","") or ""
+    except Exception: pass
+    dns=[d for d in ("kirranas",name,name+".local","localhost",_dom)
          if d and all(ch.isalnum() or ch in "-." for ch in d)]
     sans=",".join([f"DNS:{d}" for d in dict.fromkeys(dns)]
                   +["IP:127.0.0.1"]+([f"IP:{ip}"] if ip!="127.0.0.1" else []))
@@ -1043,7 +1046,7 @@ def cloudflare_status():
             "hostname":cfg.get("cloudflare_hostname","")}
 
 def cert_status():
-    cert=ROOT/"cert.pem"; out={"present":cert.exists(),"self_signed":True,"subject":"","issuer":"","expires":"","sans":[]}
+    cert=ROOT/"cert.pem"; out={"present":cert.exists(),"self_signed":True,"subject":"","issuer":"","expires":"","sans":[],"days_left":None,"covers_ip":_cert_covers_current_ip() if cert.exists() else False}
     if not cert.exists(): return out
     try:
         r=subprocess.run(["openssl","x509","-in",str(cert),"-noout","-subject","-issuer","-enddate","-ext","subjectAltName"],
@@ -1054,6 +1057,11 @@ def cert_status():
             elif line.startswith("notAfter="): out["expires"]=line[9:]
             elif "DNS:" in line or "IP Address:" in line: out["sans"]=[x.strip() for x in line.split(",")]
         out["self_signed"]="KirraNAS CA" in out["issuer"] or out["subject"]==out["issuer"]
+        try:
+            import datetime as _dt
+            _exp=_dt.datetime.strptime(out["expires"].replace(" GMT",""),"%b %d %H:%M:%S %Y")
+            out["days_left"]=(_exp-_dt.datetime.utcnow()).days
+        except Exception: pass
     except Exception: pass
     return out
 
@@ -1120,6 +1128,27 @@ def remote_access_action(form, role="admin"):
         return {"ok":_svc_active("cloudflared"),"message":"Cloudflare Tunnel connector running. Map hostname in Cloudflare dashboard, then open it from your phone (Wi-Fi off) to test.",
                 "error":"" if _svc_active("cloudflared") else (r.stderr or r.stdout or "")[-300:],
                 "status":remote_access_status()}
+    if action=="renew-selfsigned":
+        # One-click issue/renew of the self-signed (KirraNAS CA) cert.
+        # Same CA is kept, so devices that trusted it stay trusted; the
+        # leaf is re-issued covering current IP/hostname/domain.
+        st=cert_status()
+        if st["present"] and not st["self_signed"]:
+            return {"ok":False,"error":"A real (non-self-signed) certificate is installed — one-click renew will not overwrite it. Renew it with your provider and paste it below, or remove it first.","status":remote_access_status()}
+        for name in ("cert.pem","key.pem"):
+            src=ROOT/name
+            if src.exists(): shutil.copy2(src,ROOT/(name+".prev.bak"))
+        ensure_tls(force=True)
+        if not _tls_pair_ok():
+            for name in ("cert.pem","key.pem"):
+                bak=ROOT/(name+".prev.bak")
+                if bak.exists(): shutil.copy2(bak,ROOT/name)
+            audit("remote.selfsigned_renew","failed-restored")
+            return {"ok":False,"error":"Certificate renewal failed — previous certificate restored, nothing changed. Check openssl is installed, then try again.","status":remote_access_status()}
+        audit("remote.selfsigned_renew","ok")
+        cfg=config()
+        threading.Timer(2,lambda: subprocess.run(["systemctl","restart","kirranas"],timeout=60)).start()
+        return {"ok":True,"message":"Self-signed certificate issued/renewed (same KirraNAS CA, covers "+lan_ip()+" and this hostname). Portal restarting — reconnect in a few seconds; accept the browser warning once if shown. Apps pick up the new certificate when reopened/restarted.","status":remote_access_status()}
     if action=="byo-cert":
         cert=form.get("cert",[""])[0].strip(); key=form.get("key",[""])[0].strip(); domain=form.get("domain",[""])[0].strip()
         if "BEGIN CERTIFICATE" not in cert or "PRIVATE KEY" not in key:
@@ -9777,7 +9806,13 @@ body.menu-max .dockhead .menutitle{display:block}
 body.menu-min .dockhead button:nth-of-type(1),body.menu-min .dockhead button:nth-of-type(3){display:none}
 .dockbtn{width:100%;min-height:52px;flex:0 0 auto;border:0;background:transparent;color:#efe9ff;cursor:pointer;border-radius:14px;padding:7px 2px;font-size:10.5px;touch-action:pan-y}
 body.menu-max .dockbtn{display:flex;align-items:center;gap:12px;text-align:left;padding:8px 12px;font-size:14.5px;font-weight:650}
-.dockbtn:hover,.dockbtn.active{background:rgba(232,182,76,.22)}.dockbtn .ic{display:block;font-size:23px;line-height:1.15}
+.dockbtn:hover,.dockbtn.active{background:rgba(232,182,76,.22)}
+.dockgroup{display:flex;flex-direction:column;gap:6px}
+.dockgrouphead{display:none;width:100%;border:0;background:transparent;color:#b9aede;cursor:pointer;text-align:left;padding:10px 12px 2px;font-size:11px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+.dockgrouphead .chev{float:right}
+body.menu-max .dockgrouphead{display:block}
+body.menu-max .dockgroup.collapsed .dockbtn{display:none}
+body:not(.menu-max) .dockgroup{border-top:1px solid rgba(255,255,255,.14);padding-top:6px}.dockbtn .ic{display:block;font-size:23px;line-height:1.15}
 body.menu-max .dockbtn .ic{font-size:24px;width:30px;text-align:center;flex:0 0 30px}
 #desktop{position:fixed;inset:46px 0 52px var(--dockw);padding:22px;overflow:auto;-webkit-overflow-scrolling:touch}
 #desktop h1{margin:2px 0 4px;font-size:30px;text-shadow:0 2px 18px rgba(0,0,0,.45)}
@@ -9904,26 +9939,34 @@ button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:n
 <span class=sp></span><span id=clock></span><button class="pill profile" style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock aria-label="KirraNAS menu">
 <div class=dockhead><span class=menutitle>Menu</span><button onclick="setMenu('min')" aria-label="Minimise menu to icons" title="Minimise menu (icons only)">—</button><button onclick="setMenu('max')" aria-label="Maximise menu with labels" title="Maximise menu (labels)">▢</button><button onclick="setMenu('hidden')" aria-label="Hide menu" title="Hide menu">✕</button></div>
+<div class=dockgroup data-group=system><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Kirra System group">🛠️ Kirra System <span class=chev>▾</span></button>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
+<button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System Tools</button>
+<button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
 <button class=dockbtn data-win=storage onclick="openModule('storage','Storage & Disks',1200,800,true)"><span class=ic>🗄️</span>Storage</button>
+<button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>🧩</span>Services</button>
+<button class=dockbtn data-win=tasks onclick="openModule('tasks','Scheduler — Tasks & Cron')"><span class=ic>⏰</span>Scheduler</button>
+<button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
+<button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
+<button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
+<button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
+</div>
+<div class=dockgroup data-group=files><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Files and Sharing group">🗂️ Files &amp; Sharing <span class=chev>▾</span></button>
 <button class=dockbtn data-win=files onclick="openModule('files','File Manager',1200,800,true)"><span class=ic>🗂️</span>Files</button>
 <button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
 <button class=dockbtn data-win=directory onclick="openModule('directory','Directory &amp; Domain (AD)',1100,760,true)"><span class=ic>🏢</span>Directory</button>
+</div>
+<div class=dockgroup data-group=apps><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Kirra Apps group">📦 Kirra Apps <span class=chev>▾</span></button>
 __STORE_DOCK__
-<button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System</button>
-<button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
-<button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
-<button class=dockbtn data-win=audit onclick="openModule('audit','Audit Log')"><span class=ic>🧾</span>Audit</button>
-<button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
-<button class=dockbtn data-win=services onclick="openModule('services','Services',980,680)"><span class=ic>🧩</span>Services</button>
-<button class=dockbtn data-win=tasks onclick="openModule('tasks','Scheduler — Tasks & Cron')"><span class=ic>⏰</span>Scheduler</button>
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 <button class=dockbtn data-win=nvr onclick="openModule('nvr','KirraNVR — Cameras',1100,760,true)"><span class=ic>📹</span>KirraNVR</button>
-<button class=dockbtn data-win=logs onclick="openModule('logs','Logs',980,680)"><span class=ic>📜</span>Logs</button>
-<button class=dockbtn data-win=help onclick="openModule('help','Help — How-to Guide',1100,760,true)"><span class=ic>❓</span>Help</button>
 __DOCKER_DOCK__
+</div>
+<div class=dockgroup data-group=help><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Help group">❓ Help <span class=chev>▾</span></button>
+<button class=dockbtn data-win=help onclick="openModule('help','Help — How-to Guide',1100,760,true)"><span class=ic>❓</span>Help</button>
+</div>
 </nav>
 <main id=desktop>
 __LIVE_BANNER__<h1>Welcome, __USER__</h1><p class=sub>Your NAS desktop — apps and management in windows, no console needed.</p>
@@ -10325,7 +10368,10 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p><label>Tunnel token (stored securely, never shown)<br><input class=ra-admin id=raCfToken type=password size=44 autocomplete=off></label></p>
 <p><button type=button class=ra-admin onclick="raCloudflare()">Save token</button>
 <button type=button class=ra-admin onclick="raAct('cloudflare-install')">Install connector service</button></p>
-<h4>Step 3 — Real SSL certificate</h4>
+<h4>Step 3 — SSL certificate</h4>
+<p class=muted><b>Self-signed (KirraNAS CA):</b> one click issues or renews it for the current IP, hostname and saved domain — same CA, so devices that trusted it stay trusted. Portal restarts; accept the browser warning once if shown. A real certificate below is never overwritten by this button.</p>
+<p><button type=button class=ra-admin onclick="raRenew()">🔐 Issue / renew self-signed SSL (one click)</button></p>
+<h4>Real SSL certificate (optional)</h4>
 <p class=muted><b>Let's Encrypt DNS-01</b> (works without open ports): install certbot + your DNS plugin, run <code>certbot certonly --dns-&lt;provider&gt; -d nas.example.com</code>, then paste fullchain + privkey below. Or paste a certificate from your domain provider. Pair is validated before install; portal restarts.</p>
 <p><label>Domain<br><input class=ra-admin id=raDomain size=36 placeholder="nas.example.com"></label>
 <button type=button class=ra-admin onclick="raDomain()">Save domain / update SSO issuer</button></p>
@@ -10397,7 +10443,7 @@ async function raLoad(){const b=document.getElementById('raBox');if(!b)return;
  +(t.auth_url?' · <a href="'+escHtml(t.auth_url)+'" target=_blank>Approve sign-in ↗</a>':'')+'</p>'
  +'<p>Cloudflare Tunnel: '+(c.service_active?'🟢 running':c.installed?'🟡 installed':'🔴 not installed')
  +(c.token_saved?' · token saved':'')+(c.hostname?' · '+escHtml(c.hostname):'')+'</p>'
- +'<p>Certificate: '+(cert.present?(cert.self_signed?'🟡 self-signed (KirraNAS CA)':'🟢 real certificate')+' · expires '+escHtml(cert.expires||'?'):'🔴 none')+'</p>'
+ +'<p>Certificate: '+(cert.present?(cert.self_signed?'🟡 self-signed (KirraNAS CA)':'🟢 real certificate')+' · expires '+escHtml(cert.expires||'?')+(cert.days_left!=null?' ('+cert.days_left+' days left)':'')+(cert.days_left!=null&&cert.days_left<30?' ⚠️ renew soon — one click below':'')+(cert.covers_ip===false?' ⚠️ does not cover current IP — renew below':''):'🔴 none — issue one below')+'</p>'
  +'<p class=muted>'+s.guidance.map(escHtml).join('<br>')+'</p>'
  +(s.can_manage?'':'<p>🔒 You are signed in as a normal user: status and guide are yours to read; an admin makes Remote Access changes.</p>');
  if(!s.can_manage)document.querySelectorAll('.ra-admin').forEach(el=>{el.disabled=true;el.title='Admin only';});}
@@ -10410,6 +10456,7 @@ async function raCloudflare(){const o=document.getElementById('raOut');
 async function raDomain(){const o=document.getElementById('raOut');
  const r=await post('/api/remote-access',{action:'domain',domain:document.getElementById('raDomain').value});
  o.textContent=r.message||r.error||'Done';raLoad();}
+async function raRenew(){if(!await kirraConfirm('Issue / renew self-signed SSL?','A new self-signed certificate (same KirraNAS CA) is issued for the current IP, hostname and saved domain. Portal restarts — reconnect in a few seconds and accept the browser warning once if shown.','Issue / renew',false,'🔐'))return;raAct('renew-selfsigned');}
 async function raByo(){const o=document.getElementById('raOut');o.textContent='Validating…';
  const r=await post('/api/remote-access',{action:'byo-cert',cert:document.getElementById('raCert').value,key:document.getElementById('raKey').value,domain:document.getElementById('raDomain').value});
  o.textContent=r.message||r.error||'Done';raLoad();}
@@ -10480,6 +10527,8 @@ async function totpDisable(){const r=await post('/api/2fa',{action:'disable',cod
  document.getElementById('totpOut').textContent=r.message||r.error;}
 function setMenu(mode){document.body.classList.remove('menu-min','menu-max','menu-hidden');
 document.body.classList.add('menu-'+mode);try{localStorage.setItem('kirraMenu',mode);}catch(e){}}
+function toggleDockGroup(h){const g=h.parentNode;g.classList.toggle('collapsed');h.querySelector('.chev').textContent=g.classList.contains('collapsed')?'▸':'▾';try{const c=[...document.querySelectorAll('.dockgroup.collapsed')].map(x=>x.dataset.group);localStorage.setItem('kirraDockCollapsed',JSON.stringify(c));}catch(e){}}
+try{(JSON.parse(localStorage.getItem('kirraDockCollapsed')||'[]')).forEach(n=>{const g=document.querySelector('.dockgroup[data-group="'+n+'"]');if(g){g.classList.add('collapsed');const ch=g.querySelector('.chev');if(ch)ch.textContent='▸';}});}catch(e){}
 function toggleMenu(){setMenu(document.body.classList.contains('menu-hidden')?'max':'hidden');}
 try{setMenu(localStorage.getItem('kirraMenu')||'min');}catch(e){setMenu('min');}
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
