@@ -55,7 +55,9 @@ itself, not bolted on per app:
   HTTP 3868 kept as LAN fallback (never port-forward either). All credited
   upstream. We prewire great apps; we never fork or rebrand them.
 
-**Install — both ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
+**Install — four ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
+(graphical ISO installer · boot-menu install · existing Debian/Ubuntu/Mint ·
+**Proxmox LXC — [docs/LXC.md](docs/LXC.md)**)
 
 - **A. Graphical installer in the live portal (recommended):** boot the
   KirraNAS ISO (Live), open the portal address from the console banner,
@@ -80,6 +82,23 @@ curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.s
 *Way C shell output (illustration, sample address): stages print
 `==> …`, then `Portal answering`, ending `KirraNAS installed.` with
 your dashboard address.*
+
+- **D. Proxmox LXC:** on your Proxmox host, as root, one script creates
+  a Debian LXC, installs KirraNAS inside it and sets up your `netadmin`
+  account (one-time temporary password, forced reset at first login).
+  Answer the prompts (Enter = default: CTID, hostname, storage, disk,
+  cores, RAM, bridge, DHCP/static IP, privileged/unprivileged); at the
+  end it prints the LXC IP and portal URL. Safe to re-run — if the CTID
+  already exists it stops and deletes nothing.
+
+```bash
+curl -fsSL -o /root/kirranas-lxc-create.sh \
+  https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/scripts/kirranas-lxc-create.sh
+bash /root/kirranas-lxc-create.sh
+```
+
+  Full Proxmox LXC guide — privileged vs unprivileged, networking and
+  speaker/TV discovery, optional support account: **[docs/LXC.md](docs/LXC.md)**.
 
 Then open `https://<your-nas>:8768` and sign in with your admin/Linux
 account. 32-bit machines install NAS-only mode (no Docker) with
