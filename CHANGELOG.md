@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🌐 **Static IP without NetworkManager fixed (Rasel 27 Dec):** Network →
+  Static IP / DHCP now checks NetworkManager is actually running and
+  managing the interface (and uses its real connection name) instead of
+  trusting the `nmcli` binary — ISO/LXC installs fall back to
+  systemd-networkd automatically, including when nmcli refuses.
+  ISO build fixes from the builder LXC: `systemd-networkd` is not a
+  Debian package (it ships inside `systemd`) and broke the ISO package
+  install; `lb clean --all` config-stamp and zsync fetch failures fixed.
 - 🖥️ **Native install for Other apps (Rasel 27 Dec):** catalog apps
   now offer **Install native (OS)** beside Docker, like Kirra apps —
   MeTube (native Python + yt-dlp/ffmpeg systemd service, downloads

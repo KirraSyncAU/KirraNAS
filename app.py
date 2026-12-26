@@ -2822,10 +2822,35 @@ def _networkd_apply(iface, addr=None, gw="", dns=""):
         (d / f"10-kirranas-{iface}.network").write_text(body)
     except OSError as e:
         return {"ok": False, "error": f"could not write network config: {e}"}
+    subprocess.run(["systemctl", "enable", "systemd-resolved"],
+                   capture_output=True, timeout=30)  # best effort
     return _run_steps(
-        [["systemctl", "enable", "systemd-networkd", "systemd-resolved"],
+        [["systemctl", "enable", "systemd-networkd"],
          ["systemctl", "restart", "systemd-networkd"]],
         "network.static" if addr else "network.dhcp", detail)
+
+def _nmcli_connection(iface):
+    """Connection name for iface IF NetworkManager is actually running
+    and managing it. nmcli binary alone proves nothing: ISO/LXC installs
+    may carry the binary with NM stopped or no connection profile, and
+    `nmcli con mod <iface>` then fails (Rasel 27 Dec 2026 static IP).
+    Returns None -> caller uses systemd-networkd instead."""
+    if DEMO or not shutil.which("nmcli"):
+        return None
+    try:
+        r = subprocess.run(["nmcli", "-t", "-f", "RUNNING", "general", "status"],
+                           capture_output=True, text=True, timeout=10)
+        if r.stdout.strip() != "running":
+            return None
+        r = subprocess.run(["nmcli", "-t", "-f", "NAME,DEVICE", "con", "show", "--active"],
+                           capture_output=True, text=True, timeout=10)
+        for line in r.stdout.splitlines():
+            name, _, dev = line.rpartition(":")
+            if dev == iface and name:
+                return name
+    except Exception:
+        return None
+    return None
 
 def network_action(form):
     action = form.get("action", [""])[0]
@@ -2847,17 +2872,25 @@ def network_action(form):
             return {"ok": False, "error": "gateway must be an IP address"}
         if dns and not re.match(r"^[\d. ]+$", dns):
             return {"ok": False, "error": "DNS must be IP addresses separated by spaces"}
-        if not shutil.which("nmcli"):
+        conn = _nmcli_connection(iface)
+        if not conn:
             result = _networkd_apply(iface, addr, gw, dns)
         else:
-            steps = [["nmcli", "con", "mod", iface, "ipv4.method", "manual",
+            steps = [["nmcli", "con", "mod", conn, "ipv4.method", "manual",
                       "ipv4.addresses", addr]]
             if gw:
                 steps[0] += ["ipv4.gateway", gw]
             if dns:
                 steps[0] += ["ipv4.dns", dns]
-            steps.append(["nmcli", "con", "up", iface])
+            steps.append(["nmcli", "con", "up", conn])
             result = _run_steps(steps, "network.static", f"{iface} {addr}")
+            if not result.get("ok"):
+                # NM present but refused: networkd still gets the job done.
+                fb = _networkd_apply(iface, addr, gw, dns)
+                if fb.get("ok"):
+                    fb["message"] = (fb.get("message", "") +
+                        " (NetworkManager could not apply it, so systemd-networkd was used.)").strip()
+                    result = fb
         if result.get("ok") and not DEMO:
             # Address just changed: rewrite stored app URLs to it.
             threading.Timer(3, repair_host_change_async).start()
@@ -2869,12 +2902,17 @@ def network_action(form):
         iface = form.get("interface", [""])[0].strip()
         if not re.match(r"^[a-z0-9]+$", iface):
             return {"ok": False, "error": "invalid interface"}
-        if not shutil.which("nmcli"):
+        conn = _nmcli_connection(iface)
+        if not conn:
             result = _networkd_apply(iface)
         else:
             result = _run_steps(
-                [["nmcli", "con", "mod", iface, "ipv4.method", "auto"],
-                 ["nmcli", "con", "up", iface]], "network.dhcp", iface)
+                [["nmcli", "con", "mod", conn, "ipv4.method", "auto"],
+                 ["nmcli", "con", "up", conn]], "network.dhcp", iface)
+            if not result.get("ok"):
+                fb = _networkd_apply(iface)
+                if fb.get("ok"):
+                    result = fb
         if result.get("ok") and not DEMO:
             threading.Timer(3, repair_host_change_async).start()
         return result

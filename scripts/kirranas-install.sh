@@ -379,7 +379,7 @@ chroot "$MNT" /bin/sh -c "
   # into the target now while the live network is up if missing.
   if [ ! -e /usr/lib/systemd/systemd-networkd ] && [ ! -e /lib/systemd/systemd-networkd ]; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update && apt-get install -y systemd-networkd systemd-resolved || echo networkd-install-failed-using-ifupdown-fallback
+    apt-get update && apt-get install -y systemd systemd-resolved || echo networkd-install-failed-using-ifupdown-fallback
   fi
   systemctl enable systemd-networkd systemd-resolved 2>/dev/null || true
   for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable \"\$u\" 2>/dev/null || true; done

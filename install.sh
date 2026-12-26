@@ -498,7 +498,7 @@ elif [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/sys
   log "No network configuration found — setting up DHCP (systemd-networkd)"
   if [ ! -e /usr/lib/systemd/systemd-networkd ] && [ ! -e /lib/systemd/systemd-networkd ] \
      && command -v apt-get >/dev/null 2>&1; then
-    DEBIAN_FRONTEND=noninteractive apt-get install -y systemd-networkd systemd-resolved || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y systemd systemd-resolved || true
   fi
   if [ -e /usr/lib/systemd/systemd-networkd ] || [ -e /lib/systemd/systemd-networkd ]; then
     mkdir -p /etc/systemd/network

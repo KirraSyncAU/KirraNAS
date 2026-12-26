@@ -101,7 +101,7 @@ lb config --mode debian --distribution "$DIST" --architectures "$ARCH" "${PROXY_
   --mirror-binary http://deb.debian.org/debian/ \
   --binary-images iso-hybrid --debian-installer false \
   --bootloader syslinux --memtest none --win32-loader false \
-  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours "$FLAVOUR" --firmware-chroot false --firmware-binary false --initsystem systemd --initramfs live-boot
+  --archive-areas "main contrib non-free non-free-firmware" --security false --apt-indices false --linux-packages linux-image --linux-flavours "$FLAVOUR" --firmware-chroot false --firmware-binary false --initsystem systemd --initramfs live-boot --zsync false
 
 # Custom isolinux bootloader dir: the stock live-build 3.0 theme symlinks
 # to pre-2013 syslinux paths (/usr/lib/syslinux/isolinux.bin, vesamenu.c32)
@@ -159,7 +159,6 @@ printf '' | cpio --quiet -o > config/bootloaders/isolinux/bootlogo
 cat > config/package-lists/kirranas.list.chroot <<EOF
 python3
 python3-cryptography
-systemd-networkd
 systemd-resolved
 openssh-server
 samba
@@ -356,7 +355,7 @@ log "Building ISO (this takes a while)"
 # Clear previous chroot/binary stage stamps (apt/bootstrap cache kept), or
 # live-build skips every stage as "already done" and produces no ISO, and
 # updated includes.chroot files would never enter the image.
-lb clean --all || true
+lb clean --all || true; mkdir -p .build; touch .build/config
 lb build
 # live-build 3.0 names it binary.hybrid.iso, newer versions
 # live-image-amd64.hybrid.iso.

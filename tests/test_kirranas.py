@@ -2216,15 +2216,17 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("Name=en* eth*", sh)
         self.assertIn("DHCP=yes", sh)
         self.assertIn("systemctl enable systemd-networkd systemd-resolved", sh)
-        self.assertIn("apt-get install -y systemd-networkd systemd-resolved", sh)
+        self.assertIn("apt-get install -y systemd systemd-resolved", sh)
         self.assertIn("interfaces.d/kirranas-dhcp", sh)  # ifupdown fallback
         self.assertIn("stub-resolv.conf", sh)
         iso = (root / "build-iso.sh").read_text()
-        self.assertIn("\nsystemd-networkd\nsystemd-resolved\n", iso)
+        self.assertNotIn("\nsystemd-networkd\n", iso)  # not a package; in systemd
+        self.assertIn("\nsystemd-resolved\n", iso)
         # portal Network static/DHCP must work without nmcli (ISO installs)
         src = (root / "app.py").read_text()
         self.assertIn("def _networkd_apply", src)
-        self.assertIn('if not shutil.which("nmcli")', src)
+        self.assertIn("def _nmcli_connection", src)
+        self.assertIn("conn = _nmcli_connection(iface)", src)
 
     def test_install_script_no_silent_exit_and_shorthand(self):
         # Rasel, real 32-bit NAS 25 Dec 2026: installer exited silently
