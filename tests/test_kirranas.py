@@ -1008,6 +1008,78 @@ class KirraNVRTests(unittest.TestCase):
             self.assertEqual(app.app_store_bundle_sections()[0][0]["id"],
                              "kirraoffice")
 
+
+class AppUninstallTests(unittest.TestCase):
+    """Uninstall + complete remove data (Rasel 27 Dec 2026)."""
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self._tmp = tempfile.TemporaryDirectory()
+        base = Path(self._tmp.name)
+        self._saved = (app.APPS_DIR, app.STATE_PATH, app.CONFIG_PATH, app.DEMO)
+        app.APPS_DIR = base / "kirra-apps"
+        app.STATE_PATH = base / "state.json"
+        app.CONFIG_PATH = base / "config.json"
+        app.DEMO = False
+        self._which = mock.patch.object(app.shutil, "which", lambda x: None)
+        self._which.start()
+        folder = app.APPS_DIR / "metube"
+        (folder / "downloads").mkdir(parents=True)
+        (folder / "docker-compose.yml").write_text("services: {metube: {image: x}}\n")
+        (folder / "downloads" / "video.mp4").write_text("data")
+        app.save_json(app.STATE_PATH, {"apps": {"metube": {
+            "installed": True, "running": True,
+            "compose": str(folder / "docker-compose.yml")}}})
+        app.save_json(app.CONFIG_PATH, {"oidc_clients": {"metube": {"client_id": "x"}}})
+    def tearDown(self):
+        self._which.stop()
+        app.APPS_DIR, app.STATE_PATH, app.CONFIG_PATH, app.DEMO = self._saved
+        self._tmp.cleanup()
+    def _wait(self, r):
+        import time
+        self.assertTrue(r["ok"], r)
+        for _ in range(100):
+            if app.JOBS[r["job"]]["done"]: break
+            time.sleep(0.05)
+        job = app.JOBS[r["job"]]
+        self.assertTrue(job["done"], job)
+        return job
+    def test_admin_only_and_typed_confirm_and_builtin(self):
+        self.assertFalse(app.uninstall_app("metube", role="user")["ok"])
+        self.assertFalse(app.uninstall_app(
+            "metube", remove_data=True, confirm="yes", role="admin")["ok"])
+        r = app.uninstall_app("pikistudio", role="admin")
+        self.assertFalse(r["ok"]); self.assertIn("built into", r["error"])
+        self.assertTrue((app.APPS_DIR / "metube" / "downloads" / "video.mp4").exists())
+    def test_keep_data_then_complete_remove(self):
+        folder = app.APPS_DIR / "metube"
+        job = self._wait(app.uninstall_app("metube", role="admin"))
+        self.assertTrue(job["ok"], job)
+        # data kept, but app reads as uninstalled everywhere
+        self.assertTrue((folder / "downloads" / "video.mp4").exists())
+        self.assertFalse((folder / "docker-compose.yml").exists())
+        self.assertTrue((folder / "docker-compose.yml.uninstalled").exists())
+        self.assertNotIn("metube", app.state().get("apps", {}))
+        self.assertFalse(app._bundle_present("metube"))
+        # reinstall state, then complete removal
+        (folder / "docker-compose.yml").write_text("services: {metube: {image: x}}\n")
+        app.save_json(app.STATE_PATH, {"apps": {"metube": {"installed": True}}})
+        job = self._wait(app.uninstall_app(
+            "metube", remove_data=True, confirm="REMOVE metube", role="admin"))
+        self.assertTrue(job["ok"], job)
+        self.assertFalse(folder.exists())
+        self.assertNotIn("metube", app.config().get("oidc_clients", {}))
+        self.assertNotIn("metube", app.state().get("apps", {}))
+    def test_uninstall_ui_and_routes_wired(self):
+        import inspect
+        src = inspect.getsource(app.page)
+        self.assertIn("uninstallApp", src)
+        self.assertIn("Completely remove data", src)
+        self.assertIn("Keep data (recommended)", src)
+        whole = Path(app.__file__).read_text()
+        self.assertIn('action == "uninstall"', whole)
+        self.assertIn('parts[3]=="uninstall"', whole)
+
 class BundleInstallJobTest(unittest.TestCase):
     def test_install_is_background_job_with_progress(self):
         import time as _t

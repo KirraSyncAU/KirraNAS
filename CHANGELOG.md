@@ -1,5 +1,16 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🗑️ **App uninstall + complete remove data (Rasel 27 Dec):** installed
+  App Store cards (Kirra bundles, catalog and custom apps) now have
+  **🗑️ Uninstall** (admin only, progress window + task bar). **Keep
+  data** (default) removes containers/native service only — folder,
+  config and data stay, reinstall picks up where it left off.
+  **Completely remove data** needs typed `REMOVE <app-id>` and deletes
+  the app folder under `/srv/kirra-apps`, Docker named volumes, the
+  SSO client and any custom-app definition. Pools, shares, home
+  folders and mounted media are never deleted; Docker images/OS
+  packages stay (shared). Default apps do not auto-reinstall after
+  uninstall; PikiStudio is built in and cannot be uninstalled.
 - 📥 **MeTube fetch fix (hub12, Rasel 27 Dec):** `/add` returned HTTP 500
   on hub12 while browse/history worked. Docker install now pins
   `DOWNLOAD_DIR/STATE_DIR/TEMP_DIR=/downloads` + `PUID/PGID=1000`,
