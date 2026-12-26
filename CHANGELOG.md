@@ -1,5 +1,8 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🛍️ **App Store opens maximised (Rasel 27 Dec):** both App Store
+  buttons (dock + Installed Apps) open the store window in maximum
+  view; the ▢ button still restores it smaller.
 - 🗑️ **App uninstall + complete remove data (Rasel 27 Dec):** installed
   App Store cards (Kirra bundles, catalog and custom apps) now have
   **🗑️ Uninstall** (admin only, progress window + task bar). **Keep

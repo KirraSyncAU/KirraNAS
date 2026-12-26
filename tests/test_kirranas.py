@@ -2894,3 +2894,12 @@ class CatalogNativeTests(unittest.TestCase):
         for tok in ("Install native (OS)", "start_catalog_install",
                     "CATALOG_NATIVE_SPECS", "act('{a['id']}','install','native')"):
             self.assertIn(tok, src, tok)
+
+class AppStoreMaximisedTests(unittest.TestCase):
+    def test_store_opens_maximised(self):
+        # Rasel 27 Dec: App Store should open in maximum view — both
+        # entry points (dock + Installed Apps button) pass max=true.
+        src = Path(app.__file__).read_text()
+        self.assertEqual(
+            src.count("openModule('store','App Store',980,680,true)"), 2)
+        self.assertNotIn("openModule('store','App Store',980,680)\"", src)
