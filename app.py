@@ -4538,6 +4538,80 @@ def safe_relpath(raw):
         return None
     return Path(*parts)
 
+THUMB_IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "avif",
+                    "heic", "heif", "tif", "tiff"}
+THUMB_VIDEO_EXTS = {"mp4", "webm", "mov", "mkv", "avi", "m4v"}
+
+def file_thumbnail(raw):
+    """Small cached JPEG thumbnail for a File Manager photo/video card
+    (Rasel 26 Dec: thumbnail on file browser is missing — cards showed
+    only an emoji icon). ffmpeg (installed by install.sh) scales photos
+    and grabs a ~1s poster frame for videos; cache keyed by
+    path+mtime+size so changed files re-thumb. Without ffmpeg a
+    browser-viewable photo falls back to the original (still a
+    thumbnail on the card); originals are never modified.
+    Returns (bytes, content_type) or None."""
+    target = _safe_path(raw)
+    if target is None or not target.is_file():
+        return None
+    ext = target.suffix.lower().lstrip(".")
+    if ext not in THUMB_IMAGE_EXTS | THUMB_VIDEO_EXTS:
+        return None
+    try:
+        st = target.stat()
+    except OSError:
+        return None
+    key = hashlib.sha256(
+        f"{target}|{st.st_mtime_ns}|{st.st_size}|320".encode()).hexdigest()
+    cache = ROOT / "thumbs" / f"{key}.jpg"
+    try:
+        if cache.is_file() and cache.stat().st_size:
+            return cache.read_bytes(), "image/jpeg"
+    except OSError:
+        pass
+    body = None
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        seeks = ["1", "0"] if ext in THUMB_VIDEO_EXTS else [None]
+        for seek in seeks:
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
+            if seek is not None:
+                cmd += ["-ss", seek]
+            cmd += ["-i", str(target), "-frames:v", "1",
+                    "-vf", "scale='min(320,iw)':-2",
+                    "-f", "image2pipe", "-vcodec", "mjpeg", "-"]
+            try:
+                r = subprocess.run(cmd, capture_output=True, timeout=25)
+            except (OSError, subprocess.TimeoutExpired):
+                break
+            if r.returncode == 0 and r.stdout[:2] == b"\xff\xd8":
+                body = r.stdout
+                break
+    if body is None:
+        # No ffmpeg / undecodable: browser-viewable photos still show
+        if ext in ("jpg", "jpeg", "png", "gif", "webp", "bmp", "avif") \
+                and st.st_size <= 16_000_000:
+            import mimetypes as _mt
+            try:
+                return target.read_bytes(), \
+                    _mt.guess_type(target.name)[0] or "image/jpeg"
+            except OSError:
+                return None
+        return None
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_bytes(body)
+        tmp.replace(cache)
+        # keep the cache bounded: drop oldest beyond ~2000 thumbs
+        thumbs = sorted(cache.parent.glob("*.jpg"),
+                        key=lambda p: p.stat().st_mtime)
+        for old in thumbs[:-2000]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return body, "image/jpeg"
+
 def list_files(raw):
     if DEMO:
         return {"path": raw or "/srv", "entries": [
@@ -9255,6 +9329,8 @@ details.raw pre{font-size:11.5px}
 .fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
 .fmitem:hover{border-color:#e8b64c}.fmitem{position:relative}.fmitem.sel{outline:2px solid #e8b64c;background:rgba(232,182,76,.12)}.fmitem .tick{position:absolute;top:6px;left:6px;width:20px;height:20px;accent-color:#e8b64c;cursor:pointer;z-index:2}.fmitem .dots{position:absolute;top:4px;right:4px;padding:2px 8px;z-index:2}.fmmenu{position:fixed;z-index:9999;background:#1d1433;border:1px solid #7c5cff;border-radius:12px;padding:6px;min-width:210px;box-shadow:0 12px 32px rgba(0,0,0,.55)}.fmmenu button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 10px;border-radius:8px;cursor:pointer}.fmmenu button:hover{background:rgba(124,92,255,.35)}.fmbottom{position:sticky;bottom:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1d1433;border:1px solid #e8b64c;border-radius:14px;padding:10px;margin-top:12px}.fmitem .ic{font-size:38px;display:block}
 .fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
+.fmitem .fmthumb{width:100%;height:86px;object-fit:cover;border-radius:10px;display:block;background:#170f2e;margin-bottom:6px}
+.fmitem .fmthumbwrap{position:relative;display:block}.fmitem .fmthumbwrap .play{position:absolute;right:6px;bottom:12px;background:rgba(10,5,26,.75);color:#fff;border-radius:999px;padding:1px 8px;font-size:12px}
 .crumbs a{color:#e8b64c;text-decoration:none;cursor:pointer}
 .picker{position:fixed;inset:0;background:rgba(5,2,16,.7);z-index:950;display:grid;place-items:center}
 .pickercard{background:#241a45;border:1px solid #e8b64c;border-radius:16px;padding:18px;width:min(640px,92vw);max-height:84vh;overflow:auto}
@@ -10905,7 +10981,9 @@ async function initFiles(root){
   const OFFICE=['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp','pdf'];
   const MEDIA=['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'];
   const extOf=n=>n.split('.').pop().toLowerCase();
-  function openInKirraNAS(full,isDir){if(isDir)go(full);else openFile(full,mediaList);}
+  function openInKirraNAS(full,isDir){if(isDir)go(full);
+   else if(OFFICE.includes(extOf(full))&&extOf(full)!=='pdf')openOffice(full,'window');
+   else openFile(full,mediaList);}
   function openNewTab(full,isDir){
    if(isDir){toast('Folders open in KirraNAS — select a file for a new tab.');return;}
    if(OFFICE.includes(extOf(full))&&extOf(full)!=='pdf')openOffice(full,'tab');
@@ -10975,10 +11053,15 @@ async function initFiles(root){
    bottomBar();}
   q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
    const full=(cur==='/'?'':cur)+'/'+en.name;
+   const ext=extOf(en.name);
+   const THUMB=['jpg','jpeg','png','gif','webp','bmp','avif','heic','heif','tif','tiff','mp4','webm','mov','mkv','avi','m4v'];
+   const thumb=(!en.dir&&THUMB.includes(ext))
+    ?`<span class=fmthumbwrap><img class=fmthumb loading=lazy alt="" src="/api/files/thumb?path=${encodeURIComponent(full)}" onerror="this.parentNode.innerHTML='<span class=ic>${icon(en.name)}</span>'">${['mp4','webm','mov','mkv','avi','m4v'].includes(ext)?'<span class=play>▶</span>':''}</span>`
+    :`<span class=ic>${en.dir?'📁':icon(en.name)}</span>`;
    return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}">`
    +`<input type=checkbox class=tick data-tick="${esc(full)}" title="Select">`
    +`<button class="ghost dots" data-dots="${esc(full)}" data-dir="${en.dir?1:0}" title="More actions">⋯</button>`
-   +`<span class=ic>${en.dir?'📁':icon(en.name)}</span><div class=nm>${esc(en.name)}</div>`
+   +thumb+`<div class=nm>${esc(en.name)}</div>`
    +`<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div></div>`;}).join('')
    ||'<p class=muted>Empty folder</p>')+'</div>';
   bottomBar();
@@ -11133,6 +11216,10 @@ function openCustomDocker(){
   {name:q('#cdYName').value,yaml:q('#cdYText').value});
  focusWin('custom-docker');}
 async function openOffice(path,mode){
+ // No floating choice (Rasel): plain click goes straight to the
+ // remembered mode (default browser tab); an explicit tab/window
+ // choice from the ⋯ menu or bottom bar becomes the remembered one.
+ if(mode)localStorage.kirraOfficeOpenMode=mode;
  mode=mode||localStorage.kirraOfficeOpenMode||'tab';
  let r; try{r=await(await fetch('/api/office/open?path='+encodeURIComponent(path))).json();}
  catch(e){toast('KirraOffice: '+e.message,true);return;}
@@ -11149,7 +11236,7 @@ async function openOffice(path,mode){
    +'<span class=muted>Signed in with KirraNAS SSO · edits save to the NAS file.</span></div>'
    +'<div id=ofMsg style="padding:18px">Opening KirraOffice…</div>'
    +'<div id=ofEd style="flex:1;min-height:0"></div>';
-  body.querySelector('#ofTab').onclick=()=>window.open(r.url,'_blank');
+  body.querySelector('#ofTab').onclick=()=>{localStorage.kirraOfficeOpenMode='tab';window.open(r.url,'_blank');};
   focusWin('office-'+path);
   const start=()=>{
    const msg=body.querySelector('#ofMsg');if(msg)msg.remove();
@@ -11247,25 +11334,10 @@ async function openFile(path,siblings){
  const name=path.split('/').pop(), ext=name.split('.').pop().toLowerCase();
  if([...PHOTO_EXTS,...VIDEO_EXTS].includes(ext)){openPhotoViewer(path,siblings);return;}
  if(['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp'].includes(ext)){
-  const win=makeWin('file-'+path,'📘 '+name,640,420);
-  const body=win.querySelector('.winbody');
-  const pref=localStorage.kirraOfficeOpenMode||'tab';
-  body.innerHTML='<p>Open this document in <b>KirraOffice</b> (OnlyOffice editor)? '
-   +'You are signed in automatically with your KirraNAS account (SSO) and edits save '
-   +'straight back to this NAS file — pools, shares and your home folder are mounted.</p>'
-   +'<div class=btnrow><button id=ofGoTab>↗ Open in browser tab</button>'
-   +'<button class=ghost id=ofGoWin>🪟 Open in KirraNAS window</button>'
-   +'<a class=ghost href="/api/files/download?path='+encodeURIComponent(path)+'">⬇ Download</a></div>'
-   +'<p class=muted>Default for the 📘 button: <b>'+(pref==='window'?'KirraNAS window':'browser tab')+'</b> '
-   +'<a href="#" id=ofPref>change</a>. A browser tab is most reliable; some browsers/KirraOffice '
-   +'settings block the editor inside a window frame. KirraOffice is installed by default — KirraCloud is not needed.</p>';
-  body.querySelector('#ofGoTab').onclick=()=>openOffice(path,'tab');
-  body.querySelector('#ofGoWin').onclick=()=>openOffice(path,'window');
-  body.querySelector('#ofPref').onclick=e=>{e.preventDefault();
-   localStorage.kirraOfficeOpenMode=(localStorage.kirraOfficeOpenMode==='window')?'tab':'window';
-   toast('KirraOffice default: '+(localStorage.kirraOfficeOpenMode==='window'?'KirraNAS window':'browser tab'));
-   openFile(path);};
-  focusWin('file-'+path);return;
+  // Straight to KirraOffice in the remembered mode — no floating
+  // choice window (Rasel). ⋯ menu / bottom bar tab-vs-window picks
+  // update the remembered mode via openOffice(path, mode).
+  openOffice(path);return;
  }
  const win=makeWin('file-'+path,'📄 '+name,980,720);win.classList.add('max');
  const body=win.querySelector('.winbody');body.style.padding='0';
@@ -12329,6 +12401,18 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_response(200)
                 self.send_header("Content-Type", _mt.guess_type(target.name)[0] or "application/octet-stream")
                 self.send_header("Content-Disposition", f'inline; filename="{target.name}"')
+                self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+        elif path == "/api/files/thumb":
+            from urllib.parse import parse_qs as _pq
+            thumb = file_thumbnail(_pq(urlparse(self.path).query).get("path", [""])[0])
+            if thumb is None:
+                self.send_json({"error": "no thumbnail"}, 404)
+            else:
+                body, ctype = thumb
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "private, max-age=604800")
                 self.send_header("Content-Length", str(len(body))); self.end_headers()
                 self.wfile.write(body)
         elif path == "/api/office/open":

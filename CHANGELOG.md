@@ -1,5 +1,12 @@
 # KirraNAS OS changelog
 ## Unreleased
+- File Browser thumbnails + no floating doc choice (Rasel 26 Dec):
+  photo/video cards now show real cached thumbnails (ffmpeg scale /
+  ~1s video poster with ▶ badge, lazy-loaded, icon fallback,
+  originals untouched) via `/api/files/thumb`; clicking an office
+  document goes straight to KirraOffice in the remembered mode
+  (default browser tab) — the floating tab-vs-window choice window
+  is gone, and explicit ⋯/bottom-bar picks update the remembered mode.
 - KirraPlay bundle deps + icons fix (Rasel hub12 26 Dec: YouTube
   fetch failed, suite/3-app icons missing): embedded engine synced
   to KirraPlaySuite 0.7.1 (yt-dlp JS-runtime/EJS args); Docker

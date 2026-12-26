@@ -2118,7 +2118,10 @@ class KirraOfficeOpenTests(unittest.TestCase):
         src = Path(app.__file__).read_text()
         self.assertIn("data-dots", src)
         self.assertIn("Open in browser tab", src)
-        self.assertIn("Open in KirraNAS window", src)
+        self.assertIn("Open in KirraNAS", src)
+        # no floating tab-vs-window choice: straight to remembered mode
+        self.assertNotIn("ofGoWin", src)
+        self.assertIn("kirraOfficeOpenMode", src)
         self.assertIn("/mnt:/mnt/mnt", src)  # mounts visible in KirraOffice
         self.assertIn("KirraNAS Mounts", src)
 
@@ -2166,6 +2169,44 @@ class FileManagerSelectTests(unittest.TestCase):
         fm = src[src.index("async function initFiles"):src.index("function filterApps")]
         self.assertNotIn("data-ren", fm)
         self.assertNotIn("data-del", fm)
+
+    def test_fm_thumbnails_and_no_floating_doc_choice(self):
+        # Rasel 26 Dec: thumbnail on file browser missing; remove the
+        # floating doc choice, go straight to the remembered mode.
+        src = Path(app.__file__).read_text()
+        for needle in ("/api/files/thumb", "def file_thumbnail",
+                       "fmthumb", "loading=lazy"):
+            self.assertIn(needle, src, needle)
+        self.assertNotIn("ofGoTab", src)
+        self.assertNotIn("ofPref", src)
+        self.assertIn("openOffice(path);return;", src)
+        self.assertIn("if(mode)localStorage.kirraOfficeOpenMode=mode;", src)
+        # real thumbnail: make a photo, thumb it, original untouched
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            pic = Path(td) / "photo.jpg"
+            # minimal valid JPEG via ffmpeg if present, else skip body
+            import shutil, subprocess
+            if shutil.which("ffmpeg"):
+                subprocess.run(["ffmpeg", "-hide_banner", "-loglevel",
+                                "error", "-f", "lavfi", "-i",
+                                "color=c=red:s=800x600", "-frames:v", "1",
+                                str(pic)], check=True)
+                orig = pic.read_bytes()
+                old_demo, old_root = app.DEMO, app.ROOT
+                app.DEMO = True  # _safe_path allows temp dir in demo
+                app.ROOT = Path(td)
+                try:
+                    thumb = app.file_thumbnail(str(pic))
+                finally:
+                    app.DEMO, app.ROOT = old_demo, old_root
+                self.assertIsNotNone(thumb)
+                body, ctype = thumb
+                self.assertEqual(ctype, "image/jpeg")
+                self.assertEqual(body[:2], b"\xff\xd8")
+                self.assertLess(len(body), len(orig) + 20000)
+                self.assertEqual(pic.read_bytes(), orig)
+            self.assertIsNone(app.file_thumbnail(str(Path(td) / "x.txt")))
 
 class SshToggleTests(unittest.TestCase):
     def test_ssh_admin_only_and_ui(self):
