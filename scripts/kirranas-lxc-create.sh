@@ -84,10 +84,20 @@ if pct status "$CTID" >/dev/null 2>&1; then
 fi
 
 step "Finding latest Debian template"
+# Filter by HOST architecture: pveam lists every arch, and a plain
+# sort -V picks e.g. debian-13 arm64 on an x86_64 host, which then
+# fails to create/start (Rasel, 27 Dec). Map uname -m to the arch
+# suffix used in template names (…_amd64.tar.zst / …_arm64.tar.zst).
+case "$(uname -m)" in
+  x86_64|amd64)   HOST_ARCH="amd64" ;;
+  aarch64|arm64)  HOST_ARCH="arm64" ;;
+  i386|i686)      HOST_ARCH="i386" ;;
+  *) echo "ERROR: unsupported host architecture '$(uname -m)'."; exit 1 ;;
+esac
 pveam update >/dev/null 2>&1 || true
-TEMPLATE="$(pveam available --section system 2>/dev/null | awk '/debian-1[23]-standard/ {print $2}' | sort -V | tail -1)"
-[ -n "$TEMPLATE" ] || { echo "ERROR: no Debian template found via pveam."; exit 1; }
-echo "Template: $TEMPLATE"
+TEMPLATE="$(pveam available --section system 2>/dev/null | awk -v arch="$HOST_ARCH" '/debian-1[23]-standard/ && index($2, "_" arch ".tar") > 0 {print $2}' | sort -V | tail -1)"
+[ -n "$TEMPLATE" ] || { echo "ERROR: no Debian template for $HOST_ARCH found via pveam."; exit 1; }
+echo "Template: $TEMPLATE (host arch: $HOST_ARCH)"
 if ! pveam list local 2>/dev/null | grep -q "$TEMPLATE"; then
   step "Downloading template (one-off)"
   pveam download local "$TEMPLATE"

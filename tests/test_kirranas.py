@@ -48,6 +48,95 @@ class ComposeTests(unittest.TestCase):
             self.assertIn(f"image: {a['image']}", text, a["id"])
 
 
+class Python311CompatTests(unittest.TestCase):
+    """Debian 12 (LXC + 32-bit ISO) ships Python 3.11. Nested
+    f-strings reusing the same quotes inside an f-string expression
+    are 3.12+ only (PEP 701) and crash-looped the portal on the
+    Debian 12 LXC (27 Dec, bundle_compose nextcloud-onlyoffice).
+    Guard every repo .py file, not just app.py."""
+
+    def _py_files(self):
+        root = Path(__file__).resolve().parent.parent
+        return sorted(p for p in root.rglob("*.py")
+                      if ".git" not in p.parts
+                      and "__pycache__" not in p.parts)
+
+    def test_no_python312_only_syntax(self):
+        import ast, io, tokenize
+        for path in self._py_files():
+            src = path.read_bytes()
+            # grammar-level 3.12+ (type statements, generic defs)
+            ast.parse(src.decode("utf-8"), filename=str(path),
+                      feature_version=(3, 11))
+            if not hasattr(tokenize, "FSTRING_START"):
+                continue  # <3.12: importing app above already proves it
+            stack = []  # [quote, expr_brace_depth, start_line]
+            toks = tokenize.tokenize(io.BytesIO(src).readline)
+            for tok in toks:
+                name = tokenize.tok_name[tok.type]
+                if name == "FSTRING_START":
+                    quote = tok.string.lstrip("rRbBfFuU")[0]
+                    if stack and stack[-1][1] > 0:
+                        self.assertNotEqual(
+                            quote, stack[-1][0],
+                            f"{path}:{tok.start[0]} nested f-string "
+                            f"reuses quote of f-string at line "
+                            f"{stack[-1][2]} (SyntaxError on 3.11)")
+                    stack.append([quote, 0, tok.start[0]])
+                elif name == "FSTRING_END":
+                    stack.pop()
+                elif stack and name == "OP" and tok.string == "{":
+                    stack[-1][1] += 1
+                elif stack and name == "OP" and tok.string == "}":
+                    stack[-1][1] = max(0, stack[-1][1] - 1)
+                elif stack and stack[-1][1] > 0 and name == "STRING":
+                    quote = tok.string.lstrip("rRbBfFuU")[0]
+                    self.assertNotEqual(
+                        quote, stack[-1][0],
+                        f"{path}:{tok.start[0]} string reuses quote "
+                        f"of f-string at line {stack[-1][2]} "
+                        f"(SyntaxError on 3.11)")
+                elif stack and stack[-1][1] > 0 and name == "COMMENT":
+                    self.fail(f"{path}:{tok.start[0]} comment inside "
+                              f"f-string expression (3.12+ only)")
+
+    def test_kirracloud_compose_both_office_branches(self):
+        import tempfile
+        for standalone in (False, True):
+            tmp = Path(tempfile.mkdtemp())
+            if standalone:
+                (tmp / "kirraoffice").mkdir()
+                (tmp / "kirraoffice" / "docker-compose.yml").write_text("x")
+            old = app.APPS_DIR; app.APPS_DIR = tmp
+            try:
+                cloud = app.bundle_compose("nextcloud-onlyoffice")
+            finally:
+                app.APPS_DIR = old
+            self.assertIn("nextcloud:", cloud)
+            self.assertIn("kirracloud-https:", cloud)
+            if standalone:
+                self.assertNotIn("depends_on: [onlyoffice]", cloud)
+                self.assertNotIn("\n  onlyoffice:", cloud)
+                self.assertIn("reused from standalone KirraOffice", cloud)
+            else:
+                self.assertIn("depends_on: [onlyoffice]", cloud)
+                self.assertIn("\n  onlyoffice:", cloud)
+                self.assertIn("onlyoffice/documentserver", cloud)
+
+    def test_lxc_creator_filters_template_by_host_arch(self):
+        # pveam lists every arch; unfiltered sort -V picked the
+        # debian-13 arm64 template on an x86_64 host (27 Dec).
+        root = Path(__file__).resolve().parent.parent
+        script = (root / "scripts" / "kirranas-lxc-create.sh").read_text()
+        for tok in ("uname -m", 'x86_64|amd64)   HOST_ARCH="amd64"',
+                    'aarch64|arm64)  HOST_ARCH="arm64"',
+                    'index($2, "_" arch ".tar")'):
+            self.assertIn(tok, script, tok)
+        template_line = next(l for l in script.splitlines()
+                             if l.startswith("TEMPLATE="))
+        self.assertIn("HOST_ARCH", template_line)
+
+
 class PasswordTests(unittest.TestCase):
     def test_hash_and_check(self):
         rec = app.hash_pw("correct horse battery staple")

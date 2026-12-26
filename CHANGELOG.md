@@ -1,5 +1,19 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🐍 **Python 3.11 crash-loop fix (Rasel 27 Dec):** the portal would
+  not start at all on Debian 12 (Proxmox LXC and the 32-bit ISO) —
+  `SyntaxError` in the KirraCloud compose generator, which used
+  nested f-strings reusing the same triple quotes (Python 3.12+
+  only; Debian 12 ships 3.11). The conditional blocks are now
+  precomputed, the generated compose is unchanged, every repo
+  Python file was audited for 3.12-only syntax (that was the only
+  spot), and a regression test guards it. If your LXC/ISO portal
+  is crash-looping, re-run the curl installer to pick this up.
+- 🧱 **LXC creator picks the right-architecture template:** it now
+  filters Debian templates by host architecture (`x86_64` → amd64,
+  `aarch64` → arm64) instead of taking the newest of any arch —
+  on an x86_64 Proxmox host it previously chose the arm64 template
+  and container creation failed.
 - 🌐 **First-boot DHCP fix (Rasel 27 Dec):** 32-bit and 64-bit ISO
   installs completed but booted with "waiting for network/DHCP" and
   no portal. Live mode gets its address from live-config in the

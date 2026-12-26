@@ -6601,6 +6601,22 @@ def bundle_compose(bundle_id):
         secret=nc.setdefault("onlyoffice_secret",secrets.token_hex(16))
         admin_pw=nc.setdefault("admin_password",secrets.token_hex(12))
         if not DEMO: save_json(CONFIG_PATH,cfg)
+        # Precompute the conditional blocks: nested f-strings reusing
+        # the same triple quotes inside an f-string expression are
+        # Python 3.12+ only (PEP 701) and are a SyntaxError on
+        # Debian 12 / Python 3.11 (LXC + 32-bit ISO) — portal
+        # crash-looped there (27 Dec). Keep this 3.11-safe.
+        _depends = "" if _office_standalone else "    depends_on: [onlyoffice]"
+        if _office_standalone:
+            _office_block = ("# KirraOffice document server reused from "
+                             "standalone KirraOffice (port 8082).")
+        else:
+            _office_block = f'''  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    ports: ["8082:80"]
+    environment: ["JWT_ENABLED=true","JWT_SECRET={secret}"]
+    volumes: ["./onlyoffice-data:/var/www/onlyoffice/Data","./onlyoffice-logs:/var/log/onlyoffice"]
+    restart: unless-stopped'''
         return f"""services:
   nextcloud:
     image: nextcloud:latest
@@ -6611,14 +6627,9 @@ def bundle_compose(bundle_id):
       - NEXTCLOUD_ADMIN_PASSWORD={admin_pw}
       - ONLYOFFICE_URL=http://onlyoffice:80
     volumes: ["./nextcloud:/var/www/html","/home:/mnt/home","/srv:/mnt/srv","/mnt:/mnt/mnt"]
-{"" if _office_standalone else "    depends_on: [onlyoffice]"}
+{_depends}
     restart: unless-stopped
-{"# KirraOffice document server reused from standalone KirraOffice (port 8082)." if _office_standalone else f"""  onlyoffice:
-    image: onlyoffice/documentserver:latest
-    ports: ["8082:80"]
-    environment: ["JWT_ENABLED=true","JWT_SECRET={secret}"]
-    volumes: ["./onlyoffice-data:/var/www/onlyoffice/Data","./onlyoffice-logs:/var/log/onlyoffice"]
-    restart: unless-stopped"""}
+{_office_block}
   kirracloud-https:
     image: nginx:alpine
     ports: ["8443:8443"]
