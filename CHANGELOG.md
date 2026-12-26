@@ -1,5 +1,18 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🗄️ **Pools automount at startup (Rasel 27 Dec, hub5 btrfs):** registered
+  pools that are not mounted after reboot are mounted by the portal
+  (btrfs device scan first, mount by UUID/LABEL with zstd compression,
+  fstab persisted by UUID with `nofail`; ZFS import+mount). Root and
+  already-mounted pools are untouched; failures are audit-logged.
+  Manual pool Mount does the same and persists fstab.
+- 📦 **App folders under /srv (Rasel 27 Dec):** installed apps now live
+  in `/srv/kirra-apps/<app>` — visible in File Manager (new shortcut)
+  and Nextcloud, on pool storage and backed up with /srv, instead of
+  hidden in `/opt/kirranas/apps`. Existing installed folders are copied
+  over once in the background (legacy kept as backup, state paths
+  updated); shipped Kirra app code stays in the install folder.
+  `KIRRANAS_APPS_DIR` overrides.
 - 🛠️ **System Tools is KirraNAS own — CasaOS, Webmin and Cosmos removed
   (Rasel 27 Dec):** System Tools now opens KirraNAS built-in Network,
   Storage, Services, Scheduler, Logs, Audit, Shell, Users, Shares,

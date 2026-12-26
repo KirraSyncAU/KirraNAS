@@ -658,7 +658,7 @@ class KirraNVRTests(unittest.TestCase):
             app.DEMO=False
             app.CONFIG_PATH=td/"config.json"
             app.STATE_PATH=td/"state.json"
-            app.APPS_DIR=td/"apps"
+            app.APPS_DIR=td/"apps"; app.EMBEDDED_APPS_DIR=td/"apps"
             app.is_live_mode=lambda: False
             app.audit=lambda *a,**k: None
             def _fake_install(bid,mode="docker"):
@@ -701,7 +701,7 @@ class KirraNVRTests(unittest.TestCase):
                 self.assertEqual(app.ensure_embedded_bundles_current(),[])
             finally:
                 (app.DEMO,app.CONFIG_PATH,app.STATE_PATH,app.APPS_DIR,
-                 app.start_bundle_install,app.is_live_mode,app.audit)=old
+                 app.start_bundle_install,app.is_live_mode,app.audit)=old; app.EMBEDDED_APPS_DIR=app.ROOT/"apps"
         src=Path(app.__file__).read_text()
         self.assertIn("ensure_embedded_bundles_current()",src)
     def test_bundle_update_backend_ytdlp_verify(self):
@@ -720,7 +720,7 @@ class KirraNVRTests(unittest.TestCase):
             app.audit=lambda *a,**k: None
             app.CONFIG_PATH=td/"config.json"
             app.STATE_PATH=td/"state.json"
-            app.APPS_DIR=td/"apps"
+            app.APPS_DIR=td/"apps"; app.EMBEDDED_APPS_DIR=td/"apps"
             shipped=app.APPS_DIR/"kirraplaysuite"
             (shipped/"static").mkdir(parents=True)
             (shipped/"app.py").write_text("# engine")
@@ -1856,9 +1856,9 @@ class PikiStudioTests(unittest.TestCase):
         self.assertEqual(app.gate_url(g,"192.168.1.10","app"),"/apps/pikistudio/")
         m=app.install_modes("pikistudio")
         self.assertEqual(m["native"],"builtin"); self.assertFalse(m["docker"])
-        self.assertTrue((app.APPS_DIR/"pikistudio"/"index.html").exists())
-        self.assertEqual((app.APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.6.0")
-        self.assertTrue((app.APPS_DIR/"pikistudio"/"docs"/"USER-GUIDE.md").exists())
+        self.assertTrue((app.EMBEDDED_APPS_DIR/"pikistudio"/"index.html").exists())
+        self.assertEqual((app.EMBEDDED_APPS_DIR/"pikistudio"/"VERSION").read_text().strip(),"0.6.0")
+        self.assertTrue((app.EMBEDDED_APPS_DIR/"pikistudio"/"docs"/"USER-GUIDE.md").exists())
     def test_dashboard_always_installed_running(self):
         apps=app.dashboard_bundle_apps({},{},port_open=lambda p: False,running_names=set())
         piki=[a for a in apps if a["id"]=="pikistudio"]

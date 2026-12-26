@@ -14,7 +14,19 @@ from urllib.parse import parse_qs, urlparse
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
-APPS_DIR = ROOT / "apps"
+EMBEDDED_APPS_DIR = ROOT / "apps"  # shipped Kirra app code (read-only source)
+def _apps_dir():
+    """Installed app folders live under /srv/kirra-apps (Rasel 27 Dec):
+    visible in File Manager/Nextcloud, on pool storage, backed up with
+    /srv — not hidden in /opt. Falls back to ROOT/apps where /srv is
+    unavailable (demo/dev). KIRRANAS_APPS_DIR overrides."""
+    env = os.environ.get("KIRRANAS_APPS_DIR")
+    if env:
+        return Path(env)
+    if Path("/srv").is_dir() and os.access("/srv", os.W_OK):
+        return Path("/srv/kirra-apps")
+    return ROOT / "apps"
+APPS_DIR = _apps_dir()
 DEMO = False
 # 32-bit machines (i386 etc.) cannot run Docker, so KirraNAS runs in
 # NAS-only mode there: users, disks/pools, shares, File Manager, network,
@@ -2054,6 +2066,38 @@ def install_default_apps():
     return {"ok": True, "job": jobs[0] if jobs else None, "jobs": jobs,
             "message": "Installing KirraCloud, KirraOffice and KirraPhotos (default) — progress in the task bar."}
 
+def migrate_app_folders_to_srv():
+    """Copy existing installed app folders from /opt/kirranas/apps to
+    /srv/kirra-apps once (background; legacy kept as backup, state
+    compose paths updated). Embedded shipped code stays in place."""
+    try:
+        if DEMO or APPS_DIR == EMBEDDED_APPS_DIR:
+            return []
+        APPS_DIR.mkdir(parents=True, exist_ok=True)
+        moved = []
+        for legacy in sorted(EMBEDDED_APPS_DIR.iterdir()):
+            if not legacy.is_dir():
+                continue
+            if not ((legacy / "docker-compose.yml").exists()
+                    or (legacy / "native" / "installed.json").exists()):
+                continue  # shipped code only, not an installed app
+            dest = APPS_DIR / legacy.name
+            if dest.exists():
+                continue
+            shutil.copytree(legacy, dest, symlinks=True)
+            moved.append(legacy.name)
+        if moved:
+            st = state()
+            for rec in (st.get("apps") or {}).values():
+                c = str(rec.get("compose") or "")
+                if c.startswith(str(EMBEDDED_APPS_DIR) + "/"):
+                    rec["compose"] = str(APPS_DIR) + c[len(str(EMBEDDED_APPS_DIR)):]
+            save_json(STATE_PATH, st)
+            audit("apps.folders.migrate_srv", ", ".join(moved))
+        return moved
+    except Exception:
+        return []
+
 def ensure_default_apps():
     """Default-installed KirraCloud + KirraOffice + KirraPhotos
     (Rasel, 26 Dec 2026): on an installed (not live/demo/32-bit
@@ -2103,7 +2147,7 @@ def _embedded_bundle_fingerprint(bundle_id):
     YouTube fetch with 404 "Not found", and no refresh fired because
     the fingerprint still matched). Template source is hashed, never
     the generated compose, so host IP / OIDC secret never enter it."""
-    folder = APPS_DIR / ("kirraplaysuite" if bundle_id in
+    folder = EMBEDDED_APPS_DIR / ("kirraplaysuite" if bundle_id in
                          ("kirraplay", "kirramedia", "kirracast") else bundle_id)
     h = hashlib.sha256()
     found = False
@@ -2133,7 +2177,7 @@ def _embedded_bundle_fingerprint(bundle_id):
 
 def _shipped_kirraplay_version():
     try:
-        return (APPS_DIR / "kirraplaysuite" / "VERSION").read_text().strip()
+        return (EMBEDDED_APPS_DIR / "kirraplaysuite" / "VERSION").read_text().strip()
     except Exception:
         return ""
 
@@ -6150,7 +6194,7 @@ def rclone_cmd(args, *endpoints):
 def backup_browse(endpoint=""):
     """Folder picker data: local pools/shares/home + rclone remote folders."""
     ep=str(endpoint or "").strip()
-    shortcuts=[{"name":"🗄️ Pools (/srv)","path":"/srv"},{"name":"🔗 Mounts & shares (/mnt)","path":"/mnt"},
+    shortcuts=[{"name":"🗄️ Pools (/srv)","path":"/srv"},{"name":"📦 App folders (/srv/kirra-apps)","path":"/srv/kirra-apps"},{"name":"🔗 Mounts & shares (/mnt)","path":"/mnt"},
                {"name":"🏠 Home folders (/home)","path":"/home"}]
     remotes=[{"name":"☁️ "+d["name"]+":","path":d["name"]+":","type":d.get("type",""),"owner":d.get("owner","")}
              for d in rclone_remote_details()]
@@ -7086,7 +7130,7 @@ def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=
             # Built-in apps (PikiStudio) ship with KirraNAS and are served
             # by the portal itself: installed+running whenever their
             # files are present, on every architecture (incl. NAS-only).
-            installed = (base/b["id"]/"index.html").exists()
+            installed = ((Path(apps_dir) if apps_dir else EMBEDDED_APPS_DIR)/b["id"]/"index.html").exists()
             running = installed
             configured = False
             if installed:
@@ -7334,7 +7378,7 @@ def gate_url(app, host, go, username=""):
 # top of the File Manager roots: normal users see only their own home
 # folder, configured share read/write permissions are honoured, and
 # writes land atomically (temp file + rename) owned by the user.
-PIKISTUDIO_DIR = APPS_DIR / "pikistudio"
+PIKISTUDIO_DIR = EMBEDDED_APPS_DIR / "pikistudio"
 _PIKI_MEDIA = {".mp4":"video",".webm":"video",".mov":"video",".mkv":"video",
     ".m4v":"video",".avi":"video",".png":"image",".jpg":"image",
     ".jpeg":"image",".gif":"image",".webp":"image",".svg":"image",
@@ -8449,8 +8493,8 @@ def install_bundle_native(bundle_id, job_id=None):
     native_dir=folder/"native"; native_dir.mkdir(parents=True,exist_ok=True)
     (native_dir/"kirranvr.service").write_text(unit)
     if bundle_id in KIRRAPLAY_APPS:
-        _shipped=APPS_DIR/"kirraplaysuite"/"app.py"
-        if not _shipped.exists() or not (APPS_DIR/"kirraplaysuite"/"static"/"index.html").exists():
+        _shipped=EMBEDDED_APPS_DIR/"kirraplaysuite"/"app.py"
+        if not _shipped.exists() or not (EMBEDDED_APPS_DIR/"kirraplaysuite"/"static"/"index.html").exists():
             return {"ok":False,"error":"KirraPlay Suite app files are missing from this KirraNAS install (apps/kirraplaysuite). Update/reinstall KirraNAS, then try again."}
     if bundle_id=="kirranvr" and not DEMO:
         _nvr=config().get("nvr",{})
@@ -8531,7 +8575,7 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         # Built-in zero-setup install: files ship with KirraNAS, the
         # portal serves them behind the KirraNAS login. No Docker, no
         # native service, works in 32-bit NAS-only mode too.
-        if not (APPS_DIR/"pikistudio"/"index.html").exists():
+        if not (EMBEDDED_APPS_DIR/"pikistudio"/"index.html").exists():
             return {"ok":False,"error":"PikiStudio files are missing from this KirraNAS install (apps/pikistudio). Update/reinstall KirraNAS, then try again."}
         st=state(); st.setdefault("apps",{})["pikistudio"]={
             "installed":True,"running":True,"name":"PikiStudio (video editor)",
@@ -8551,7 +8595,7 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         # Separate KirraPlay/Media/Cast folders get the shipped engine
         # copied in (compose mounts ./app.py + ./static); data/ and
         # OIDC secret are preserved across updates.
-        _src=APPS_DIR/"kirraplaysuite"
+        _src=EMBEDDED_APPS_DIR/"kirraplaysuite"
         if not (_src/"app.py").exists():
             return {"ok":False,"error":"KirraPlay app files are missing from this KirraNAS install (apps/kirraplaysuite). Update/reinstall KirraNAS, then try again."}
         shutil.copy2(_src/"app.py",folder/"app.py")
@@ -8561,7 +8605,7 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
     if bundle_id in ("kirraencode","kirrabackup","kirrawatch"):
         # Compose mounts ./app.py shipped inside KirraNAS; copy it into
         # the bundle folder so the container never mounts an empty dir.
-        _shipped=APPS_DIR/bundle_id/"app.py"
+        _shipped=EMBEDDED_APPS_DIR/bundle_id/"app.py"
         if not _shipped.exists():
             return {"ok":False,"error":f"{bundle_id} app files are missing from this KirraNAS install (apps/{bundle_id}/app.py). Update/reinstall KirraNAS, then try again."}
         if _shipped.resolve() != (folder/"app.py").resolve():
@@ -8570,7 +8614,7 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         # Compose mounts ./app.py (shipped inside KirraNAS); if an older
         # install folder lost it, restore from the shipped copy so the
         # container never mounts an empty directory over app.py.
-        _shipped=APPS_DIR/"kirraphotos-app"/"app.py"
+        _shipped=EMBEDDED_APPS_DIR/"kirraphotos-app"/"app.py"
         if not _shipped.exists():
             return {"ok":False,"error":"KirraPhotos app files are missing from this KirraNAS install (apps/kirraphotos-app/app.py). Update/reinstall KirraNAS, then try again."}
     if bundle_id=="kirranvr" and not DEMO:
@@ -9154,6 +9198,68 @@ def list_pools():
             pass
     return out
 
+def _blkid_uuid(pool):
+    for d in pool.get("disks") or []:
+        try:
+            r = subprocess.run(["blkid", "-s", "UUID", "-o", "value", "/dev/" + d],
+                               capture_output=True, text=True, timeout=15)
+            if r.stdout.strip():
+                return r.stdout.strip()
+        except Exception:
+            pass
+    return ""
+
+def ensure_pools_automount():
+    """Automount registered pools at portal startup (Rasel 27 Dec,
+    hub5 btrfs pool not mounted after reboot): btrfs/ext4/xfs by
+    UUID/LABEL + fstab persist (nofail), ZFS import+mount. Root and
+    already-mounted pools are left alone; failures are audited, never
+    fatal. Runs as root (portal service); no-op in demo/live."""
+    done = []
+    try:
+        if DEMO or is_live_mode() or os.geteuid() != 0:
+            return done
+        # btrfs multi-device: make sure all member devices are scanned
+        subprocess.run(["btrfs", "device", "scan"], capture_output=True, timeout=60)
+        for pool in config().get("pools", []):
+            mount = pool.get("mountpoint", "")
+            name = pool.get("name", "")
+            if not mount or mount == "/" or os.path.ismount(mount):
+                continue
+            try:
+                if pool.get("fs") == "zfs":
+                    subprocess.run(["zpool", "import", name],
+                                   capture_output=True, timeout=120)
+                    r = subprocess.run(["zfs", "mount", name],
+                                       capture_output=True, text=True, timeout=120)
+                else:
+                    src = ("UUID=" + pool["uuid"]) if pool.get("uuid") else \
+                          ("LABEL=" + name if pool.get("fs") == "btrfs"
+                           else "/dev/" + (pool.get("disks") or [""])[0])
+                    opts = ("compress=zstd:3,noatime" if pool.get("fs") == "btrfs"
+                            else "defaults")
+                    Path(mount).mkdir(parents=True, exist_ok=True)
+                    r = subprocess.run(["mount", "-t", pool.get("fs") or "auto",
+                                        "-o", opts, src, mount],
+                                       capture_output=True, text=True, timeout=120)
+                if r.returncode == 0 and os.path.ismount(mount):
+                    done.append(name)
+                    if pool.get("fs") == "btrfs":
+                        uuid = pool.get("uuid") or _blkid_uuid(pool)
+                        if uuid:
+                            _fstab_persist(uuid, mount, "btrfs",
+                                           "compress=zstd:3,noatime,nofail")
+                else:
+                    audit("pool.automount.failed",
+                          f"{name} {mount}: {(r.stdout + r.stderr).strip()[:300]}")
+            except Exception as ex:
+                audit("pool.automount.failed", f"{name} {mount}: {ex}")
+        if done:
+            audit("pool.automount", ", ".join(done))
+    except Exception:
+        pass
+    return done
+
 def pool_mount_action(name, action):
     pool = next((x for x in list_pools() if x.get("name") == name), None)
     if not pool:
@@ -9166,7 +9272,12 @@ def pool_mount_action(name, action):
     if pool.get("fs") == "zfs":
         steps = [["zfs", "mount", name]] if action == "mount" else [["zfs", "umount", name]]
     elif action == "mount":
-        steps = [["mkdir", "-p", mount], ["mount", "/dev/" + pool["disks"][0], mount]]
+        src = ("UUID=" + pool["uuid"]) if pool.get("uuid") else \
+              ("LABEL=" + name if pool.get("fs") == "btrfs" and pool.get("disks")
+               else "/dev/" + pool["disks"][0])
+        opts = "compress=zstd:3,noatime" if pool.get("fs") == "btrfs" else "defaults"
+        steps = [["mkdir", "-p", mount],
+                 ["mount", "-t", pool.get("fs") or "auto", "-o", opts, src, mount]]
     else:
         steps = [["umount", mount]]
     audit(f"pool.{action}", name)
@@ -9174,6 +9285,10 @@ def pool_mount_action(name, action):
         r = subprocess.run(step, capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             return {"ok": False, "message": (r.stdout + r.stderr).strip()[:1000]}
+    if action == "mount" and pool.get("fs") == "btrfs":
+        uuid = pool.get("uuid") or _blkid_uuid(pool)
+        if uuid:
+            _fstab_persist(uuid, mount, "btrfs", "compress=zstd:3,noatime,nofail")
     return {"ok": True, "message": f"Pool {name} {action}ed at {mount}"}
 
 # --- import / export existing pools (move disks between systems safely) ---
@@ -10346,7 +10461,7 @@ def page(username="admin"):
               else "<span class=muted>No apps installed yet — open the App Store.</span>")
     def _bundle_card(b):
         if b.get("builtin"):
-            _inst=(APPS_DIR/b["id"]/"index.html").exists()
+            _inst=(EMBEDDED_APPS_DIR/b["id"]/"index.html").exists()
             return (f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>{app_icon_svg(b['id'],b['name'],size=24)}</div>"
             f"<div><h3>{b['name']}</h3><p class=muted>Built-in app · zero setup · no Docker</p></div>"
             f"<span class='dot {'on' if _inst else 'off'}' title='{'Installed and running' if _inst else 'Files missing'}'></span></div>"
@@ -14146,6 +14261,8 @@ def main():
         repair_host_change_async()
         # KirraCloud + KirraOffice + KirraPhotos default installed:
         # once, background with task-bar progress; never live/demo/32-bit.
+        threading.Thread(target=migrate_app_folders_to_srv, daemon=True).start()
+        threading.Thread(target=ensure_pools_automount, daemon=True).start()
         ensure_default_apps()
         # Curl update carried new embedded bundle code (KirraPlay/
         # KirraPhotos): refresh installed bundles once in the
