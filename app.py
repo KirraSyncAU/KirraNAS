@@ -1081,6 +1081,23 @@ def remote_access_status(role="admin"):
 def _install_pkg_hint(tool):
     return {"ok":False,"error":f"{tool} is not installed yet. Use the Install button (needs internet), then continue the wizard."}
 
+def _generate_csr(domain):
+    """CSR + private key for an optional FreeSSL/real certificate.
+    Key stays on the NAS (0600, never returned); only the CSR is shown."""
+    domain=(domain or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}",domain):
+        return {"ok":False,"error":"Enter your domain first (like nas.example.com) — the certificate is issued for that name."}
+    key=ROOT/".freessl-key.pem"; csr=ROOT/".freessl.csr"
+    r=subprocess.run(["openssl","req","-new","-newkey","rsa:2048","-nodes",
+        "-keyout",str(key),"-out",str(csr),"-subj",f"/CN={domain}",
+        "-addext",f"subjectAltName=DNS:{domain}"],
+        capture_output=True,text=True,timeout=60)
+    if r.returncode or not csr.exists():
+        return {"ok":False,"error":"CSR generation failed: "+(r.stderr or "")[-300:]}
+    key.chmod(0o600)
+    return {"ok":True,"csr":csr.read_text(),"domain":domain,
+            "message":"CSR ready for "+domain+". Paste it into FreeSSL (optional — e.g. your Spaceship FreeSSL or another free provider), complete their domain check, then paste the issued certificate below. Your private key never leaves this NAS."}
+
 def remote_access_action(form, role="admin"):
     action=form.get("action",[""])[0]
     if DEMO: return {"ok":True,"message":"Demo mode: no changes made.","status":remote_access_status()}
@@ -1149,6 +1166,36 @@ def remote_access_action(form, role="admin"):
         cfg=config()
         threading.Timer(2,lambda: subprocess.run(["systemctl","restart","kirranas"],timeout=60)).start()
         return {"ok":True,"message":"Self-signed certificate issued/renewed (same KirraNAS CA, covers "+lan_ip()+" and this hostname). Portal restarting — reconnect in a few seconds; accept the browser warning once if shown. Apps pick up the new certificate when reopened/restarted.","status":remote_access_status()}
+    if action=="csr-generate":
+        r=_generate_csr(form.get("domain",[""])[0])
+        if r.get("ok"): audit("remote.csr_generated",r["domain"])
+        r["status"]=remote_access_status(); return r
+    if action=="freessl-install":
+        cert=form.get("cert",[""])[0].strip()
+        domain=form.get("domain",[""])[0].strip().lower()
+        key=ROOT/".freessl-key.pem"
+        if "BEGIN CERTIFICATE" not in cert:
+            return {"ok":False,"error":"Paste the full issued certificate (BEGIN CERTIFICATE … END CERTIFICATE)."}
+        if not key.exists():
+            return {"ok":False,"error":"No CSR key on this NAS yet — generate the CSR first (same domain), then install the certificate issued for it."}
+        tc=ROOT/".freessl-cert.pem"; tc.write_text(cert+"\n")
+        def _pub(args):
+            r=subprocess.run(args,capture_output=True,text=True,timeout=30); return r.stdout.strip()
+        cp=_pub(["openssl","x509","-pubkey","-noout","-in",str(tc)])
+        kp=_pub(["openssl","pkey","-pubout","-in",str(key)])
+        if not cp or cp!=kp:
+            tc.unlink(missing_ok=True)
+            return {"ok":False,"error":"That certificate does not match the CSR key on this NAS — nothing installed. Use the certificate issued for the CSR generated here."}
+        for name in ("cert.pem","key.pem"):
+            src=ROOT/name
+            if src.exists(): shutil.copy2(src,ROOT/(name+".selfsigned.bak"))
+        shutil.copy2(tc,ROOT/"cert.pem"); shutil.copy2(key,ROOT/"key.pem")
+        (ROOT/"key.pem").chmod(0o600); tc.unlink(missing_ok=True)
+        cfg=config(); ra=cfg.setdefault("remote_access",{})
+        if domain: ra["domain"]=domain
+        save_json(CONFIG_PATH,cfg); audit("remote.freessl_installed",domain)
+        threading.Timer(2,lambda: subprocess.run(["systemctl","restart","kirranas"],timeout=60)).start()
+        return {"ok":True,"message":"FreeSSL certificate installed. Portal restarting — reconnect at https://"+(domain or lan_ip())+":"+str(cfg.get("portal_port",8768))+"/ — no browser warning for that name. Renew before it expires (free certs are usually 90 days): generate a fresh CSR here and repeat.","status":remote_access_status()}
     if action=="byo-cert":
         cert=form.get("cert",[""])[0].strip(); key=form.get("key",[""])[0].strip(); domain=form.get("domain",[""])[0].strip()
         if "BEGIN CERTIFICATE" not in cert or "PRIVATE KEY" not in key:
@@ -9912,6 +9959,14 @@ table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
 details.raw{margin-top:8px}details.raw summary{cursor:pointer;color:#b9aede;font-size:12.5px}
 details.raw pre{font-size:11.5px}
 .fmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:12px;margin-top:12px}
+.fmgrid.s{grid-template-columns:repeat(auto-fill,minmax(84px,1fr))}.fmgrid.s .fmthumb{height:58px}.fmgrid.s .fmitem .ic{font-size:28px}
+.fmgrid.l{grid-template-columns:repeat(auto-fill,minmax(170px,1fr))}.fmgrid.l .fmthumb{height:132px}.fmgrid.l .fmitem .ic{font-size:52px}
+.fmgrid.list{display:flex;flex-direction:column;gap:6px}
+.fmgrid.list .fmitem{display:flex;align-items:center;gap:12px;text-align:left;padding:8px 44px 8px 40px;min-height:56px}
+.fmgrid.list .fmthumbwrap{flex:0 0 64px}.fmgrid.list .fmthumb{width:64px;height:44px;margin:0}
+.fmgrid.list .fmitem .ic{font-size:30px;flex:0 0 44px;text-align:center}
+.fmgrid.list .fmitem .nm{flex:1;font-size:14px}.fmgrid.list .fmitem .mt{white-space:nowrap}
+.fmviewbtn.active{background:#e8b64c;color:#241a45}
 .fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
 .fmitem:hover{border-color:#e8b64c}.fmitem{position:relative}.fmitem.sel{outline:2px solid #e8b64c;background:rgba(232,182,76,.12)}.fmitem .tick{position:absolute;top:6px;left:6px;width:20px;height:20px;accent-color:#e8b64c;cursor:pointer;z-index:2}.fmitem .dots{position:absolute;top:4px;right:4px;padding:2px 8px;z-index:2}.fmmenu{position:fixed;z-index:9999;background:#1d1433;border:1px solid #7c5cff;border-radius:12px;padding:6px;min-width:210px;box-shadow:0 12px 32px rgba(0,0,0,.55)}.fmmenu button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 10px;border-radius:8px;cursor:pointer}.fmmenu button:hover{background:rgba(124,92,255,.35)}.fmbottom{position:sticky;bottom:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1d1433;border:1px solid #e8b64c;border-radius:14px;padding:10px;margin-top:12px}.fmitem .ic{font-size:38px;display:block}
 .fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
@@ -10062,6 +10117,12 @@ __STORE_BTN__
 <button class=ghost id=fmMkdir>➕ New folder</button>
 <label class=ghost style="cursor:pointer">⬆ Upload files<input type=file id=fmUpload multiple style="display:none"></label>
 <label class=ghost style="cursor:pointer">📁 Upload folder<input type=file id=fmUploadDir webkitdirectory style="display:none"></label>
+<span style="margin-left:auto"></span>
+<button class="ghost fmviewbtn" id=fmViewThumb title="Thumbnail view">🖼️ Thumbnails</button>
+<button class="ghost fmviewbtn" id=fmViewList title="List view">☰ List</button>
+<button class="ghost fmviewbtn" id=fmSizeS title="Small thumbnails">S</button>
+<button class="ghost fmviewbtn" id=fmSizeM title="Medium thumbnails">M</button>
+<button class="ghost fmviewbtn" id=fmSizeL title="Large thumbnails">L</button>
 </div>
 <p><b id=fmPath>/srv</b></p>
 <div id=fmList></div><div id=fmBottom></div>
@@ -10371,7 +10432,13 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <h4>Step 3 — SSL certificate</h4>
 <p class=muted><b>Self-signed (KirraNAS CA):</b> one click issues or renews it for the current IP, hostname and saved domain — same CA, so devices that trusted it stay trusted. Portal restarts; accept the browser warning once if shown. A real certificate below is never overwritten by this button.</p>
 <p><button type=button class=ra-admin onclick="raRenew()">🔐 Issue / renew self-signed SSL (one click)</button></p>
-<h4>Real SSL certificate (optional)</h4>
+<h4>FreeSSL certificate (optional)</h4>
+<p class=muted>Want a real certificate without the browser warning, free? Use <b>FreeSSL</b> (optional — e.g. Spaceship FreeSSL or another free provider): <b>1</b> enter your domain above, <b>2</b> generate a CSR here (private key stays on this NAS, never shown), <b>3</b> paste the CSR into FreeSSL and complete their domain check, <b>4</b> paste the issued certificate below and install. Free certs usually last ~90 days — repeat to renew. Self-signed above keeps working if you skip this.</p>
+<p><button type=button class=ra-admin onclick="raCsr()">📜 Generate CSR for FreeSSL</button></p>
+<p><label>CSR (copy into FreeSSL)<br><textarea id=raCsrOut rows=4 cols=52 readonly placeholder="Generated CSR appears here"></textarea></label></p>
+<p><label>Issued FreeSSL certificate (PEM)<br><textarea class=ra-admin id=raFreeCert rows=4 cols=52></textarea></label></p>
+<p><button type=button class=ra-admin onclick="raFreeSsl()">✅ Install FreeSSL certificate</button></p>
+<h4>Real SSL certificate (optional, paste your own)</h4>
 <p class=muted><b>Let's Encrypt DNS-01</b> (works without open ports): install certbot + your DNS plugin, run <code>certbot certonly --dns-&lt;provider&gt; -d nas.example.com</code>, then paste fullchain + privkey below. Or paste a certificate from your domain provider. Pair is validated before install; portal restarts.</p>
 <p><label>Domain<br><input class=ra-admin id=raDomain size=36 placeholder="nas.example.com"></label>
 <button type=button class=ra-admin onclick="raDomain()">Save domain / update SSO issuer</button></p>
@@ -10457,6 +10524,13 @@ async function raDomain(){const o=document.getElementById('raOut');
  const r=await post('/api/remote-access',{action:'domain',domain:document.getElementById('raDomain').value});
  o.textContent=r.message||r.error||'Done';raLoad();}
 async function raRenew(){if(!await kirraConfirm('Issue / renew self-signed SSL?','A new self-signed certificate (same KirraNAS CA) is issued for the current IP, hostname and saved domain. Portal restarts — reconnect in a few seconds and accept the browser warning once if shown.','Issue / renew',false,'🔐'))return;raAct('renew-selfsigned');}
+async function raCsr(){const o=document.getElementById('raOut');o.textContent='Generating CSR…';
+ const r=await post('/api/remote-access',{action:'csr-generate',domain:document.getElementById('raDomain').value});
+ if(r.csr)document.getElementById('raCsrOut').value=r.csr;
+ o.textContent=r.message||r.error||'Done';}
+async function raFreeSsl(){const o=document.getElementById('raOut');o.textContent='Validating…';
+ const r=await post('/api/remote-access',{action:'freessl-install',cert:document.getElementById('raFreeCert').value,domain:document.getElementById('raDomain').value});
+ o.textContent=r.message||r.error||'Done';raLoad();}
 async function raByo(){const o=document.getElementById('raOut');o.textContent='Validating…';
  const r=await post('/api/remote-access',{action:'byo-cert',cert:document.getElementById('raCert').value,key:document.getElementById('raKey').value,domain:document.getElementById('raDomain').value});
  o.textContent=r.message||r.error||'Done';raLoad();}
@@ -11626,6 +11700,19 @@ function pickBackup(inputId,title){
 window.pickBackup=pickBackup;
 async function initFiles(root){
  const q=s=>root.querySelector(s); let cur='/srv', parent=null, mediaList=[];
+ let fmView='thumb', fmSize='m';
+ try{fmView=localStorage.getItem('kirraFmView')||'thumb';fmSize=localStorage.getItem('kirraFmSize')||'m';}catch(e){}
+ function fmViewUI(){const map={fmViewThumb:fmView==='thumb',fmViewList:fmView==='list',fmSizeS:fmSize==='s',fmSizeM:fmSize==='m',fmSizeL:fmSize==='l'};
+  Object.entries(map).forEach(([id,on])=>{const b=q('#'+id);if(b)b.classList.toggle('active',!!on);});
+  ['fmSizeS','fmSizeM','fmSizeL'].forEach(id=>{const b=q('#'+id);if(b)b.style.display=fmView==='list'?'none':'';});}
+ function setFmView(v){fmView=v;try{localStorage.setItem('kirraFmView',v);}catch(e){}fmViewUI();go(cur);}
+ function setFmSize(z){fmSize=z;try{localStorage.setItem('kirraFmSize',z);}catch(e){}fmViewUI();go(cur);}
+ q('#fmViewThumb').onclick=()=>setFmView('thumb');
+ q('#fmViewList').onclick=()=>setFmView('list');
+ q('#fmSizeS').onclick=()=>setFmSize('s');
+ q('#fmSizeM').onclick=()=>setFmSize('m');
+ q('#fmSizeL').onclick=()=>setFmSize('l');
+ fmViewUI();
  function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
  async function go(path){
   const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
@@ -11718,7 +11805,7 @@ async function initFiles(root){
     t.classList.toggle('sel',on);
     const tick=t.querySelector('.tick');if(tick)tick.checked=on;});
    bottomBar();}
-  q('#fmList').innerHTML='<div class=fmgrid>'+(r.entries.map(en=>{
+  q('#fmList').innerHTML='<div class="fmgrid '+(fmView==='list'?'list':fmSize)+'">'+(r.entries.map(en=>{
    const full=(cur==='/'?'':cur)+'/'+en.name;
    const ext=extOf(en.name);
    const THUMB=['jpg','jpeg','png','gif','webp','bmp','avif','heic','heif','tif','tiff','mp4','webm','mov','mkv','avi','m4v'];

@@ -1,5 +1,15 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🖼️☰ File Manager view options: **Thumbnails / List** toggle in the
+  toolbar (list rows keep a small thumbnail, name, size and date;
+  tick-box, ⋯ menu and bottom selection bar work in both), plus
+  **S / M / L** thumbnail sizes. Choice remembered per browser.
+- 📜 FreeSSL (optional): Settings → Remote Access → FreeSSL —
+  generate a CSR on the NAS (private key stays on the NAS, never
+  shown), paste it into FreeSSL (e.g. Spaceship FreeSSL), then paste
+  the issued certificate back to install it (validated against the
+  CSR key; portal restarts; ~90-day renewal by repeating). Optional:
+  one-click self-signed SSL keeps working without it.
 - 🛠️ Grouped System menu (Rasel 26 Dec): the left panel is now
   grouped — **Kirra System** (Desktop, System Tools, Network,
   Storage, Services, Scheduler, Logs, Audit, Shell, Settings),

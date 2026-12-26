@@ -2499,3 +2499,35 @@ class PrinterTests(unittest.TestCase):
             self.assertIn("admin only", r["error"])
         finally:
             app.DEMO = old
+
+    def test_file_manager_thumbnail_list_view(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("fmViewThumb", "🖼️ Thumbnails", "fmViewList",
+                    "☰ List", "kirraFmView", "kirraFmSize",
+                    ".fmgrid.list", "setFmView", "setFmSize"):
+            self.assertIn(tok, src, tok)
+
+    def test_freessl_optional_csr_flow(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("FreeSSL certificate (optional)", "csr-generate",
+                    "freessl-install", "raCsr", "raFreeSsl",
+                    ".freessl-key.pem"):
+            self.assertIn(tok, src, tok)
+        import tempfile
+        old_root, old_demo = app.ROOT, app.DEMO
+        try:
+            app.ROOT = Path(tempfile.mkdtemp()); app.DEMO = False
+            bad = app._generate_csr("not a domain")
+            self.assertFalse(bad["ok"])
+            r = app._generate_csr("nas.example.com")
+            self.assertTrue(r["ok"], r)
+            self.assertIn("BEGIN CERTIFICATE REQUEST", r["csr"])
+            self.assertNotIn("PRIVATE KEY", r["csr"])
+            self.assertTrue((app.ROOT / ".freessl-key.pem").exists())
+            # non-admin cannot use it
+            rr = app.remote_access_action(
+                {"action": ["csr-generate"], "domain": ["nas.example.com"]},
+                role="user")
+            self.assertFalse(rr["ok"])
+        finally:
+            app.ROOT, app.DEMO = old_root, old_demo
