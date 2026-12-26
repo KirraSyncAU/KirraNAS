@@ -115,7 +115,7 @@
       "id": "metube",
       "name": "MeTube",
       "category": "Media",
-      "description": "Simple web UI to download YouTube and other videos (yt-dlp) straight onto your NAS.",
+      "description": "Simple web UI to download YouTube and other videos (yt-dlp) straight onto your NAS. Downloads land in /srv/kirra-apps/metube/downloads.",
       "image": "ghcr.io/alexta69/metube:latest",
       "port": 8087,
       "container_port": 8081,
@@ -129,7 +129,14 @@
         "docker",
         "native"
       ],
-      "native_status": "available"
+      "native_status": "available",
+      "environment": [
+        "DOWNLOAD_DIR=/downloads",
+        "STATE_DIR=/downloads/.metube",
+        "TEMP_DIR=/downloads",
+        "PUID=1000",
+        "PGID=1000"
+      ]
     },
     {
       "id": "nextcloud",

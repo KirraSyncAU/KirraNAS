@@ -310,11 +310,30 @@ def install_app(app_id, apps_dir=None):
                   f"issuer {issuer}. " + ("OIDC settings injected at install."
                   if env else "Finish OIDC in the app's Settings > Authentication "
                   "with the client ID/secret in KirraNAS config."))
+    # Pre-create relative volume folders so Docker does not create them
+    # root-owned; MeTube runs as PUID 1000 and its /add fetch crashed
+    # (HTTP 500, hub12 27 Dec 2026) when downloads/state were unwritable.
+    for _v in app.get("volumes", []):
+        _host = str(_v).split(":")[0]
+        if _host.startswith("./"):
+            _d = folder / _host[2:]
+            try:
+                _d.mkdir(parents=True, exist_ok=True)
+                if app_id == "metube" and os.geteuid() == 0:
+                    for _p in (_d, _d / ".metube"):
+                        _p.mkdir(parents=True, exist_ok=True)
+                        os.chown(_p, 1000, 1000)
+            except Exception:
+                pass
     compose.write_text(f"# {app['name']} — installed by KirraNAS\n" + compose_for(app))
     s = state(); s.setdefault("apps", {})[app_id] = {"installed": True, "running": False, "compose": str(compose)}
     save_state(s)
     if shutil.which("docker") and not DEMO:
-        r = subprocess.run(["docker", "compose", "-f", str(compose), "up", "-d"],
+        # Pull first: reinstall must actually refresh the image (yt-dlp
+        # fetch fixes land upstream in :latest), not reuse a stale one.
+        subprocess.run(["docker", "compose", "-f", str(compose), "pull"],
+                       capture_output=True, text=True, timeout=600)
+        r = subprocess.run(["docker", "compose", "-f", str(compose), "up", "-d", "--force-recreate"],
                            capture_output=True, text=True, timeout=300)
         if r.returncode == 0:
             s["apps"][app_id]["running"] = True; save_state(s)
@@ -8328,7 +8347,7 @@ for _bid,(_mode,_port,_https) in KIRRAPLAY_APPS.items():
 CATALOG_NATIVE_SPECS={
  "metube":{"port":8087,"arches":{"x86_64":"x64","aarch64":"arm64"},
    "apt":"ca-certificates curl tar python3 python3-venv ffmpeg git aria2 unzip",
-   "script":"mkdir -p /opt/metube {home}/downloads {home}/state && (test -d /opt/metube/app || git clone --depth 1 https://github.com/alexta69/metube /opt/metube-src && cp -a /opt/metube-src/. /opt/metube/) && (test -x /opt/metube/.venv/bin/python || python3 -m venv /opt/metube/.venv) && /opt/metube/.venv/bin/pip install -q --upgrade pip yt-dlp && (test -f /opt/metube/requirements.txt && /opt/metube/.venv/bin/pip install -q -r /opt/metube/requirements.txt || /opt/metube/.venv/bin/pip install -q aiohttp python-socketio yt-dlp) && (test -d /opt/metube/ui/dist || (curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-{arch}.tar.xz | tar -xJ -C /opt && mv /opt/node-v22.14.0-linux-{arch} /opt/node22 2>/dev/null; cd /opt/metube/ui && PATH=/opt/node22/bin:$PATH npm install --no-audit --no-fund && PATH=/opt/node22/bin:$PATH npx ng build)) && (command -v deno >/dev/null || case $(uname -m) in x86_64) _da=x86_64-unknown-linux-gnu;; aarch64) _da=aarch64-unknown-linux-gnu;; *) _da=;; esac; if [ -n \"$_da\" ]; then curl -fsSL https://github.com/denoland/deno/releases/latest/download/deno-$_da.zip -o /tmp/deno.zip && unzip -qo /tmp/deno.zip -d /usr/local/bin && chmod +x /usr/local/bin/deno; fi) || true",
+   "script":"mkdir -p /opt/metube {home}/downloads {home}/state && (test -d /opt/metube/app || git clone --depth 1 https://github.com/alexta69/metube /opt/metube-src && cp -a /opt/metube-src/. /opt/metube/) && (test -x /opt/metube/.venv/bin/python || python3 -m venv /opt/metube/.venv) && /opt/metube/.venv/bin/pip install -q --upgrade pip 'yt-dlp[default,curl-cffi,deno]' aiohttp 'python-socketio>=5,<6' watchfiles && (test -d /opt/metube/ui/dist/metube/browser || (curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-{arch}.tar.xz | tar -xJ -C /opt && mv /opt/node-v22.14.0-linux-{arch} /opt/node22 2>/dev/null; cd /opt/metube/ui && PATH=/opt/node22/bin:$PATH corepack enable && PATH=/opt/node22/bin:$PATH CI=true pnpm install && PATH=/opt/node22/bin:$PATH pnpm run build)) && (command -v deno >/dev/null || case $(uname -m) in x86_64) _da=x86_64-unknown-linux-gnu;; aarch64) _da=aarch64-unknown-linux-gnu;; *) _da=;; esac; if [ -n \"$_da\" ]; then curl -fsSL https://github.com/denoland/deno/releases/latest/download/deno-$_da.zip -o /tmp/deno.zip && unzip -qo /tmp/deno.zip -d /usr/local/bin && chmod +x /usr/local/bin/deno; fi) || true",
    "exec":"/opt/metube/.venv/bin/python /opt/metube/app/main.py",
    "env":{"DOWNLOAD_DIR":"{home}/downloads","STATE_DIR":"{home}/state","TEMP_DIR":"{home}/downloads","HOST":"0.0.0.0","PORT":"8087","URL_PREFIX":""}},
  "filebrowser":{"port":8084,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},

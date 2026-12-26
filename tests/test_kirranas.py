@@ -2804,6 +2804,15 @@ class CatalogNativeTests(unittest.TestCase):
         cat = {a["id"]: a for a in app.CATALOG}
         self.assertEqual(cat["metube"]["native_status"], "available")
         self.assertIn("native", cat["metube"]["install_modes"])
+        # fetch fix (hub12 27 Dec): native deps incl. watchfiles + yt-dlp
+        # extras, Docker env pins downloads/state + PUID, reinstall pulls
+        self.assertIn("watchfiles", spec["script"])
+        self.assertIn("yt-dlp[default,curl-cffi,deno]", spec["script"])
+        self.assertIn("DOWNLOAD_DIR=/downloads", cat["metube"]["environment"])
+        self.assertIn("PUID=1000", cat["metube"]["environment"])
+        src = Path(app.__file__).read_text()
+        self.assertIn('"pull"]', src)
+        self.assertIn("os.chown(_p, 1000, 1000)", src)
         # docker-only stays honest
         self.assertFalse(app.native_available("immich"))
         r = app.start_catalog_install("immich", "native")

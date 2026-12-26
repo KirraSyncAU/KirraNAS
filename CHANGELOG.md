@@ -1,5 +1,14 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 📥 **MeTube fetch fix (hub12, Rasel 27 Dec):** `/add` returned HTTP 500
+  on hub12 while browse/history worked. Docker install now pins
+  `DOWNLOAD_DIR/STATE_DIR/TEMP_DIR=/downloads` + `PUID/PGID=1000`,
+  pre-creates and chowns the downloads/state folders, and reinstall
+  pulls the latest image + force-recreates (stale yt-dlp no longer
+  survives a reinstall). Native spec fixed too: installs
+  `yt-dlp[default,curl-cffi,deno]` + `watchfiles` (upstream dropped
+  requirements.txt) and builds the UI with pnpm. Downloads:
+  `/srv/kirra-apps/metube/downloads`.
 - 🗄️ **Pools automount at startup (Rasel 27 Dec, hub5 btrfs):** registered
   pools that are not mounted after reboot are mounted by the portal
   (btrfs device scan first, mount by UUID/LABEL with zstd compression,
