@@ -1,5 +1,10 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🧪 **Demo Installed Apps shows the Kirra apps (Rasel 28 Dec):**
+  DEMO mode now seeds KirraWatch, KirraBackup, KirraEncode,
+  KirraPhotos, KirraPlay Suite, KirraNVR, KirraCloud and KirraTeam
+  Vault as installed + running (sample data), and the demo's sample
+  container list matches.
 - 🧪 **KirraNAS exact-portal live demo (Rasel 28 Dec):** the GitHub
   Pages demo at https://kirrasyncau.github.io/KirraNAS/demo/ is now
   the real portal layout/windows with sample data only (DEMO banner,

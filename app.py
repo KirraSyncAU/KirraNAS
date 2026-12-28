@@ -217,7 +217,13 @@ def _username_taken(name, cfg=None):
 
 def state():
     if DEMO:
-        return {"apps": {"immich": {"installed": True, "running": True}, "jellyfin": {"installed": True, "running": False}}}
+        # Demo Installed Apps shows the Kirra apps (Rasel, 28 Dec 2026)
+        # installed + running, sample data only.
+        kirra = ("kirrawatch", "kirrabackup", "kirraencode",
+                 "kirraphotos-app", "kirraplaysuite", "kirranvr",
+                 "nextcloud-onlyoffice", "kirrateam-vault")
+        return {"apps": {k: {"installed": True, "running": True}
+                         for k in kirra}}
     return load_json(STATE_PATH, {"apps": {}})
 
 def save_state(s):

@@ -107,15 +107,30 @@ def sample_overrides(data):
     data["/api/docker"] = {
         "available": True,
         "containers": [
-            {"name": "immich", "image": "ghcr.io/immich-app/immich-server:release",
-             "status": "Up 3 days (healthy)", "ports": "2283/tcp"},
-            {"name": "jellyfin", "image": "jellyfin/jellyfin:latest",
-             "status": "Up 3 days", "ports": "8096/tcp"},
+            {"name": "kirrawatch", "image": "kirrasyncau/kirrawatch:latest",
+             "status": "Up 3 days (healthy)", "ports": "8767/tcp"},
+            {"name": "kirrabackup", "image": "kirrasyncau/kirrabackup:latest",
+             "status": "Up 3 days", "ports": "8766/tcp"},
+            {"name": "kirraencode", "image": "kirrasyncau/kirraencode:latest",
+             "status": "Up 3 days", "ports": "8765/tcp"},
+            {"name": "kirraphotos-app", "image": "kirrasyncau/kirraphotos:latest",
+             "status": "Up 3 days (healthy)", "ports": "8771/tcp"},
+            {"name": "kirraplaysuite", "image": "kirrasyncau/kirraplaysuite:latest",
+             "status": "Up 3 days", "ports": "8772/tcp"},
+            {"name": "kirranvr", "image": "kirrasyncau/kirranvr:latest",
+             "status": "Up 3 days", "ports": "8770/tcp"},
+            {"name": "kirracloud", "image": "nextcloud:stable",
+             "status": "Up 3 days (healthy)", "ports": "8080/tcp"},
             {"name": "kirraoffice", "image": "onlyoffice/documentserver:latest",
-             "status": "Up 3 days", "ports": "8445/tcp"}],
+             "status": "Up 3 days", "ports": "8082/tcp"}],
         "images": [
-            {"repo": "ghcr.io/immich-app/immich-server", "tag": "release", "size": "1.9 GB"},
-            {"repo": "jellyfin/jellyfin", "tag": "latest", "size": "1.1 GB"},
+            {"repo": "kirrasyncau/kirrawatch", "tag": "latest", "size": "0.4 GB"},
+            {"repo": "kirrasyncau/kirrabackup", "tag": "latest", "size": "0.3 GB"},
+            {"repo": "kirrasyncau/kirraencode", "tag": "latest", "size": "0.6 GB"},
+            {"repo": "kirrasyncau/kirraphotos", "tag": "latest", "size": "0.5 GB"},
+            {"repo": "kirrasyncau/kirraplaysuite", "tag": "latest", "size": "0.7 GB"},
+            {"repo": "kirrasyncau/kirranvr", "tag": "latest", "size": "0.5 GB"},
+            {"repo": "nextcloud", "tag": "stable", "size": "1.2 GB"},
             {"repo": "onlyoffice/documentserver", "tag": "latest", "size": "3.4 GB"}]}
     nvr = data.get("/api/nvr")
     if isinstance(nvr, dict) and not nvr.get("cameras"):

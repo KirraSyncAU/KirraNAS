@@ -3076,6 +3076,12 @@ class LiveDemoTests(unittest.TestCase):
         for marker in ("App Store", "Storage", "Shares", "Users",
                        "kirranas-demo", "demo-user"):
             self.assertIn(marker, demo)
+        # Installed Apps shows the Kirra apps (Rasel, 28 Dec 2026)
+        i = demo.find("Installed Apps</h2>")
+        installed = demo[i:i + 6000]
+        for kirra in ("KirraWatch", "KirraBackup", "KirraEncode",
+                      "KirraPhotos", "KirraNVR"):
+            self.assertIn(kirra, installed)
         # no real host/LAN identity in the public demo
         for leak in ("192.168.11.", "ashi-VM-mint", "/home/hatch"):
             self.assertNotIn(leak, demo)
