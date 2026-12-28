@@ -170,6 +170,7 @@ user-setup
 locales
 keyboard-configuration
 console-setup
+librsvg2-bin
 openssh-server
 samba
 samba-ad-dc
