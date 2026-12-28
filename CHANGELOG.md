@@ -1,5 +1,21 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🔤 **Case-insensitive username, case-sensitive password (Rasel
+  28 Dec):** "Rasel", "rasel" and "RASEL" now sign in as the same
+  account everywhere — portal login, Gatekeeper/SSO (OIDC
+  sub/preferred_username), passkeys and TOTP. One canonical identity
+  across the PAM host account, session, lockout counter (case variants
+  share one bucket), audit log, share ACLs and app provisioning, so
+  mixed-case typing can never create duplicate accounts or split
+  lockout/audit trails. Creating a user that differs only by case from
+  an existing account is rejected; new names are created in canonical
+  lowercase form (display name keeps chosen casing); existing accounts,
+  home folders and app data are untouched. Passwords are never folded.
+- 🛠️ **ISO builder patches from 27 Dec now in build-iso.sh:** efiboot
+  image 8MB → 16MB (BOOTX64.EFI alone is ~9.4MB, UEFI step failed
+  "Disk full"), and live-build proc/sysfs/selinuxfs unmounts get a
+  lazy-unmount fallback so ISO builds inside an LXC no longer abort
+  on chroot/sys "target is busy" (idempotent, .bak kept).
 - 🐳 **All apps Docker + LXC (Rasel 27 Dec):** verified every App
   Store app has a Docker install route — all 19 non-built-in
   bundles produce a Compose definition and all 32 catalog apps

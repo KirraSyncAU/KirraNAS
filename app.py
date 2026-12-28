@@ -128,6 +128,93 @@ def config():
                                 {"name":"Documents","source":"/home","dest":"/mnt/backup/docs","engine":"duplicati","schedule":"0 3 * * *","retention_days":30,"runs":12,"successes":12,"failures":0,"last_run_ok":True}]}
     return load_json(CONFIG_PATH, {"volumes": [{"name": "System", "path": "/"}], "shares": [], "users": []})
 
+# --- canonical identity (Rasel, 28 Dec 2026) ---
+# Usernames are case-insensitive at login: "Rasel", "rasel" and "RASEL"
+# are the same account everywhere (portal, Gatekeeper/SSO, API). Passwords
+# stay strictly case-sensitive and are never folded. Every identity-keyed
+# store (PAM account, session, SSO sub/preferred_username, lockout bucket,
+# audit detail, TOTP/passkey records, share ACLs, home folder) uses the
+# one canonical username returned here, so mixed-case input can never
+# create duplicate accounts, split lockout counters or split audit trails.
+def _username_key(name):
+    return (name or "").strip().casefold()
+
+def canonical_username(name, cfg=None):
+    """The one system key for a typed username.
+
+    An existing account keeps its stored form (host PAM pw_name first,
+    then portal admin/users, then TOTP/passkey records) so home folders,
+    shares and app data never move. A new/unknown name canonicalises to
+    its casefolded form. Display names may keep chosen casing separately.
+    """
+    raw = (name or "").strip()
+    if not raw:
+        return ""
+    key = raw.casefold()
+    try:
+        return pwd.getpwnam(raw).pw_name
+    except Exception:
+        pass
+    try:
+        for pw in pwd.getpwall():
+            if pw.pw_name.casefold() == key:
+                return pw.pw_name
+    except Exception:
+        pass
+    if cfg is None:
+        try:
+            cfg = config()
+        except Exception:
+            cfg = {}
+    admin = (cfg or {}).get("admin") or {}
+    if admin.get("username") and admin["username"].casefold() == key:
+        return admin["username"]
+    for u in (cfg or {}).get("users", []):
+        if u.get("name") and u["name"].casefold() == key:
+            return u["name"]
+    for store in ("totp", "passkeys"):
+        for existing in ((cfg or {}).get(store) or {}):
+            if existing.casefold() == key:
+                return existing
+    return key
+
+def _casefold_lookup(mapping, name):
+    """(stored_key, value) for a username-keyed dict, any typed case."""
+    key = _username_key(name)
+    for existing, value in (mapping or {}).items():
+        if existing.casefold() == key:
+            return existing, value
+    return None, None
+
+def _username_taken(name, cfg=None):
+    """Canonical name of an existing account differing at most by case,
+    or None. Prevents two accounts that differ only by case."""
+    key = _username_key(name)
+    if not key:
+        return None
+    try:
+        for pw in pwd.getpwall():
+            if pw.pw_name.casefold() == key:
+                return pw.pw_name
+    except Exception:
+        pass
+    if cfg is None:
+        try:
+            cfg = config()
+        except Exception:
+            cfg = {}
+    admin = (cfg or {}).get("admin") or {}
+    if admin.get("username") and admin["username"].casefold() == key:
+        return admin["username"]
+    for u in (cfg or {}).get("users", []):
+        if u.get("name") and u["name"].casefold() == key:
+            return u["name"]
+    if DEMO:
+        for u in list_users():
+            if u["name"].casefold() == key:
+                return u["name"]
+    return None
+
 def state():
     if DEMO:
         return {"apps": {"immich": {"installed": True, "running": True}, "jellyfin": {"installed": True, "running": False}}}
@@ -208,7 +295,16 @@ def fmt_bytes(n):
 
 def _share_perms(share):
     perms = share.get("permissions") or {}
-    return {"users": dict(perms.get("users") or {}),
+    # Canonical usernames (Rasel 28 Dec): "Rasel" and "rasel" are one
+    # ACL entry. Conflicting case variants keep the most restrictive
+    # mode (deny > ro > rw) so a duplicate can never widen access.
+    users = {}
+    rank = {"deny": 0, "ro": 1, "rw": 2}
+    for name, mode in (perms.get("users") or {}).items():
+        canon = canonical_username(name)
+        if canon not in users or rank.get(mode, 3) < rank.get(users[canon], 3):
+            users[canon] = mode
+    return {"users": users,
             "groups": dict(perms.get("groups") or {})}
 
 def _perm_names(share, mode):
@@ -898,13 +994,16 @@ def _validate_share(share, cfg, original=None):
         if other is not original and other.get("name") == share["name"] and \
                 other.get("protocol") == share["protocol"]:
             return f"a {share['protocol'].upper()} share named {share['name']} already exists"
-    known_users = {u["name"] for u in list_users()}
+    # Store canonical usernames only; typed case never splits an ACL.
+    share["permissions"]["users"] = _share_perms(share)["users"]
+    known_users = {u["name"].casefold() for u in list_users()}
     known_groups = {g["name"] for g in list_groups()}
     for kind, known in (("users", known_users), ("groups", known_groups)):
         for name, mode in share["permissions"][kind].items():
             if mode not in ("rw", "ro", "deny"):
                 return f"invalid permission for {name}"
-            if known and name not in known:
+            probe = name.casefold() if kind == "users" else name
+            if known and probe not in known:
                 return f"{kind[:-1]} '{name}' does not exist"
     for c in share["nfs_clients"]:
         client = c.get("client", "")
@@ -2153,6 +2252,9 @@ def oidc_jwks():
         return {"keys": []}
 
 def oidc_id_token(client_id, username, base, nonce="", role="user"):
+    # Canonical identity in every claim (Rasel 28 Dec): apps provision
+    # one account per person however the username was typed at login.
+    username = canonical_username(username)
     now = int(time.time())
     payload = _b64url(json.dumps({
         "iss": base, "sub": username, "aud": client_id,
@@ -2502,6 +2604,7 @@ def _mark_embedded_bundle_current(bundle_id):
 SHELL_SESSIONS = {}
 
 def shell_start(username):
+    username = canonical_username(username)
     import pty as _pty
     sid = secrets.token_hex(8)
     if DEMO:
@@ -2594,26 +2697,34 @@ def list_users():
                           "source":"host","locked":_account_locked(pw.pw_name,pw.pw_shell)})
     except Exception: pass
     for u in config().get("users",[]):
-        if u.get("name") and not any(x["name"]==u["name"] for x in users):
+        if u.get("name") and not any(x["name"].casefold()==u["name"].casefold() for x in users):
             users.append({"name":u["name"],"uid":"","shell":"","home":"","groups":[],
                           "role":u.get("role","user"),"source":"portal","locked":False})
     return users
 def _admin_count(exclude=None):
-    return sum(1 for u in list_users() if u.get("role")=="admin" and u["name"]!=exclude and not u.get("locked"))
+    ex=_username_key(exclude) if exclude else None
+    return sum(1 for u in list_users() if u.get("role")=="admin"
+               and u["name"].casefold()!=ex and not u.get("locked"))
 def user_action(form, actor=""):
-    action=form.get("action",[""])[0]; name=form.get("name",[""])[0].strip()
-    if not re.match(r"^[a-z_][a-z0-9_-]{0,31}$",name or ""):
-        return {"ok":False,"error":"invalid username (lowercase letters, digits, _ or -, max 32)"}
+    action=form.get("action",[""])[0]; typed=form.get("name",[""])[0].strip()
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_-]{0,31}$",typed or ""):
+        return {"ok":False,"error":"invalid username (letters, digits, _ or -, max 32)"}
+    # Canonical identity (Rasel 28 Dec): typed case never creates or
+    # edits a second account — "Rasel" resolves to the existing "rasel",
+    # and a brand-new name is created in its canonical (lowercase) form.
+    name=canonical_username(typed)
     password=form.get("password",[""])[0]
     if action=="create":
         role=form.get("role",["user"])[0]
         if role not in ("user","admin"): return {"ok":False,"error":"role must be user or admin"}
-        if name in RESERVED_USERS: return {"ok":False,"error":f"'{name}' is a reserved system account"}
+        if name.casefold() in RESERVED_USERS: return {"ok":False,"error":f"'{name}' is a reserved system account"}
         err=_password_error(password,required=True)
         if err: return {"ok":False,"error":err}
-        if not DEMO:
-            try: pwd.getpwnam(name); return {"ok":False,"error":f"user '{name}' already exists"}
-            except KeyError: pass
+        taken=_username_taken(typed)
+        if taken:
+            return {"ok":False,"error":f"user '{taken}' already exists "
+                    "(usernames are case-insensitive — "
+                    f"'{typed}' is the same account)"}
         steps=[["useradd","-m","-s","/bin/bash",name]]
         if role=="admin": steps.append(["usermod","-aG","sudo",name])
         result=_run_steps(steps,"user.create",name)
@@ -2649,7 +2760,7 @@ def user_action(form, actor=""):
             steps.append(["usermod","-G",",".join(groups),name])
         lock=form.get("lock",[""])[0]
         if lock=="1":
-            if name==actor: return {"ok":False,"error":"you cannot lock your own account"}
+            if name.casefold()==_username_key(actor): return {"ok":False,"error":"you cannot lock your own account"}
             if host_user_role(name)=="admin" and _admin_count(exclude=name)==0:
                 return {"ok":False,"error":"cannot lock the last admin account"}
             steps.append(["usermod","-L",name])
@@ -2666,19 +2777,20 @@ def user_action(form, actor=""):
             return {"ok":True,"message":f"User {name} updated; password + SMB password set."}
         return {"ok":True,"message":f"User {name} updated."}
     if action=="delete":
-        if name in RESERVED_USERS: return {"ok":False,"error":f"cannot delete system account '{name}'"}
+        if name.casefold() in RESERVED_USERS: return {"ok":False,"error":f"cannot delete system account '{name}'"}
         if not DEMO:
             try:
                 if pwd.getpwnam(name).pw_uid<1000: return {"ok":False,"error":"system accounts cannot be deleted in the portal"}
             except KeyError: pass
-        if name==actor: return {"ok":False,"error":"you cannot delete your own account"}
-        if form.get("confirm",[""])[0].strip()!=name:
+        if name.casefold()==_username_key(actor): return {"ok":False,"error":"you cannot delete your own account"}
+        if form.get("confirm",[""])[0].strip().casefold()!=name.casefold():
             return {"ok":False,"error":f"Type {name} to confirm deletion"}
         if host_user_role(name)=="admin" and _admin_count(exclude=name)==0:
             return {"ok":False,"error":"cannot delete the last admin account"}
         # Portal-only record: remove from config too (was left behind before).
         cfg=config(); before=len(cfg.get("users",[]))
-        cfg["users"]=[u for u in cfg.get("users",[]) if u.get("name")!=name]
+        cfg["users"]=[u for u in cfg.get("users",[])
+                      if (u.get("name") or "").casefold()!=name.casefold()]
         host_exists=True
         if not DEMO:
             try: pwd.getpwnam(name)
@@ -2691,8 +2803,13 @@ def user_action(form, actor=""):
         keep=form.get("keep_home",["1"])[0]=="1"
         result=_run_steps([["userdel"]+([] if keep else ["-r"])+[name]],"user.delete",name)
         if result.get("ok") and not DEMO:
-            for tok in [t for t,v in list(SESSIONS.items()) if v.get("username")==name]: SESSIONS.pop(tok,None)
-            cfg.get("totp",{}).pop(name,None); cfg.get("passkeys",{}).pop(name,None)
+            for tok in [t for t,v in list(SESSIONS.items())
+                        if (v.get("username") or "").casefold()==name.casefold()]:
+                SESSIONS.pop(tok,None)
+            for store in ("totp","passkeys"):
+                for k in [k for k in cfg.get(store,{})
+                          if k.casefold()==name.casefold()]:
+                    cfg[store].pop(k,None)
             if shutil.which("smbpasswd"):
                 subprocess.run(["smbpasswd","-x",name],capture_output=True,text=True,timeout=30)
             save_json(CONFIG_PATH,cfg)
@@ -4996,7 +5113,7 @@ def start_pool_job(form):
 # live-medium disk is never selectable, typed ERASE <disk> required, and
 # kirranas-install.sh re-checks everything before touching a disk.
 _LIVE_HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-_LIVE_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_LIVE_USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,31}$")
 _LIVE_ESP_BYTES = 512 * 1024 * 1024
 # BIOS boot (ef02) is created second, right after the ESP, and is
 # mandatory -- Rasel's legacy install 26 Dec 2026 failed at 85% because
@@ -5284,9 +5401,11 @@ def live_install_plan(form, require_password=False):
     hostname = (form.get("hostname", ["kirranas"])[0].strip().lower() or "kirranas")
     if not _LIVE_HOST_RE.match(hostname):
         return None, "Hostname: lowercase letters, numbers and hyphens only."
-    admin = form.get("admin_user", ["admin"])[0].strip() or "admin"
+    # Canonical admin (Rasel 28 Dec): typed case is accepted, the host
+    # account is created lowercase; login then works in any case.
+    admin = (form.get("admin_user", ["admin"])[0].strip() or "admin").casefold()
     if not _LIVE_USER_RE.match(admin) or admin in ("root", "user", "live"):
-        return None, "Admin username: lowercase letters/numbers/underscore, not root/user/live."
+        return None, "Admin username: letters/numbers/underscore, not root/user/live."
     plan = {"disk": name, "device": "/dev/" + name, "model": disk.get("model", ""),
             "serial": disk.get("serial", ""), "size_bytes": disk.get("size_bytes") or 0,
             "size": disk.get("size", ""), "tran": disk.get("tran", ""),
@@ -6407,6 +6526,7 @@ def privilege_status():
             "storage_ready": euid == 0}
 
 def user_groups(username):
+    username = canonical_username(username)
     groups = set()
     try:
         pw = pwd.getpwnam(username)
@@ -6421,6 +6541,7 @@ def user_groups(username):
 def host_user_role(username):
     """'admin' for root/sudo-group host users, 'user' for other host
     accounts, None if the account does not exist on the host."""
+    username = canonical_username(username)
     try:
         pw = pwd.getpwnam(username)
     except KeyError:
@@ -6432,8 +6553,12 @@ def host_user_role(username):
 def pam_authenticate(username, password, service="kirranas"):
     """Verify a host account password through PAM (libpam via ctypes).
 
+    The username is canonicalised first (case-insensitive login, Rasel
+    28 Dec) so PAM always sees the real host account name; the password
+    is passed through exactly as typed — strictly case-sensitive.
     Returns True/False, or None when PAM is unavailable on this machine.
     """
+    username = canonical_username(username)
     try:
         libpam = ctypes.CDLL("libpam.so.0")
         libc = ctypes.CDLL("libc.so.6")
@@ -6489,8 +6614,11 @@ def pam_authenticate(username, password, service="kirranas"):
 def authenticate(username, password):
     """Return (role, source) or (None, None).
 
-    Host accounts first (PAM), then the portal-only config admin fallback.
+    Username case-insensitive (Rasel 28 Dec): any typed case resolves to
+    the one canonical account. Password strictly case-sensitive, never
+    folded. Host accounts first (PAM), then portal-only config admin.
     """
+    username = canonical_username(username)
     role = host_user_role(username)
     if role:
         result = pam_authenticate(username, password)
@@ -6500,9 +6628,36 @@ def authenticate(username, password):
             return None, None
         # PAM unavailable: fall through to config admin.
     rec = config().get("admin")
-    if rec and username == rec.get("username") and check_pw(password, rec):
+    if rec and _username_key(username) == _username_key(rec.get("username")) \
+            and check_pw(password, rec):
         return "admin", "portal"
     return None, None
+
+def _login_fail_key(username, ip):
+    """Lockout bucket key: canonical account + IP, so case variants of
+    the same username share one counter (never a fresh bucket)."""
+    return (canonical_username(username), ip)
+
+def login_attempt_allowed(username, ip):
+    fails = LOGIN_FAILS.get(_login_fail_key(username, ip), [0, 0])
+    return fails[1] <= time.time()
+
+def record_login_result(username, ip, success):
+    """Update the canonical lockout bucket. Returns True when this
+    failure just tripped the lockout (5 failures -> 5 minutes)."""
+    key = _login_fail_key(username, ip)
+    if success:
+        LOGIN_FAILS.pop(key, None)
+        return False
+    fails = LOGIN_FAILS.get(key, [0, 0])
+    fails[0] += 1
+    locked = False
+    if fails[0] >= 5:
+        fails[1] = time.time() + 300; fails[0] = 0; locked = True
+    LOGIN_FAILS[key] = fails
+    if locked:
+        audit("login.lockout", f"{key[0]} from {ip}")
+    return locked
 
 def hash_pw(pw,salt=None):
     salt=salt or secrets.token_hex(16)
@@ -6542,7 +6697,11 @@ def totp_valid(secret_b32, code):
 def totp_action(form, username):
     """Enrol/disable TOTP 2FA for the signed-in user (Essential Eight MFA)."""
     if DEMO: return {"ok":True,"message":"Demo: 2FA not changed."}
+    username=canonical_username(username)
     cfg=config(); secrets_map=cfg.setdefault("totp",{})
+    _legacy,_rec=_casefold_lookup(secrets_map,username)
+    if _legacy and _legacy!=username:
+        secrets_map[username]=secrets_map.pop(_legacy)
     action=form.get("action",[""])[0]
     if action=="setup":
         import base64 as _b
@@ -6606,6 +6765,7 @@ def _cbor(data, pos=0):
     raise ValueError("cbor major")
 
 def passkey_register_options(username, host):
+    username=canonical_username(username)
     chal=secrets.token_bytes(32)
     PASSKEY_CHALLENGES[username]={"chal":chal,"exp":time.time()+300}
     return {"challenge":_b64u(chal),
@@ -6618,6 +6778,7 @@ def passkey_register_options(username, host):
             "timeout":60000,"attestation":"none"}
 
 def passkey_register_verify(username, payload):
+    username=canonical_username(username)
     rec=PASSKEY_CHALLENGES.pop(username,None)
     if not rec or rec["exp"]<time.time():
         return {"ok":False,"error":"Challenge expired, try again."}
@@ -6633,14 +6794,19 @@ def passkey_register_verify(username, payload):
     cred_id=auth[55:55+cred_len]
     cose,_=_cbor(auth,55+cred_len)
     x,y=cose[-2],cose[-3]
-    cfg=config(); keys=cfg.setdefault("passkeys",{}).setdefault(username,[])
+    cfg=config(); _store=cfg.setdefault("passkeys",{})
+    _legacy,_old=_casefold_lookup(_store,username)
+    if _legacy and _legacy!=username:
+        _store[username]=_store.pop(_legacy)
+    keys=_store.setdefault(username,[])
     keys.append({"id":_b64u(cred_id),"x":_b64u(x),"y":_b64u(y),
                  "created":time.strftime("%Y-%m-%d")})
     save_json(CONFIG_PATH,cfg); audit("passkey.register",username)
     return {"ok":True,"message":"Passkey registered for "+username}
 
 def passkey_auth_options(username, host):
-    cfg=config(); keys=cfg.get("passkeys",{}).get(username,[])
+    username=canonical_username(username)
+    cfg=config(); keys=_casefold_lookup(cfg.get("passkeys",{}),username)[1] or []
     if not keys: return {"ok":False,"error":"No passkey for this user."}
     chal=secrets.token_bytes(32)
     PASSKEY_CHALLENGES["auth:"+username]={"chal":chal,"exp":time.time()+300}
@@ -6649,6 +6815,7 @@ def passkey_auth_options(username, host):
             "userVerification":"preferred","timeout":60000}
 
 def passkey_auth_verify(username, payload):
+    username=canonical_username(username)
     rec=PASSKEY_CHALLENGES.pop("auth:"+username,None)
     if not rec or rec["exp"]<time.time():
         return None
@@ -6657,7 +6824,7 @@ def passkey_auth_verify(username, payload):
     client=_j.loads(client_raw)
     if _b64ud(client["challenge"])!=rec["chal"]:
         return None
-    cfg=config(); keys=cfg.get("passkeys",{}).get(username,[])
+    cfg=config(); keys=_casefold_lookup(cfg.get("passkeys",{}),username)[1] or []
     key=next((k for k in keys if k["id"]==payload["id"]),None)
     if not key: return None
     try:
@@ -6678,9 +6845,12 @@ def passkey_auth_verify(username, payload):
     return role
 
 def _is_admin_user(username):
+    username=canonical_username(username)
+    rec=config().get("admin") or {}
+    if rec.get("username") and _username_key(rec["username"])==_username_key(username):
+        return True
     try:
-        import pwd
-        groups={g.gr_name for g in __import__("grp").getgrall()
+        groups={g.gr_name for g in grp.getgrall()
                 if username in g.gr_mem}
         return bool(groups & {"sudo","admin","wheel"})
     except Exception:
@@ -7550,6 +7720,7 @@ _PIKI_MEDIA = {".mp4":"video",".webm":"video",".mov":"video",".mkv":"video",
     ".aac":"audio",".flac":"audio"}
 
 def _user_groups(username):
+    username=canonical_username(username)
     groups=set()
     try:
         pw=pwd.getpwnam(username)
@@ -7591,7 +7762,7 @@ def pikistudio_allowed(raw, username, role, write=False):
             return None, f"Share '{best.get('name','')}' is read-only."
         perms=_share_perms(best)
         if (perms["users"] or perms["groups"]) and not best.get("guest"):
-            mode=perms["users"].get(username)
+            mode=_casefold_lookup(perms["users"],username)[1]
             if mode is None:
                 ug=_user_groups(username)
                 modes=[m for g,m in perms["groups"].items() if g in ug]
@@ -13422,7 +13593,8 @@ class Handler(BaseHTTPRequestHandler):
               "Debian/Ubuntu user (root or a sudo user) once the service runs as root."
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
-              "or your portal admin account.")
+              "or your portal admin account. Username is not "
+              "case-sensitive; password is.")
         body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'+('?next='+__import__('urllib.parse',fromlist=['quote']).quote(__import__('urllib.parse',fromlist=['parse_qs']).parse_qs(__import__('urllib.parse',fromlist=['urlparse']).urlparse(self.path).query).get('next',[''])[0],safe='') if 'next=' in self.path else '')}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required><input name=password type=password placeholder=Password required><input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button><script>document.querySelectorAll('input[type=password]').forEach(i=>{{
  const b=document.createElement('button');b.type='button';b.textContent='👁';
  b.title='Show/hide password';b.style.cssText='width:auto;position:absolute;right:8px;top:50%;transform:translateY(-50%);margin:0;padding:4px 8px;background:transparent';
@@ -13781,7 +13953,8 @@ management, and NAS mounts are not visible to those users.</p>
             rec = OIDC_TOKENS.get(token)
             if not rec:
                 return self.send_json({"error": "invalid_token"}, 401)
-            username = rec["username"] if isinstance(rec, dict) else rec
+            username = canonical_username(
+                rec["username"] if isinstance(rec, dict) else rec)
             role = rec.get("role", "user") if isinstance(rec, dict) else "user"
             return self.send_json({"sub": username, "preferred_username": username,
                                    "name": username,
@@ -13827,7 +14000,7 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
                 self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
-            username = (sess or {}).get("username", "admin")
+            username = canonical_username((sess or {}).get("username", "admin"))
             code = secrets.token_urlsafe(24)
             OIDC_CODES[code] = {"username": username,
                                 "role": (sess or {}).get("role", "admin"),
@@ -14164,26 +14337,23 @@ management, and NAS mounts are not visible to those users.</p>
         path0=urlparse(self.path).path
         if path0 in ("/login","/setup"):
             length=int(self.headers.get("Content-Length",0)); form=parse_qs(self.rfile.read(length).decode())
-            user=form.get("username",[""])[0].strip(); pw=form.get("password",[""])[0]
+            typed=form.get("username",[""])[0].strip(); pw=form.get("password",[""])[0]
+            # Canonical identity (Rasel 28 Dec): username case-insensitive,
+            # password exactly as typed. Session, lockout, TOTP and audit
+            # below all key on the canonical account, never the typed case.
+            user=canonical_username(typed)
             cfg=config()
             if path0=="/setup" and not cfg.get("admin"):
                 if len(pw)<8: return self.login_page(True,"Password at least 8 characters")
-                cfg["admin"]={"username":user,**hash_pw(pw)}; save_json(CONFIG_PATH,cfg); audit("admin.setup",user)
+                cfg["admin"]={"username":user,"display_name":typed,**hash_pw(pw)}
+                save_json(CONFIG_PATH,cfg); audit("admin.setup",user)
             ip=self.client_address[0]
-            fails=LOGIN_FAILS.get((user,ip),[0,0])
-            if fails[1]>time.time():
+            if not login_attempt_allowed(user,ip):
                 return self.login_page(False,"Too many failed attempts. Try again in a few minutes.")
             role, source = authenticate(user, pw)
-            if not role:
-                fails[0]+=1
-                if fails[0]>=5:
-                    fails[1]=time.time()+300; fails[0]=0
-                    audit("login.lockout",f"{user} from {ip}")
-                LOGIN_FAILS[(user,ip)]=fails
-            else:
-                LOGIN_FAILS.pop((user,ip),None)
+            record_login_result(user,ip,bool(role))
             if role:
-                totp_rec=config().get("totp",{}).get(user)
+                totp_rec=_casefold_lookup(config().get("totp",{}),user)[1]
                 if totp_rec and totp_rec.get("enabled") and not totp_valid(
                         totp_rec["secret"], form.get("code",[""])[0]):
                     audit("login.2fa-failed", user)
@@ -14238,7 +14408,7 @@ management, and NAS mounts are not visible to those users.</p>
             length=int(self.headers.get("Content-Length",0))
             import json as _j
             payload=_j.loads(self.rfile.read(length) or b"{}")
-            user=payload.get("username","").strip()
+            user=canonical_username(payload.get("username",""))
             if path0.endswith("auth-options"):
                 return self.send_json(passkey_auth_options(
                     user,self.headers.get("Host","localhost")))

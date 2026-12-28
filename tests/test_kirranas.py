@@ -2923,3 +2923,139 @@ class AllAppsDockerLxcTests(unittest.TestCase):
                   / "scripts" / "kirranas-lxc-create.sh").read_text()
         self.assertIn("nesting=1", script)
         self.assertIn("keyctl=1", script)
+
+
+class CaseInsensitiveUsernameTests(unittest.TestCase):
+    """Rasel 28 Dec 2026: username login case-insensitive everywhere,
+    password strictly case-sensitive, one canonical identity across
+    PAM/SSO/lockout/audit, no duplicate accounts differing only by case."""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        td = Path(self._td.name)
+        self._orig = (app.CONFIG_PATH, app.DEMO)
+        app.CONFIG_PATH = td / "config.json"
+        app.DEMO = False
+        app.LOGIN_FAILS.clear()
+        # Existing portal admin stored with chosen casing; it must keep
+        # working and stay the canonical form (no home/app-data move).
+        cfg = {"admin": {"username": "Rasel", **app.hash_pw("Secret123")},
+               "users": [], "shares": []}
+        app.CONFIG_PATH.write_text(json.dumps(cfg))
+
+    def tearDown(self):
+        app.CONFIG_PATH, app.DEMO = self._orig
+        app.LOGIN_FAILS.clear()
+        self._td.cleanup()
+
+    def test_mixed_case_login_wrong_case_password_fails(self):
+        for typed in ("Rasel", "rasel", "RASEL", "rAsEl", " rasel "):
+            self.assertEqual(app.canonical_username(typed), "Rasel", typed)
+            self.assertEqual(app.authenticate(typed, "Secret123"),
+                             ("admin", "portal"), typed)
+            # Password is never folded.
+            self.assertEqual(app.authenticate(typed, "secret123"),
+                             (None, None), typed)
+            self.assertEqual(app.authenticate(typed, "SECRET123"),
+                             (None, None), typed)
+
+    def test_host_pam_sees_canonical_name_exact_password(self):
+        import types
+        from unittest import mock
+        pw = types.SimpleNamespace(pw_name="rasel", pw_uid=1000,
+                                   pw_gid=1000, pw_shell="/bin/bash",
+                                   pw_dir="/home/rasel")
+        seen = []
+        def fake_pam(username, password, service="kirranas"):
+            seen.append((username, password))
+            return password == "Secret123"
+        def fake_getpwnam(name):
+            if name == "rasel":
+                return pw
+            raise KeyError(name)
+        with mock.patch.object(app.pwd, "getpwnam", fake_getpwnam), \
+             mock.patch.object(app.pwd, "getpwall", return_value=[pw]), \
+             mock.patch.object(app, "pam_authenticate", fake_pam), \
+             mock.patch.object(app, "user_groups", return_value=set()):
+            self.assertEqual(app.canonical_username("RASEL"), "rasel")
+            self.assertEqual(app.authenticate("RASEL", "Secret123"),
+                             ("user", "host"))
+            self.assertEqual(app.authenticate("Rasel", "secret123"),
+                             (None, None))
+        self.assertEqual(seen, [("rasel", "Secret123"),
+                                ("rasel", "secret123")])
+
+    def test_lockout_counts_across_case_variants_and_audits_canonical(self):
+        ip = "192.168.11.99"
+        for typed in ("Rasel", "rasel", "RASEL", "rAsEl"):
+            self.assertFalse(app.record_login_result(typed, ip, False))
+            self.assertTrue(app.login_attempt_allowed("RASEL", ip))
+        self.assertTrue(app.record_login_result("raSEL", ip, False))
+        self.assertFalse(app.login_attempt_allowed("rasel", ip))
+        self.assertFalse(app.login_attempt_allowed("RASEL", ip))
+        # One bucket only, keyed on the canonical account.
+        self.assertEqual(list(app.LOGIN_FAILS), [("Rasel", ip)])
+        audit = json.loads(app.CONFIG_PATH.read_text())["audit"]
+        lockouts = [a for a in audit if a["action"] == "login.lockout"]
+        self.assertEqual(len(lockouts), 1)
+        self.assertEqual(lockouts[0]["detail"], f"Rasel from {ip}")
+        # Success clears the same canonical bucket.
+        app.record_login_result("RASEL", ip, True)
+        self.assertEqual(app.LOGIN_FAILS, {})
+
+    def test_sso_claims_canonical(self):
+        import base64
+        token = app.oidc_id_token("kirranas-test", "RASEL",
+                                  "https://nas.local:8768", role="admin")
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        self.assertEqual(claims["sub"], "Rasel")
+        self.assertEqual(claims["preferred_username"], "Rasel")
+        self.assertEqual(claims["email"], "Rasel@kirranas.local")
+
+    def test_duplicate_case_creation_rejected(self):
+        app.DEMO = True  # demo host users include rasel + admin
+        for typed in ("Rasel", "RASEL", "rasel"):
+            r = app.user_action(form(action="create", name=typed,
+                                     password="Secret123", role="user"))
+            self.assertFalse(r["ok"], typed)
+            self.assertIn("already exists", r["error"], typed)
+        # Reserved names are case-insensitive too.
+        r = app.user_action(form(action="create", name="ROOT",
+                                 password="Secret123", role="user"))
+        self.assertFalse(r["ok"])
+        # A genuinely new mixed-case name is created canonical/lowercase.
+        r = app.user_action(form(action="create", name="Alice",
+                                 password="Secret123", role="user"))
+        self.assertTrue(r["ok"], r)
+        self.assertIn("alice", r["message"])
+
+    def test_share_acl_canonical_and_most_restrictive(self):
+        perms = app._share_perms({"permissions": {
+            "users": {"Rasel": "rw", "RASEL": "deny"}, "groups": {}}})
+        self.assertEqual(perms["users"], {"Rasel": "deny"})
+
+    def test_totp_legacy_case_key_migrates(self):
+        cfg = json.loads(app.CONFIG_PATH.read_text())
+        cfg["totp"] = {"RASEL": {"secret": "JBSWY3DPEHPK3PXP",
+                                 "enabled": True}}
+        app.CONFIG_PATH.write_text(json.dumps(cfg))
+        r = app.totp_action(form(action="status"), "rasel")
+        self.assertTrue(r["enabled"], r)
+        saved = json.loads(app.CONFIG_PATH.read_text())
+        # status is read-only in memory; enrolment path writes canonical
+        r = app.totp_action(form(action="setup"), "RASEL")
+        self.assertTrue(r["ok"], r)
+        saved = json.loads(app.CONFIG_PATH.read_text())
+        self.assertEqual(list(saved["totp"]), ["Rasel"])
+
+    def test_build_iso_builder_patches(self):
+        # 27 Dec builder-local patches, now in the repo: efiboot 16MB
+        # (BOOTX64.EFI is ~9.4MB) and live-build lazy-unmount fallback
+        # for LXC builds (chroot/sys "target is busy").
+        script = (Path(app.__file__).parent / "build-iso.sh").read_text()
+        self.assertIn('efiboot.img" bs=1M count=16', script)
+        self.assertIn("umount -l", script)
+        self.assertIn("chroot_sysfs", script)

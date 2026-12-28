@@ -175,6 +175,10 @@ if [ "$NONINTERACTIVE" != "1" ]; then
   done
 fi
 case "$HOSTNAME_IN" in *[!a-z0-9-]*|"") echo "Invalid hostname: $HOSTNAME_IN" >&2; exit 1;; esac
+# Canonical admin username (Rasel 28 Dec): accept any typed case, create
+# the host account lowercase; portal login is case-insensitive after that.
+# Passwords are never folded — strictly case-sensitive.
+ADMIN_USER="$(printf '%s' "$ADMIN_USER" | tr '[:upper:]' '[:lower:]')"
 case "$ADMIN_USER" in *[!a-z0-9_-]*|""|root|user|live) echo "Invalid admin username: $ADMIN_USER" >&2; exit 1;; esac
 ROOT_BYTES="${KIRRANAS_ROOT_BYTES:-0}"
 DATA_BYTES="${KIRRANAS_DATA_BYTES:-0}"

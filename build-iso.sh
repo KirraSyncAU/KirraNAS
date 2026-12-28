@@ -350,6 +350,25 @@ EOF
 cp config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.chroot
 chmod +x config/hooks/0100-kirranas.hook.chroot config/hooks/live/0100-kirranas.hook.chroot
 
+# live-build in an LXC (builder, 27 Dec 2026): unmounting chroot/sys
+# fails "target is busy" and aborts the build. Give live-build's
+# proc/sysfs/selinuxfs unmounts a lazy-unmount fallback. Idempotent,
+# original kept as .bak; harmless on a normal build host.
+for _lb in /usr/lib/live/build/chroot_proc /usr/lib/live/build/chroot_sysfs \
+           /usr/lib/live/build/chroot_selinuxfs; do
+  [ -f "$_lb" ] || continue
+  grep -q "umount -l chroot/" "$_lb" && continue
+  [ -f "$_lb.bak" ] || cp -a "$_lb" "$_lb.bak"
+  python3 - "$_lb" <<'PYEOF'
+import pathlib, re, sys
+f = pathlib.Path(sys.argv[1])
+t = re.sub(r"(?m)^([ \t]*)(umount (chroot/\S+))$",
+           r"\1\2 || umount -l \3", f.read_text())
+f.write_text(t)
+PYEOF
+  log "live-build lazy-unmount fallback added to $_lb"
+done
+
 log "Building ISO (this takes a while)"
 # Clear previous chroot/binary stage stamps (apt/bootstrap cache kept), or
 # live-build skips every stage as "already done" and produces no ISO, and
@@ -413,7 +432,9 @@ GRUBCFG
     grub-mkstandalone -O x86_64-efi -o "$EFIWORK/iso/EFI/BOOT/BOOTX64.EFI" \
       "boot/grub/grub.cfg=$EFIWORK/grub/grub.cfg"
     # FAT EFI system image containing the same BOOTX64.EFI
-    dd if=/dev/zero of="$EFIWORK/efiboot.img" bs=1M count=8 2>/dev/null
+    # 16MB: BOOTX64.EFI alone is ~9.4MB — the old 8MB image failed
+    # "Disk full" at the UEFI step (builder, 27 Dec 2026).
+    dd if=/dev/zero of="$EFIWORK/efiboot.img" bs=1M count=16 2>/dev/null
     mkfs.vfat "$EFIWORK/efiboot.img" >/dev/null
     mmd -i "$EFIWORK/efiboot.img" ::/EFI ::/EFI/BOOT
     mcopy -i "$EFIWORK/efiboot.img" "$EFIWORK/iso/EFI/BOOT/BOOTX64.EFI" ::/EFI/BOOT/
