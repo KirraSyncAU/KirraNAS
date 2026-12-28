@@ -21,8 +21,8 @@
   bakes `20-kirranas-dhcp.network` into the image and enables
   systemd-networkd + systemd-resolved, so live and installed systems
   get a DHCP address on boot (manual `dhclient` was not permanent).
-  amd64 package list adds `systemd-networkd` (separate package on
-  trixie). Isolinux live.cfg now uses concrete `/live/vmlinuz` +
+  trixie ships systemd-networkd inside the `systemd` package (no
+  separate package — verified 29 Dec, apt cannot locate it). Isolinux live.cfg now uses concrete `/live/vmlinuz` +
   `/live/initrd.img` instead of unsubstituted `@KERNEL@` placeholders
   that caused the boot-menu loop on both arches.
 - Fix KirraNAS Agent MSI WiX WIX0021: StartupFolder (perMachine).

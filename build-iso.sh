@@ -226,7 +226,6 @@ if [ "$ARCH" = amd64 ]; then
 docker.io
 docker-compose
 grub-efi-amd64-bin
-systemd-networkd
 EOF
 fi
 # ZFS: zfsutils alone ships no kernel module. zfs-dkms must build it in the
