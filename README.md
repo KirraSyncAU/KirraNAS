@@ -60,7 +60,9 @@ itself, not bolted on per app:
 
 **Install — five ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
 (graphical ISO installer · boot-menu install · existing Debian/Ubuntu/Mint ·
-**Proxmox LXC — [docs/LXC.md](docs/LXC.md)** · **Docker — [docs/DOCKER.md](docs/DOCKER.md)**)
+**Proxmox LXC — [docs/LXC.md](docs/LXC.md)** · **Docker — [docs/DOCKER.md](docs/DOCKER.md)** ·
+**Windows Hyper-V / WSL — [docs/WINDOWS-HYPERV-WSL.md](docs/WINDOWS-HYPERV-WSL.md)**
+(Hyper-V VM recommended on Windows; WSL trial only, never storage pools))
 
 - **A. Graphical installer in the live portal (recommended):** boot the
   KirraNAS ISO (Live), open the portal address from the console banner,

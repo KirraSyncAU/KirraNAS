@@ -13,6 +13,7 @@ if you already run Debian/Ubuntu:
 | **A. Graphical installer in the live portal** (recommended) | Most people | Boot Live, open the portal in a browser, click **Install KirraNAS to disk**, follow the 5-step wizard with visual disk/partition bars and a progress bar |
 | **B. Direct install from the boot menu** | No second computer/browser handy, or you prefer the console | Choose **Install KirraNAS to disk** in the boot menu, answer the console prompts on the machine itself |
 | **C. Curl installer on existing Debian/Ubuntu** | A machine/VM that already runs Debian, Ubuntu or Mint | One command, no ISO needed |
+| **Windows (Hyper-V / WSL)** | Trying KirraNAS on a Windows PC | Hyper-V VM with the ISO + External switch — full guide: [WINDOWS-HYPERV-WSL.md](WINDOWS-HYPERV-WSL.md). WSL is trial-only, never for storage pools |
 
 Both ISO ways install the same KirraNAS, ask the same safety questions
 (which disk, type `ERASE <disk>`, hostname, admin account), and never

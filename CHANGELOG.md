@@ -1,5 +1,10 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🪟 **Windows install guide (Rasel 28 Dec):** Hyper-V VM route
+  (External switch, ISO, VHDX data disks, DHCP reservation,
+  auto-start, checkpoints ≠ backups) and WSL2 trial-only limits —
+  `docs/WINDOWS-HYPERV-WSL.md`, linked from README + INSTALL.
+  KirraNAS on Windows = Hyper-V, never WSL for storage pools.
 - 🧪 **Demo Installed Apps shows the Kirra apps (Rasel 28 Dec):**
   DEMO mode now seeds KirraWatch, KirraBackup, KirraEncode,
   KirraPhotos, KirraPlay Suite, KirraNVR, KirraCloud and KirraTeam
