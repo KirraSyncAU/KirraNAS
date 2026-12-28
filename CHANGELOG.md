@@ -4,7 +4,9 @@
   main package list. systemd-resolved's postinst symlinks
   `/etc/resolv.conf` to the stub resolver (absent inside the build
   chroot), so live-build's later live-pass apt fetch failed DNS and
-  the 0.3.5.7 i386 build stopped at rc=100.
+  the 0.3.5.7 i386 build stopped at rc=100. Same for the live pass
+  (live-boot/live-config/locales fetch), so those are pre-installed
+  in the main list too — every later apt pass fetches nothing.
 - 🛡 **KirraWatch optional, not default — 404 fix (Rasel 29 Dec):**
   KirraWatch stays optional (not in DEFAULT_INSTALLED_BUNDLES, never
   auto-installed; card says "Optional — not installed by default").
