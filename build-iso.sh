@@ -80,6 +80,7 @@ fi
 
 mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
          "$WORK/config/includes.chroot/opt/kirranas" \
+         "$WORK/config/includes.chroot/etc/systemd/network" \
          "$WORK/config/bootloaders/isolinux"
 cd "$WORK"
 # NOTE: live-build 3.0~a57 (Ubuntu) predates trixie. Its debian-installer
@@ -123,22 +124,22 @@ timeout 100
 EOF
 # NB: @FLAVOUR@ expands empty under live-build 3.0, so hardcode amd64
 # (the only architecture this script builds) to match isolinux.cfg default.
-cat > config/bootloaders/isolinux/live.cfg.in <<EOF
+cat > config/bootloaders/isolinux/live.cfg <<EOF
 label live-$ARCH
 	menu label ^Live KirraNAS ($ARCH)
 	menu default
-	kernel @KERNEL@
-	append initrd=@INITRD@ boot=live config @LB_BOOTAPPEND_LIVE@
+	kernel /live/vmlinuz
+	append initrd=/live/initrd.img boot=live config components quiet
 
 label install-$ARCH
 	menu label ^Install KirraNAS to disk (erases chosen disk only)
-	kernel @KERNEL@
-	append initrd=@INITRD@ boot=live config kirranas_install=1 @LB_BOOTAPPEND_LIVE@
+	kernel /live/vmlinuz
+	append initrd=/live/initrd.img boot=live config components kirranas_install=1 quiet
 
 label live-$ARCH-failsafe
 	menu label ^Live ($ARCH failsafe)
-	kernel @KERNEL@
-	append initrd=@INITRD@ boot=live config @LB_BOOTAPPEND_LIVE@ @LB_BOOTAPPEND_FAILSAFE@
+	kernel /live/vmlinuz
+	append initrd=/live/initrd.img boot=live config components noapic noapm nodma nomce nolapic nomodeset nosmp nosplash vga=normal
 EOF
 ln -sf /usr/lib/ISOLINUX/isolinux.bin config/bootloaders/isolinux/isolinux.bin
 for mod in ldlinux.c32 vesamenu.c32 libcom32.c32 libutil.c32; do
@@ -215,6 +216,7 @@ if [ "$ARCH" = amd64 ]; then
 docker.io
 docker-compose
 grub-efi-amd64-bin
+systemd-networkd
 EOF
 fi
 # ZFS: zfsutils alone ships no kernel module. zfs-dkms must build it in the
@@ -229,6 +231,23 @@ EOF
 # Last five are binary-stage build tools: old live-build checks for them
 # inside the chroot (isolinux.bin, isohybrid, genisoimage) but queues the
 # wrong package names for trixie, so pre-install them here.
+
+# DHCP baked into image (live + installed): without this installed system
+# boots with no IP (Rasel 32-bit NAS, 28 Dec 2026).
+cat > config/includes.chroot/etc/systemd/network/20-kirranas-dhcp.network <<'NETEOF'
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+IPv6AcceptRA=yes
+NETEOF
+mkdir -p config/includes.chroot/etc/systemd/system/systemd-networkd-wait-online.service.d
+cat > config/includes.chroot/etc/systemd/system/systemd-networkd-wait-online.service.d/kirranas.conf <<'NETEOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30
+NETEOF
 
 # Bake KirraNAS itself into the image (no config.json, no passwords).
 REPO_DIR="${KIRRANAS_REPO_DIR:-$SCRIPT_DIR}"  # never a stale /root checkout
@@ -264,6 +283,8 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 systemctl enable kirranas || true
+systemctl enable systemd-networkd systemd-resolved 2>/dev/null || true
+ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf || true
 # Alternative panels are systemd services: enable at boot when present in image
 for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable "$u" 2>/dev/null || true; done
 # CasaOS gateway port: `port=` under [gateway] in /etc/casaos/gateway.ini

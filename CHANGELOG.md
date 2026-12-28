@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🌐 **ISO DHCP fix (Rasel 28 Dec, 32-bit NAS got no IP):** the ISO now
+  bakes `20-kirranas-dhcp.network` into the image and enables
+  systemd-networkd + systemd-resolved, so live and installed systems
+  get a DHCP address on boot (manual `dhclient` was not permanent).
+  amd64 package list adds `systemd-networkd` (separate package on
+  trixie). Isolinux live.cfg now uses concrete `/live/vmlinuz` +
+  `/live/initrd.img` instead of unsubstituted `@KERNEL@` placeholders
+  that caused the boot-menu loop on both arches.
 - 🪟 **KirraNAS Agent for Windows sample merged (Rasel 28 Dec):**
   multi-NAS tabs, sync schedule per NAS, safe one-way PC→NAS sync
   (never deletes on NAS, conflict copies, SHA-256 verified, dry-run),
