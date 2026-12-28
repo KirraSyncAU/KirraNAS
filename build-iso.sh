@@ -161,6 +161,7 @@ cat > config/package-lists/kirranas.list.chroot <<EOF
 python3
 python3-cryptography
 systemd-resolved
+dctrl-tools
 openssh-server
 samba
 samba-ad-dc
@@ -231,6 +232,10 @@ EOF
 # Last five are binary-stage build tools: old live-build checks for them
 # inside the chroot (isolinux.bin, isohybrid, genisoimage) but queues the
 # wrong package names for trixie, so pre-install them here.
+
+# dctrl-tools pre-installed above: live-build queues it in the live pass,
+# but systemd-resolved postinst symlinks /etc/resolv.conf to the stub
+# (absent in chroot), so that later apt fetch fails DNS (29 Dec 2026).
 
 # DHCP baked into image (live + installed): without this installed system
 # boots with no IP (Rasel 32-bit NAS, 28 Dec 2026).
