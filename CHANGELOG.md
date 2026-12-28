@@ -8,6 +8,7 @@
   trixie). Isolinux live.cfg now uses concrete `/live/vmlinuz` +
   `/live/initrd.img` instead of unsubstituted `@KERNEL@` placeholders
   that caused the boot-menu loop on both arches.
+- Fix KirraNAS Agent MSI WiX WIX0021: StartupFolder (perMachine).
 - 🪟 **KirraNAS Agent for Windows sample merged (Rasel 28 Dec):**
   multi-NAS tabs, sync schedule per NAS, safe one-way PC→NAS sync
   (never deletes on NAS, conflict copies, SHA-256 verified, dry-run),

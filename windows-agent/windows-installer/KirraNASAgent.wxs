@@ -14,7 +14,8 @@
         </Component>
       </Directory>
     </StandardDirectory>
-    <StandardDirectory Id="CommonStartupFolder">
+    <!-- WiX: StartupFolder + perMachine scope = common (all-users) Startup. CommonStartupFolder is not a legal WiX StandardDirectory Id. -->
+    <StandardDirectory Id="StartupFolder">
       <Component Id="StartupShortcut" Guid="8f4b2c1a-0003-4000-8000-000000000003">
         <Shortcut Name="KirraNAS Agent" Target="[INSTALLFOLDER]KirraNASAgent.exe" />
         <RegistryValue Root="HKLM" Key="Software\KirraSyncAU\KirraNASAgent"
