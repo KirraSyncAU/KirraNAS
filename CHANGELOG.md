@@ -7,6 +7,8 @@
   the 0.3.5.7 i386 build stopped at rc=100. Same for the live pass
   (live-boot/live-config/locales fetch), so those are pre-installed
   in the main list too — every later apt pass fetches nothing.
+  Hook writes resolv.conf as a regular stub file, not a symlink
+  (live-build remove stage fails through the dangling symlink).
 - 🛡 **KirraWatch optional, not default — 404 fix (Rasel 29 Dec):**
   KirraWatch stays optional (not in DEFAULT_INSTALLED_BUNDLES, never
   auto-installed; card says "Optional — not installed by default").

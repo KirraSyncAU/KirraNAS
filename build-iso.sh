@@ -298,7 +298,9 @@ WantedBy=multi-user.target
 UNIT
 systemctl enable kirranas || true
 systemctl enable systemd-networkd systemd-resolved 2>/dev/null || true
-ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf || true
+# Regular file, not stub symlink: live-build lb_chroot_resolv remove
+# fails through the dangling symlink in the build chroot (29 Dec).
+printf 'nameserver 127.0.0.53\noptions edns0 trust-ad\n' > /etc/resolv.conf || true
 # Alternative panels are systemd services: enable at boot when present in image
 for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable "$u" 2>/dev/null || true; done
 # CasaOS gateway port: `port=` under [gateway] in /etc/casaos/gateway.ini
