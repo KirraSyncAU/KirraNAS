@@ -1,6 +1,6 @@
 # KirraNAS Agent — End-User Guide (sample)
 
-1. Install `KirraNASAgent-Setup-0.1.0.exe` (or MSI). Tick
+1. Install `KirraNASAgent-Setup-0.1.1.exe` (or MSI). Tick
    "Start at logon" to keep the tray icon.
 2. Open **KirraNAS Agent**. Each **tab is one NAS** — press **＋ Add NAS**
    for a second box.
@@ -23,3 +23,5 @@ the NAS copy is kept and yours arrives as a `.conflict-…` copy.
 LAN-only — never port-forward your NAS for this.
 
 Concept, idea and project management — Rasel Mahmud. MIT © Rasel Mahmud.
+
+**Browse picker:** 📁 Browse picker everywhere: Share Browse, pair PC/NAS Browse folder/file, edit/remove selected pair.

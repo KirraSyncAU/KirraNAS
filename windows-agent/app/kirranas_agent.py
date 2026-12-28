@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from sync_engine import Nas, Pair, run
 
-VERSION = "0.1.0-sample"
+VERSION = "0.1.1-sample"
 THEMES = {  # Kirra standard themes
     "Purple":   {"bg": "#1e1433", "fg": "#f3efff", "accent": "#7c3aed"},
     "White":    {"bg": "#ffffff", "fg": "#1c1c22", "accent": "#7c3aed"},
@@ -102,6 +102,15 @@ def gui():
             ttk.Label(frame, text=label).grid(row=i, column=0, sticky="w", padx=8, pady=3)
             e = ttk.Entry(frame, width=52); e.insert(0, val)
             e.grid(row=i, column=1, sticky="w"); fields[label] = e
+            if label.startswith("Share"):
+                def browse_share(entry=e):
+                    chosen = filedialog.askdirectory(
+                        title="Choose NAS share folder",
+                        initialdir=entry.get() or None)
+                    if chosen:
+                        entry.delete(0, "end"); entry.insert(0, chosen)
+                ttk.Button(frame, text="📁 Browse…", command=browse_share).grid(
+                    row=i, column=2, sticky="w", padx=4)
         ttk.Label(frame, text="Folder pairs (PC → NAS)").grid(
             row=len(rows), column=0, sticky="w", padx=8, pady=6)
         pair_box = tk.Listbox(frame, width=88, height=6)
@@ -117,14 +126,59 @@ def gui():
             nas.schedule_minutes = int(fields["Sync every (minutes, 0=manual)"].get() or 0)
             save_config(theme_var.get(), nas_list)
 
+        # Pair editor: type or Browse (folder or file) on both sides
+        editor = ttk.Frame(frame)
+        editor.grid(row=len(rows) + 2, column=0, columnspan=3, sticky="w", padx=8)
+        pair_entries = {}
+        for r, (key, label) in enumerate(
+                [("source", "PC folder/file"), ("dest", "NAS folder")]):
+            ttk.Label(editor, text=label).grid(row=r, column=0, sticky="w", pady=2)
+            e = ttk.Entry(editor, width=52); e.grid(row=r, column=1, sticky="w")
+            pair_entries[key] = e
+            def browse_folder(entry=e, title=label):
+                chosen = filedialog.askdirectory(
+                    title=f"Choose {title}", initialdir=entry.get() or None)
+                if chosen:
+                    entry.delete(0, "end"); entry.insert(0, chosen)
+            def browse_file(entry=e, title=label):
+                chosen = filedialog.askopenfilename(title=f"Choose {title} file")
+                if chosen:
+                    entry.delete(0, "end"); entry.insert(0, chosen)
+            ttk.Button(editor, text="📁 Browse folder…",
+                       command=browse_folder).grid(row=r, column=2, padx=4)
+            ttk.Button(editor, text="📄 Browse file…",
+                       command=browse_file).grid(row=r, column=3, padx=4)
+
+        def refresh_pairs():
+            pair_box.delete(0, "end")
+            for pr in nas.pairs:
+                pair_box.insert("end", f"{pr.source}  →  {pr.dest}")
+
         def add_pair():
-            src = filedialog.askdirectory(title="PC folder to sync")
-            if not src: return
-            dst = filedialog.askdirectory(title="NAS folder (or type SMB path after)")
-            if not dst: return
+            src = pair_entries["source"].get().strip()
+            dst = pair_entries["dest"].get().strip()
+            if not src or not dst:
+                messagebox.showinfo("KirraNAS Agent",
+                    "Pick a PC folder/file and a NAS folder first — use Browse…")
+                return
             nas.pairs.append(Pair(source=src, dest=dst))
-            pair_box.insert("end", f"{src}  →  {dst}"); read_fields()
+            refresh_pairs(); read_fields()
             log(f"Folder pair added on {nas.name}", f"{src} -> {dst}")
+
+        def edit_pair():
+            sel = pair_box.curselection()
+            if not sel: return
+            pr = nas.pairs[sel[0]]
+            for key, val in (("source", pr.source), ("dest", pr.dest)):
+                pair_entries[key].delete(0, "end"); pair_entries[key].insert(0, val)
+
+        def remove_pair():
+            sel = pair_box.curselection()
+            if not sel: return
+            removed = nas.pairs.pop(sel[0]); refresh_pairs(); read_fields()
+            log(f"Folder pair removed on {nas.name}",
+                f"{removed.source} -> {removed.dest}")
+        pair_box.bind("<Double-Button-1>", lambda _e: edit_pair())
 
         def sync_now(dry):
             read_fields()
@@ -137,8 +191,10 @@ def gui():
                     text="Done — see Agent Actions log below"))
             threading.Thread(target=work, daemon=True).start()
 
-        btns = ttk.Frame(frame); btns.grid(row=len(rows) + 2, column=0, columnspan=3, pady=8)
+        btns = ttk.Frame(frame); btns.grid(row=len(rows) + 3, column=0, columnspan=3, pady=8)
         ttk.Button(btns, text="＋ Add folder pair", command=add_pair).pack(side="left", padx=4)
+        ttk.Button(btns, text="✏ Edit selected", command=edit_pair).pack(side="left", padx=4)
+        ttk.Button(btns, text="🗑 Remove selected", command=remove_pair).pack(side="left", padx=4)
         ttk.Button(btns, text="🔍 Dry-run (preview)", command=lambda: sync_now(True)).pack(side="left", padx=4)
         ttk.Button(btns, text="▶ Sync now", command=lambda: sync_now(False)).pack(side="left", padx=4)
         pause_var = tk.BooleanVar(value=nas.paused)
@@ -147,7 +203,7 @@ def gui():
                         ).pack(side="left", padx=4)
         ttk.Label(frame, text="Safe: never deletes on NAS · conflicts kept as copies · "
                               "SHA-256 verified · password never stored in config"
-                  ).grid(row=len(rows) + 3, column=0, columnspan=3, sticky="w", padx=8)
+                  ).grid(row=len(rows) + 4, column=0, columnspan=3, sticky="w", padx=8)
 
     for nas in nas_list:
         build_tab(nas)

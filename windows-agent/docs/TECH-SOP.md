@@ -20,3 +20,5 @@
   after portal/agent changes; honest built/planned labels.
 
 Concept, idea and project management — Rasel Mahmud. MIT © Rasel Mahmud.
+
+**Browse picker:** 📁 Browse picker everywhere: Share Browse, pair PC/NAS Browse folder/file, edit/remove selected pair.

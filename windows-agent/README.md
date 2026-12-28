@@ -3,8 +3,9 @@
 **Sync this PC to your KirraNAS — multiple NAS in tabs, schedule per NAS,
 tray icon, plain-English Agent Actions log. LAN-only, no subscription.**
 
-▶ Try the live demo (real layout, sample data, nothing to install):
-https://kirrasyncau.github.io/KirraNAS/agent-demo/
+▶ Try the live demo (sample data, nothing to install): `demo/index.html`
+(planned: https://kirrasyncau.github.io/KirraNAS/agent-demo/ once merged
+into the KirraNAS repo — Rasel approval pending for repo processing)
 
 ## The idea
 Your files live on the PC; your KirraNAS is the safe copy. This agent
@@ -35,7 +36,7 @@ SmartScreen → More info → Run anyway, only for builds you trust.
 Unzip, open `windows-installer\`, double-click **Build-All.cmd**
 (normal window, not admin). Winget auto-installs Python 3.12, Inno
 Setup 6, .NET SDK 8 and WiX 5.0.2 (pinned) if missing, then builds
-`KirraNASAgent-Setup-0.1.0.exe` + `KirraNASAgent-0.1.0.msi` in `dist\`
+`KirraNASAgent-Setup-0.1.1.exe` + `KirraNASAgent-0.1.1.msi` in `dist\`
 with `SHA256SUMS.txt`.
 
 ## Run from source
@@ -49,3 +50,5 @@ uninstall keeps it unless you delete that folder).
 
 Docs: `docs/END-USER-GUIDE.md`, `docs/TECH-SOP.md`.
 Concept, idea and project management — Rasel Mahmud. MIT © Rasel Mahmud.
+
+**Browse picker:** 📁 Browse picker everywhere: Share Browse, pair PC/NAS Browse folder/file, edit/remove selected pair.

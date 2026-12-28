@@ -1,7 +1,7 @@
 ; KirraNAS Agent Inno Setup — upgrade keeps config in ProgramData.
 ; Concept, idea and project management — Rasel Mahmud. MIT (c) Rasel Mahmud.
 #define MyAppName "KirraNAS Agent"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 [Setup]
 AppId={{8F4B2C1A-KIRRA-NAS-AGENT-0001}
 AppName={#MyAppName}

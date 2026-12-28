@@ -40,9 +40,9 @@ python -m PyInstaller --onefile --windowed --name KirraNASAgent `
 if (-not (Test-Path dist\KirraNASAgent.exe)) { throw "PyInstaller output missing" }
 & $iscc KirraNASAgent.iss
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup compile failed (exit $LASTEXITCODE)" }
-wix build KirraNASAgent.wxs -ext WixToolset.UI.wixext -o dist\KirraNASAgent-0.1.0.msi
+wix build KirraNASAgent.wxs -ext WixToolset.UI.wixext -o dist\KirraNASAgent-0.1.1.msi
 if ($LASTEXITCODE -ne 0) { throw "WiX MSI build failed (exit $LASTEXITCODE)" }
-foreach ($f in @("dist\KirraNASAgent-Setup-0.1.0.exe","dist\KirraNASAgent-0.1.0.msi")) {
+foreach ($f in @("dist\KirraNASAgent-Setup-0.1.1.exe","dist\KirraNASAgent-0.1.1.msi")) {
   if (-not (Test-Path $f)) { throw "Missing installer: $f" }
 }
 Get-ChildItem dist\*.exe, dist\*.msi | ForEach-Object {

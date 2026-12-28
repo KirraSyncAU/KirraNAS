@@ -38,6 +38,11 @@ footer{padding:20px;color:var(--mut);font-size:12px}
 <button onclick="act('Pause schedule')">⏸ Pause</button></p>
 <progress id="bar" value="0" max="100"></progress><div class="sub" id="status">Ready</div></section>
 <section class="card"><h3>Folder pairs (PC → NAS)</h3><div id="pairs"></div>
+<p><label>PC folder/file <input id="src" style="width:70%" placeholder="C:\Users\demo\Documents"></label>
+<button onclick="browseSample('src','C:\\Users\\demo\\Documents')">📁 Browse…</button></p>
+<p><label>NAS folder <input id="dst" style="width:70%" placeholder="\\kirranas\home\Documents"></label>
+<button onclick="browseSample('dst','\\\\kirranas\\home\\Documents')">📁 Browse…</button></p>
+<p><button onclick="addPair()">＋ Add folder pair</button></p>
 <p class="sub">Safe: never deletes on NAS · conflicts kept as copies · SHA-256 verified</p></section>
 <section class="card"><h3>⭐ Agent Actions</h3><div class="log" id="log"></div></section>
 </main>
@@ -76,5 +81,10 @@ function act(kind){let v=0;const bar=document.getElementById("bar"),st=document.
  const iv=setInterval(()=>{v+=20;bar.value=v;st.textContent=kind+"… "+v+"%";
   if(v>=100){clearInterval(iv);st.textContent="Done — DEMO sample, nothing was changed";
    log(kind+" complete — 128 copied, 0 conflicts, 0 errors (sample)")}},220)}
+function browseSample(id,val){document.getElementById(id).value=val;
+ log('DEMO Browse picker chose '+val)}
+function addPair(){const a=document.getElementById('src').value,b=document.getElementById('dst').value;
+ if(!a||!b){log('Pick PC and NAS folders first — use Browse…');return}
+ NAS[cur].pairs.push([a,b]);render();log('Folder pair added (DEMO sample)')}
 render();log("KirraNAS Agent ready (sample)");log("Scheduled sync complete: Home KirraNAS");
 </script></body></html>
