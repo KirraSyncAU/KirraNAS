@@ -1,5 +1,12 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🛡 **KirraWatch optional, not default — 404 fix (Rasel 29 Dec):**
+  KirraWatch stays optional (not in DEFAULT_INSTALLED_BUNDLES, never
+  auto-installed; card says "Optional — not installed by default").
+  Opening it before install no longer redirects to the HTTPS proxy
+  (8479 -> 8767) which answered 404/refused; the gate now shows a
+  friendly "Optional app — not installed yet" page with an App Store
+  install link. Installed/running KirraWatch opens as before.
 - 🌐 **ISO DHCP fix (Rasel 28 Dec, 32-bit NAS got no IP):** the ISO now
   bakes `20-kirranas-dhcp.network` into the image and enables
   systemd-networkd + systemd-resolved, so live and installed systems

@@ -7356,7 +7356,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
 {"id":"kirrabackup","name":"KirraBackup","port":8766,"description":"Scheduled rclone backup (incremental/full/mirror) with Immich preset and restore; pools, homes and mounts visible. Docker or native (rclone included); open via gatekeeper, HTTPS on 8478. The in-portal KirraBackup & Sync module stays too."},
-{"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Firewall log dashboard for UDM/Sophos syslog (UDP+TCP 5514) with alerts and optional Wazuh. Docker or native; open via gatekeeper, HTTPS on 8479."}]
+{"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
 # ONLY Kirra apps; every other bundle/catalog app is a normal app in
@@ -7671,6 +7671,28 @@ def app_icon_svg(app_id="", name="", category="", size=18):
             f'fill="none" stroke="currentColor" stroke-width="2" '
             f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
             f'{paths}</svg>')
+
+def optional_bundle_not_installed(app_id):
+    """True for an optional bundle (e.g. KirraWatch) that the user has
+    not chosen to install yet. Opening it must show a friendly
+    'optional, install from App Store' page — never redirect to the
+    HTTPS proxy backend (8479 -> 8767) which answers 404/refused
+    when nothing is installed. KirraWatch is optional, NOT default:
+    it is not in DEFAULT_INSTALLED_BUNDLES and ensure_default_apps
+    never installs it."""
+    if DEMO or app_id in DEFAULT_INSTALLED_BUNDLES: return False
+    bundle=next((b for b in BUNDLES if b["id"]==app_id),None)
+    if not bundle or bundle.get("builtin"): return False
+    try:
+        st=(state().get("apps",{}) or {}).get(app_id,{})
+        if st.get("installed"): return False
+    except Exception: pass
+    if (APPS_DIR/app_id/"native"/"installed.json").exists(): return False
+    if (APPS_DIR/app_id/"docker-compose.yml").exists(): return False
+    try:
+        if _port_open(int(bundle["port"])): return False
+    except Exception: pass
+    return True
 
 def gate_app(app_id):
     candidates=[a for a in all_apps()+BUNDLES+GATE_PANELS if a["id"]==app_id]
@@ -13657,6 +13679,27 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
         app = gate_app(app_id)
         if not app:
             return self.send_json({"error":"unknown app"},404)
+        if optional_bundle_not_installed(app_id):
+            e = html.escape
+            body = f"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>{e(app['name'])} — optional app, not installed yet</title><link rel=icon href=/icon.webp>
+<style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;min-height:100vh;margin:0}}
+.card{{background:#241a45;padding:32px 28px;border-radius:18px;max-width:440px;width:92%;text-align:center;box-shadow:0 18px 50px #0008}}
+h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-height:1.5}}
+.btn{{display:block;margin:14px 0 4px;padding:14px;border-radius:10px;font-weight:800;font-size:16px;text-decoration:none;background:#e8b64c;color:#241a45}}
+.small{{font-size:12.5px;color:#9d8fd0}}</style></head><body>
+<div class=card><h1>{e(app['name'])}</h1>
+<p>🟡 <b>Optional app — not installed by default.</b><br>
+{e(app['name'])} is not installed on this KirraNAS yet, so there is nothing to open here (this page replaces the old 404).</p>
+<p class=small>Install it only if you choose: App Store → {e(app['name'])} card → Install (Docker or Native). Nothing is installed automatically.</p>
+<a class="btn" href="/#appstore">Open App Store to install {e(app['name'])}</a>
+<p class=small><a href="/" style="color:#cbbcff">Back to KirraNAS desktop</a></p>
+</div></body></html>""".encode()
+            self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
+            self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length",str(len(body))); self.end_headers()
+            self.wfile.write(body); return
         host = self.headers.get("Host","localhost").split(":")[0]
         # NAS IP changed since install: rewrite the old address baked
         # into this app's compose/native config (OIDC issuer etc.) and

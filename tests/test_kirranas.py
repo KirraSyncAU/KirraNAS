@@ -2,7 +2,7 @@
 
 Run from the repo root:  python3 -m unittest discover -s tests -v
 """
-import sys, json
+import sys, json, tempfile
 import pathlib, unittest
 from pathlib import Path
 
@@ -821,6 +821,22 @@ class KirraNVRTests(unittest.TestCase):
             shipped=os.path.join(os.path.dirname(app.__file__),
                                  "apps",bid,"app.py")
             self.assertTrue(os.path.isfile(shipped),shipped)
+        # KirraWatch optional, NOT default-installed; opening it before
+        # install shows friendly optional page, never proxy 404.
+        self.assertNotIn("kirrawatch", app.DEFAULT_INSTALLED_BUNDLES)
+        kw = next(b for b in app.BUNDLES if b["id"] == "kirrawatch")
+        self.assertIn("Optional — not installed by default", kw["description"])
+        _demo, _apps = app.DEMO, app.APPS_DIR
+        try:
+            app.DEMO = False
+            with tempfile.TemporaryDirectory() as td:
+                app.APPS_DIR = Path(td)
+                self.assertTrue(app.optional_bundle_not_installed("kirrawatch"))
+        finally:
+            app.DEMO, app.APPS_DIR = _demo, _apps
+        src = Path(app.__file__).read_text()
+        self.assertIn("optional_bundle_not_installed(app_id)", src)
+        self.assertIn("Optional app — not installed by default", src)
         # separate Play apps + Suite visible in Default, in order
         play=[i for i in ids if i.startswith("kirraplay") or
               i in ("kirramedia","kirracast")]
