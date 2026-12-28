@@ -271,11 +271,16 @@ Python standard library only — no dependencies. State in `state.json`,
 configuration in `config.json`, app compose files under `apps/`. If the
 dashboard stops, your shares and Docker apps keep running.
 
-## ISO (planned)
+## ISO
 
-Bootable USB ISO plan and build scaffold: [docs/ISO.md](docs/ISO.md)
-(`build-iso.sh`, Debian live-build). Until the first ISO release, use
-the curl installer above on Debian/Ubuntu.
+Bootable USB ISO: [docs/ISO.md](docs/ISO.md) (`build-iso.sh`, Debian
+live-build, amd64 + i386 NAS-only). **KirraWatch v0.5.0 is bundled in
+the ISO as an optional App Store app** — it is not installed by
+default; install it from its card when you choose (portal 8767, syslog
+5514, NetFlow/IPFIX 2055, sFlow 6343, SNMP traps 1162). Check the
+GitHub Release notes for what a published ISO contains, as main-branch
+fixes may be ahead of the published ISO until the next verified
+rebuild. The curl installer above on Debian/Ubuntu remains supported.
 
 ## Roadmap
 

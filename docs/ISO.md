@@ -15,6 +15,15 @@ main-branch fixes may be ahead of the published ISO until the next
 verified rebuild. The curl installer on existing Debian/Ubuntu/Mint
 remains supported too (Way C in INSTALL.md).
 
+**Optional apps in the ISO:** KirraWatch v0.5.0 (Enterprise-grade
+SIEM / SOC, simplified — Investigate, Cases, Agent Actions, OS Logs,
+Apps, Log Forwarder, weekly report) is bundled under
+`/opt/kirranas/apps/kirrawatch/` and installs only when chosen from
+its App Store card — never by default, and never in 32-bit NAS-only
+mode unless the card is available there. Auto-patch/app actions in
+KirraWatch v0.5.0 run on a sample/mock executor (consent, signing and
+reporting real; real execution per named test device later).
+
 The rest of this file is the build approach/scaffold notes.
 
 ## Approach: Debian live-build
