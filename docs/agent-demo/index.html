@@ -1,0 +1,80 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KirraNAS Agent — Live Demo (sample data)</title>
+<style>
+:root{--bg:#1e1433;--card:#2a1c4a;--fg:#f3efff;--mut:#bdb2e8;--acc:#7c3aed;--ok:#22c55e}
+body[data-theme=white]{--bg:#fff;--card:#f4f2fa;--fg:#1c1c22;--mut:#555}
+body[data-theme=kirra]{--bg:#f6f4fb;--card:#fff;--fg:#241b3a;--mut:#6b6390}
+body[data-theme=midnight]{--bg:#0b1020;--card:#141b33;--fg:#e6ebff;--mut:#93a4d8;--acc:#4f7cff}
+body[data-theme=ocean]{--bg:#062a33;--card:#0a3a46;--fg:#e2f6fb;--mut:#9fd3de;--acc:#0ea5b7}
+*{box-sizing:border-box}body{margin:0;font-family:Segoe UI,system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+.banner{background:#f59e0b;color:#111;text-align:center;padding:8px;font-weight:700;position:sticky;top:0}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;flex-wrap:wrap;gap:10px}
+h1{font-size:22px;margin:0}.sub{color:var(--mut);font-size:13px}
+select,button,input{background:var(--card);color:var(--fg);border:1px solid var(--acc);border-radius:8px;padding:8px 12px}
+button{cursor:pointer}button.primary{background:var(--acc);color:#fff}
+.tabs{display:flex;gap:8px;padding:0 20px;flex-wrap:wrap}
+.tab{border-bottom:3px solid transparent}.tab.on{border-bottom-color:var(--acc);font-weight:700}
+main{padding:16px 20px;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+.card{background:var(--card);border-radius:14px;padding:16px}
+.row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #ffffff22}
+.dot{color:var(--ok)}progress{width:100%;height:18px}
+.log{font-size:13px}.log div{padding:5px 0;border-bottom:1px solid #ffffff18}
+.dock{position:fixed;right:16px;bottom:16px;display:flex;gap:8px}
+footer{padding:20px;color:var(--mut);font-size:12px}
+</style></head><body>
+<div class="banner">🧪 DEMO — KirraNAS Agent sample data, nothing was changed</div>
+<header><div><h1>🟣 KirraNAS Agent for Windows</h1>
+<div class="sub">Sync this PC to your KirraNAS — multiple NAS, schedule per NAS, tray icon, plain-English log</div></div>
+<label>Theme <select id="theme" onchange="setTheme(this.value)">
+<option value="purple">🟣 Purple</option><option value="white">⚪ White</option>
+<option value="kirra">◻ Kirra</option><option value="midnight">🌙 Midnight</option>
+<option value="ocean">🌊 Ocean</option></select></label></header>
+<nav class="tabs" id="tabs"></nav>
+<main>
+<section class="card"><h3 id="nasTitle"></h3><div id="nasInfo"></div>
+<p><button onclick="act('Dry-run preview')">🔍 Dry-run (preview)</button>
+<button class="primary" onclick="act('Sync')">▶ Sync now</button>
+<button onclick="act('Pause schedule')">⏸ Pause</button></p>
+<progress id="bar" value="0" max="100"></progress><div class="sub" id="status">Ready</div></section>
+<section class="card"><h3>Folder pairs (PC → NAS)</h3><div id="pairs"></div>
+<p class="sub">Safe: never deletes on NAS · conflicts kept as copies · SHA-256 verified</p></section>
+<section class="card"><h3>⭐ Agent Actions</h3><div class="log" id="log"></div></section>
+</main>
+<div class="dock"><button onclick="scrollTo({top:0,behavior:'smooth'})">↑ Top</button>
+<button>☰ Menu</button><button>⚠ Action Needed (0)</button></div>
+<footer>Concept, idea and project management — Rasel Mahmud · Kirra Sync AU · MIT © Rasel Mahmud ·
+Sample only: real sync runs in the Windows app. LAN-only, never port-forward.</footer>
+<script>
+const NAS=[
+{name:"Home KirraNAS",addr:"kirranas.local",share:"\\\\kirranas\\home",user:"rasel",mins:60,
+ pairs:[["C:\\Users\\demo\\Documents","\\\\kirranas\\home\\Documents"],
+        ["C:\\Users\\demo\\Pictures","\\\\kirranas\\home\\Pictures"]]},
+{name:"Office KirraNAS",addr:"192.0.2.20",share:"\\\\office-nas\\team",user:"rasel",mins:240,
+ pairs:[["C:\\Work\\Projects","\\\\office-nas\\team\\Projects"]]}];
+let cur=0;
+function setTheme(t){document.body.dataset.theme=t;localStorage.setItem("kirranas-agent-theme",t)}
+setTheme(localStorage.getItem("kirranas-agent-theme")||"purple");
+document.getElementById("theme").value=document.body.dataset.theme;
+function log(m){const d=document.createElement("div");d.textContent="• "+m;
+ const l=document.getElementById("log");l.prepend(d)}
+function render(){
+ document.getElementById("tabs").innerHTML=NAS.map((n,i)=>
+  `<button class="tab ${i==cur?'on':''}" onclick="cur=${i};render()">🗄 ${n.name}</button>`).join("")
+  +`<button onclick="log('DEMO sample — Add NAS tab')">＋ Add NAS</button>`;
+ const n=NAS[cur];
+ document.getElementById("nasTitle").innerHTML=`<span class="dot">●</span> ${n.name}`;
+ document.getElementById("nasInfo").innerHTML=
+  [["Address",n.addr],["Share",n.share],["Username",n.user+" (case-insensitive)"],
+   ["Schedule","every "+n.mins+" minutes"],["Last sync","today 9:41 pm · 128 files verified"]]
+   .map(r=>`<div class="row"><span>${r[0]}</span><b>${r[1]}</b></div>`).join("");
+ document.getElementById("pairs").innerHTML=n.pairs.map(p=>
+  `<div class="row"><span>${p[0]}</span><span>→ ${p[1]}</span></div>`).join("");
+}
+function act(kind){let v=0;const bar=document.getElementById("bar"),st=document.getElementById("status");
+ log(kind+" started on "+NAS[cur].name+" (DEMO sample)");
+ const iv=setInterval(()=>{v+=20;bar.value=v;st.textContent=kind+"… "+v+"%";
+  if(v>=100){clearInterval(iv);st.textContent="Done — DEMO sample, nothing was changed";
+   log(kind+" complete — 128 copied, 0 conflicts, 0 errors (sample)")}},220)}
+render();log("KirraNAS Agent ready (sample)");log("Scheduled sync complete: Home KirraNAS");
+</script></body></html>

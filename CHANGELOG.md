@@ -1,5 +1,12 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🪟 **KirraNAS Agent for Windows sample merged (Rasel 28 Dec):**
+  multi-NAS tabs, sync schedule per NAS, safe one-way PC→NAS sync
+  (never deletes on NAS, conflict copies, SHA-256 verified, dry-run),
+  tray icon, themes, plain-English Agent Actions log, EXE/MSI build
+  kit — `windows-agent/`. Live demo (real layout, sample data):
+  https://kirrasyncau.github.io/KirraNAS/agent-demo/ — two-way sync,
+  VSS, bandwidth limit and DPAPI credential store planned.
 - 🪟 **Windows install guide (Rasel 28 Dec):** Hyper-V VM route
   (External switch, ISO, VHDX data disks, DHCP reservation,
   auto-start, checkpoints ≠ backups) and WSL2 trial-only limits —

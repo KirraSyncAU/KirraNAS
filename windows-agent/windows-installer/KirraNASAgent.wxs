@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- KirraNAS Agent MSI (WiX 5.0.2). Concept, idea and project management — Rasel Mahmud. MIT (c) Rasel Mahmud. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="KirraNAS Agent" Manufacturer="Kirra Sync AU" Version="0.1.0"
+           UpgradeCode="8f4b2c1a-0001-4000-8000-000000000001" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer KirraNAS Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <ui:WixUI Id="WixUI_Minimal" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="KirraNASAgent">
+        <Component Id="MainExe" Guid="8f4b2c1a-0002-4000-8000-000000000002">
+          <File Source="dist\KirraNASAgent.exe" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="CommonStartupFolder">
+      <Component Id="StartupShortcut" Guid="8f4b2c1a-0003-4000-8000-000000000003">
+        <Shortcut Name="KirraNAS Agent" Target="[INSTALLFOLDER]KirraNASAgent.exe" />
+        <RegistryValue Root="HKLM" Key="Software\KirraSyncAU\KirraNASAgent"
+                       Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="KirraNAS Agent">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="StartupShortcut" />
+    </Feature>
+  </Package>
+</Wix>

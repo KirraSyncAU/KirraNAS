@@ -15,6 +15,12 @@ one login for everything, no limitations, no subscription.**
 **▶ Try the live demo** (the real portal layout, sample data only,
 nothing to install): https://kirrasyncau.github.io/KirraNAS/demo/
 
+**🪟 KirraNAS Agent for Windows (sample)** — sync this PC to one or
+more KirraNAS boxes: multi-NAS tabs, sync schedule per NAS, tray icon,
+plain-English Agent Actions log, never deletes on the NAS.
+▶ Agent live demo: https://kirrasyncau.github.io/KirraNAS/agent-demo/
+Code + EXE/MSI build kit: [windows-agent/](windows-agent/README.md)
+
 KirraNAS is unique because identity and security are built into the NAS
 itself, not bolted on per app:
 
