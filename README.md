@@ -12,6 +12,9 @@
 **The security-first, open-source NAS operating system on Debian/Ubuntu —
 one login for everything, no limitations, no subscription.**
 
+**▶ Try the live demo** (the real portal layout, sample data only,
+nothing to install): https://kirrasyncau.github.io/KirraNAS/demo/
+
 KirraNAS is unique because identity and security are built into the NAS
 itself, not bolted on per app:
 

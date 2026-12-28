@@ -1,0 +1,1 @@
+{"name": "KirraNAS Demo", "short_name": "KirraNAS", "start_url": ".", "display": "standalone", "background_color": "#17102b", "theme_color": "#17102b", "icons": [{"src": "icon.webp", "sizes": "512x512", "type": "image/webp"}]}

@@ -3059,3 +3059,25 @@ class CaseInsensitiveUsernameTests(unittest.TestCase):
         self.assertIn('efiboot.img" bs=1M count=16', script)
         self.assertIn("umount -l", script)
         self.assertIn("chroot_sysfs", script)
+
+
+class LiveDemoTests(unittest.TestCase):
+    """Rasel 28 Dec 2026: demo must reflect the real portal exactly,
+    sample data only (Kirra demo standard, same as KirraWatch)."""
+
+    def test_demo_is_exact_portal_sample_only(self):
+        root = Path(app.__file__).parent
+        demo = (root / "demo" / "index.html").read_text()
+        pages = (root / "docs" / "demo" / "index.html").read_text()
+        self.assertEqual(demo, pages)
+        self.assertTrue((root / "tools" / "build_demo.py").exists())
+        self.assertIn("DEMO — SAMPLE DATA ONLY", demo)
+        self.assertIn("real KirraNAS portal layout", demo)
+        for marker in ("App Store", "Storage", "Shares", "Users",
+                       "kirranas-demo", "demo-user"):
+            self.assertIn(marker, demo)
+        # no real host/LAN identity in the public demo
+        for leak in ("192.168.11.", "ashi-VM-mint", "/home/hatch"):
+            self.assertNotIn(leak, demo)
+        self.assertIn("https://kirrasyncau.github.io/KirraNAS/demo/",
+                      (root / "README.md").read_text())
