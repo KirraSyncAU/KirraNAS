@@ -1,13 +1,14 @@
 {
   "agent_integration": {
     "checkin_endpoint": "POST /api/integration/agent/checkin",
+    "note": "KirraNAS mints tokens only for agents connecting TO KirraNAS (kirrabackup-windows). KirraWatch generates its own agent token; KirraNAS only links to / reports KirraWatch status.",
     "settings_location": "Settings > Integration",
     "token_scope": "kirrabackup-windows"
   },
   "credit": "Concept, idea and project management \u2014 Rasel Mahmud (founder). Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com",
   "data_dir": "/srv/kirra-apps/kirrabackup",
   "default_install": false,
-  "description": "Backup and sync jobs (rclone engine, credited upstream), schedules, versioned copies, Essential Eight regular-backup checklist, and Windows agent connection via Integration agent token. Default-section app: installing is the user's choice, it is not installed by default.",
+  "description": "KirraBackup & Sync 0.3.8 embedded in KirraNAS: backup and sync jobs (rclone engine, credited upstream; selectable rclone option flags, UTF-8-safe shell output, edit jobs/sync pairs in place, left-panel remote tree), schedules, versioned copies, Essential Eight regular-backup checklist, and Windows agent connection via Integration agent token. Default-section app: installing is the user's choice, it is not installed by default.",
   "drop_in": {
     "folder": "apps/kirrabackup",
     "preserve": [
@@ -17,6 +18,10 @@
     ],
     "replace": [
       "app.py",
+      "engine.py",
+      "dashboard.py",
+      "help_images.py",
+      "kirrabackup_service.py",
       "agent_tokens.py",
       "migration.py",
       "manifest.json"
@@ -44,6 +49,5 @@
     "keep_data_option": true,
     "remove_data_option": true
   },
-  "version": "pending-0.3.8-source",
-  "version_note": "Finalised KirraBackup & Sync 0.3.8 is share-only and was not accessible to this worker (30 Dec 2026), so it is NOT embedded here and no build may be labelled 0.3.8 until that source is dropped into apps/kirrabackup/ and verified. Drop-in contract: replace app.py/modules in apps/kirrabackup/, keep config format v2 (jobs/settings preserved by migration.py), agent-token store at data/agent-tokens.json under /srv/kirra-apps/kirrabackup, check-in POST /api/integration/agent/checkin, Gatekeeper + HTTPS 8478, native-or-Docker install wiring unchanged."
+  "version": "0.3.8"
 }

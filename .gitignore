@@ -4,6 +4,10 @@ apps/*
 !apps/kirrabackup/
 apps/kirrabackup/*
 !apps/kirrabackup/app.py
+!apps/kirrabackup/engine.py
+!apps/kirrabackup/dashboard.py
+!apps/kirrabackup/help_images.py
+!apps/kirrabackup/kirrabackup_service.py
 !apps/kirrabackup/agent_tokens.py
 !apps/kirrabackup/migration.py
 !apps/kirrabackup/manifest.json

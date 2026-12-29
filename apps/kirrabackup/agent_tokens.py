@@ -3,10 +3,16 @@
 Founder/concept/project management: Rasel Mahmud. Developers: Ashi, Arizrah.
 Copyright contact: KirraSyncAU@gmail.com
 
-Scoped, revocable tokens so companion Windows apps connect to KirraNAS
+Scoped, revocable tokens so companion Windows apps connect TO KirraNAS
 without ever sharing an admin password:
   - "kirrabackup-windows"  Windows Backup agent  -> KirraNAS / KirraBackup
-  - "kirrawatch-windows"   KirraWatch Windows agent -> KirraWatch
+
+KirraNAS mints tokens only for agents connecting to KirraNAS.
+KirraWatch generates its own agent token inside KirraWatch; KirraNAS
+only links to / reports KirraWatch status and never mints KirraWatch
+tokens. Any legacy "kirrawatch-windows" (kwa_...) token left in the
+store no longer authenticates and is ignored safely (still listed so
+an admin can revoke/delete it).
 
 Tokens are shown once at creation and stored only as sha256 hashes.
 Admin-only management is enforced by the portal route that calls this
@@ -16,9 +22,8 @@ import hashlib, hmac, json, os, secrets, threading, time, uuid
 
 AGENT_TYPES = {
     "kirrabackup-windows": "Windows Backup agent (KirraBackup & Sync)",
-    "kirrawatch-windows": "KirraWatch Windows agent",
 }
-_PREFIX = {"kirrabackup-windows": "kba_", "kirrawatch-windows": "kwa_"}
+_PREFIX = {"kirrabackup-windows": "kba_"}
 MAX_FAILURES, FAILURE_WINDOW, LOCKOUT_SECONDS = 10, 300, 900
 
 

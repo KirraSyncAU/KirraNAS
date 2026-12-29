@@ -21,16 +21,40 @@ class Tokens(unittest.TestCase):
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
 
     def test_auth_success_updates_last_used_and_audit(self):
-        rec, tok = self.store.create("PC1", "kirrawatch-windows", "admin")
-        got = self.store.authenticate(tok, "kirrawatch-windows", "10.0.0.5")
+        rec, tok = self.store.create("PC1", "kirrabackup-windows", "admin")
+        got = self.store.authenticate(tok, "kirrabackup-windows", "10.0.0.5")
         self.assertEqual(got["id"], rec["id"]); self.assertEqual(got["use_count"], 1)
         events = [e["event"] for e in self.store.audit_log()]
         self.assertEqual(events, ["agent_token_created", "agent_token_used"])
 
     def test_wrong_scope_and_bad_token_fail(self):
         _, tok = self.store.create("PC1", "kirrabackup-windows", "admin")
-        self.assertIsNone(self.store.authenticate(tok, "kirrawatch-windows"))
+        self.assertIsNone(self.store.authenticate(tok, "unknown-scope"))
         self.assertIsNone(self.store.authenticate("kba_nope", "kirrabackup-windows"))
+
+    def test_no_kirrawatch_minting_legacy_kwa_fails(self):
+        # KirraNAS mints only for agents connecting TO KirraNAS;
+        # KirraWatch generates its own token.
+        from agent_tokens import AGENT_TYPES
+        self.assertNotIn("kirrawatch-windows", AGENT_TYPES)
+        with self.assertRaises(ValueError):
+            self.store.create("PC1", "kirrawatch-windows", "admin")
+        # A legacy kwa_ token already in the store must fail auth
+        # under every scope and be ignored safely (still listed so an
+        # admin can revoke it).
+        import hashlib
+        legacy = "kwa_legacy-token-value"
+        json.dump({"tokens": [{"id": "legacy1", "name": "Old PC",
+                               "agent_type": "kirrawatch-windows",
+                               "hash": hashlib.sha256(legacy.encode()).hexdigest(),
+                               "created_at": 1, "created_by": "admin",
+                               "last_used_at": None, "use_count": 0,
+                               "revoked_at": None}], "audit": []},
+                  open(self.path, "w"))
+        self.assertIsNone(self.store.authenticate(legacy, "kirrawatch-windows"))
+        self.assertIsNone(self.store.authenticate(legacy, "kirrabackup-windows"))
+        self.assertEqual(self.store.list()[0]["id"], "legacy1")
+        self.assertTrue(self.store.revoke("legacy1", "admin"))
 
     def test_revoke_blocks_auth_and_audits(self):
         rec, tok = self.store.create("PC1", "kirrabackup-windows", "admin")
@@ -80,6 +104,20 @@ class Manifest(unittest.TestCase):
         self.assertEqual(set(m["install_modes"]), {"native", "docker", "lxc"})
         self.assertTrue(m["gatekeeper"]["sso"] and m["gatekeeper"]["first_run_wizard"])
         self.assertTrue(m["uninstall"]["keep_data_option"])
+        self.assertEqual(m["version"], "0.3.8")
+        self.assertNotIn("version_note", m)
+        for mod in ("engine.py", "dashboard.py", "help_images.py",
+                    "kirrabackup_service.py"):
+            self.assertIn(mod, m["drop_in"]["replace"])
+
+    def test_embedded_modules_version(self):
+        os.environ.setdefault("KIRRABACKUP_HOME", tempfile.mkdtemp())
+        import engine, dashboard, help_images, kirrabackup_service
+        self.assertEqual(engine.VERSION, "0.3.8")
+        self.assertIn("KirraBackup", dashboard.HTML)
+        self.assertTrue(help_images.HELP_IMAGES)
+        self.assertTrue(hasattr(kirrabackup_service, "Handler"))
+        self.assertTrue(hasattr(kirrabackup_service, "scheduler"))
 
 if __name__ == "__main__":
     unittest.main()
@@ -108,6 +146,10 @@ class KirraBackupAppDropIn(unittest.TestCase):
             kb.STATE_PATH = Path(td) / "state.json"
             kb.load_config()
             self.assertEqual(kb.CFG["version"], 2)
+            self.assertEqual(kb.CFG["kirranas_embedded"], "0.3.8")
+            self.assertEqual(kb.VERSION, "0.3.8")
+            self.assertIn("sync_pairs", kb.CFG)
+            self.assertIn("servers", kb.CFG)
             self.assertEqual(kb.CFG["jobs"][0]["destination"], "remote:docs")
             self.assertEqual(kb.CFG["jobs"][0]["legacy"]["custom"], 1)
             self.assertEqual(kb.CFG["settings"]["rclone_path"],
@@ -129,3 +171,39 @@ class KirraBackupAppDropIn(unittest.TestCase):
                                         "destination": "/b", "id": "docs",
                                         "legacy": {"custom": 1}})
             self.assertEqual(job["legacy"]["custom"], 1)
+            self.assertEqual(job["id"], "docs")
+            # Idempotent: reloading the migrated config changes nothing
+            # and does not rewrite the pre-migration backup.
+            before = cfg.read_text()
+            bak_before = (Path(td) / "config.json.pre-migration.bak").read_text()
+            kb.load_config()
+            self.assertEqual(cfg.read_text(), before)
+            self.assertEqual(
+                (Path(td) / "config.json.pre-migration.bak").read_text(),
+                bak_before)
+
+    def test_load_kit_config_preserving_servers_pairs_settings(self):
+        from pathlib import Path
+        kb = self._load_app()
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "config.json"
+            cfg.write_text(json.dumps({
+                "mode": "standalone", "theme": "purple",
+                "servers": [{"id": "s1", "name": "NAS"}],
+                "sync_pairs": [{"id": "p1", "name": "Pair", "source": "/a",
+                                "destination": "/b"}],
+                "shares": [], "jobs": [{"id": "j1", "name": "Job",
+                                        "source": "/a", "destination": "/b",
+                                        "custom_field": 3}],
+                "settings": {"setup_done": True,
+                             "rclone_path": "/usr/bin/rclone"}}))
+            kb.CFG_PATH = cfg
+            kb.STATE_PATH = Path(td) / "state.json"
+            kb.load_config()
+            self.assertEqual(kb.CFG["servers"][0]["name"], "NAS")
+            self.assertEqual(kb.CFG["sync_pairs"][0]["id"], "p1")
+            self.assertEqual(kb.CFG["jobs"][0]["custom_field"], 3)
+            self.assertTrue(kb.setup_done())
+            self.assertEqual(kb.CFG["settings"]["rclone_path"],
+                             "/usr/bin/rclone")
+            self.assertEqual(kb.CFG["kirranas_embedded"], "0.3.8")

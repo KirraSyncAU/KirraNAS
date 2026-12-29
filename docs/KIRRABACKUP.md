@@ -50,27 +50,64 @@ crypt remote, rotated USB, UrBackup image on separate pool); test restores
 - Phase 3: Windows agent tray app + VSS snapshots, macOS/Linux agents,
   backup health alerts (email/push), ransomware canary + anomaly report.
 
-## Integration tokens + replacement status (30 Dec 2026)
+## Integration tokens + 0.3.8 embedded (30 Dec 2026)
 
-Windows Backup PCs and the KirraWatch Windows app connect with scoped,
-revocable agent tokens from KirraNAS **Settings → Integration**
-(admin only, shown once, hash-only storage, audit + rate-limit) —
-never an admin password. Check-in: `POST /api/integration/agent/checkin`
+KirraBackup & Sync **0.3.8 is embedded** in KirraNAS at
+`apps/kirrabackup/` (Rasel approved processing the 0.3.8 kit and
+embedding it; kit zip SHA256 verified before extraction). The kit
+modules ship beside the KirraNAS entry point and are copied/mounted
+by every install path (Docker compose volumes, native install
+script, bundle-refresh extra-files list):
+
+- `app.py` — KirraNAS wrapper: `--config/--port/--demo`, data dir =
+  config parent (`KIRRABACKUP_HOME`, `/srv/kirra-apps/kirrabackup`),
+  binds 0.0.0.0 plain HTTP LAN-only behind the Gatekeeper HTTPS gate
+  on 8478 (never port-forward the plain port), first-run wizard +
+  own login gating the dashboard, `/api/status` + `/health` JSON
+  `{ok, version: "0.3.8"}`.
+- `engine.py`, `dashboard.py`, `help_images.py`,
+  `kirrabackup_service.py` — the 0.3.8 kit (dashboard/service
+  Handler + scheduler served by the wrapper), credit header added,
+  kit code otherwise intact.
+- `agent_tokens.py`, `migration.py`, `manifest.json` (version
+  0.3.8) — Integration tokens, lossless migration, manifest.
+
+0.3.8 features: selectable rclone option flags per job/sync pair
+(grouped plain-English checkboxes + validated custom extra flags),
+UTF-8-safe shell output (the Windows charmap crash on Unicode
+filenames is gone), edit jobs & sync pairs in place (same id,
+history kept), and the left-panel remote tree (each saved remote a
+parent item with its shares as submenu children, Test/Browse/
+Configure/Edit/Delete actions).
+
+Existing jobs/settings migrate losslessly on load: old v1/v2 jobs
+(id/name/source/destination/mode/schedule/time/enabled/legacy/
+custom fields) and settings (auth/setup_done/rclone_path) are
+preserved into the kit config, which gains `settings`, `version: 2`
+and `kirranas_embedded: "0.3.8"`; the original is kept once as
+`config.json.pre-migration.bak` and migration is idempotent. Demo
+mode writes nothing (sample jobs in memory/temp).
+
+Windows Backup PCs connect with a scoped, revocable agent token
+from KirraNAS **Settings → Integration** (admin only, shown once,
+hash-only storage, audit + rate-limit) — never an admin password.
+KirraNAS mints tokens **only for agents connecting TO KirraNAS**
+(`kirrabackup-windows`, `kba_…`). KirraWatch generates its own agent
+token inside KirraWatch; KirraNAS only links to / reports KirraWatch
+status and never mints KirraWatch tokens — legacy
+`kirrawatch-windows` (`kwa_…`) tokens no longer authenticate.
+Check-in: `POST /api/integration/agent/checkin`
 (Bearer token). Full detail: [INTEGRATION-AGENT-TOKENS.md](INTEGRATION-AGENT-TOKENS.md).
 
 KirraBackup & Sync is a Default-section app, **not installed by
-default**; installing is the user's choice. Gatekeeper (Continue with
-KirraNAS SSO front door or the app's own login from its first-run
-wizard), HTTPS 8478, native or Docker, data under
+default**; installing is the user's choice. Gatekeeper (Continue
+with KirraNAS SSO front door or the app's own login from its
+first-run wizard), HTTPS 8478, native or Docker, data under
 `/srv/kirra-apps/kirrabackup`, status/progress, uninstall keep/remove
-data. Existing jobs/settings migrate losslessly to config format v2.
+data.
 
-Blocked: the finalised 0.3.8 build is share-only and was not
-accessible to this worker, so it is not embedded and nothing is
-labelled 0.3.8. The shipped folder is the drop-in slot — replace
-`apps/kirrabackup/` app code/modules, preserve config v2 + token
-store, verify, then label. KirraBackup repo push still needs Rasel's
-explicit yes (not done).
+The standalone kirrabackup repo was **not** pushed as part of this
+embed.
 
 Concept, idea and project management — Rasel Mahmud (founder).
 Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com.

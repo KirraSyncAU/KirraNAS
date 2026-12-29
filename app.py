@@ -7559,12 +7559,14 @@ def audit(action,detail=""):
     cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
 
 # --- Settings > Integration: Windows agent tokens (Rasel, 30 Dec 2026) ---
-# Scoped, revocable tokens so the Windows Backup app and the KirraWatch
-# Windows app connect to KirraNAS without an admin password ever being
-# shared or stored in the Windows app. Same structure for both:
+# Scoped, revocable tokens so the Windows Backup app connects TO
+# KirraNAS without an admin password ever being shared or stored in
+# the Windows app:
 #   kirrabackup-windows (kba_...) -> KirraBackup & Sync
-#   kirrawatch-windows  (kwa_...) -> KirraWatch
-# A token for one scope never authenticates the other. Plaintext is
+# KirraNAS mints tokens only for agents connecting to KirraNAS.
+# KirraWatch generates its own agent token inside KirraWatch;
+# KirraNAS only links to / reports KirraWatch status. Legacy
+# kirrawatch-windows tokens no longer authenticate. Plaintext is
 # shown once at creation; only its sha256 hash is stored (0600).
 # Concept, idea and project management — Rasel Mahmud (founder).
 # Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com
@@ -7637,10 +7639,9 @@ def integration_tokens_action(form, role="user", username=""):
 def integration_agent_checkin(token, agent_type, source="unknown",
                               hostname="", version=""):
     """POST /api/integration/agent/checkin — Bearer-token check-in for
-    the Windows Backup / KirraWatch Windows agents. Generic failure:
-    no existence/scope leak. KirraNAS issues and validates both scopes
-    here; the KirraWatch app still needs its side of the hook before a
-    KirraWatch Windows agent can enrol end-to-end (flagged, not faked)."""
+    the Windows Backup agent connecting TO KirraNAS. Generic failure:
+    no existence/scope leak. KirraWatch generates its own agent token;
+    KirraNAS never mints or validates KirraWatch tokens here."""
     try:
         rec = agent_token_store().authenticate(token or "", agent_type or "",
                                                source or "unknown")
@@ -7939,14 +7940,20 @@ def bundle_compose(bundle_id):
                "kirrawatch":(8767,"","--config /opt/kirrawatch-data/config.json --port 8767")}[bundle_id]
         _port,_pkgs,_args=_spec
         _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
-        _env='["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch" else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]'
-        # KirraBackup & Sync drop-in structure (30 Dec 2026): the app
-        # folder carries agent_tokens.py / migration.py / manifest.json
-        # beside app.py, so a finalised KirraBackup build drops in by
-        # replacing apps/kirrabackup/ without changing install wiring.
-        # Data (jobs/settings/tokens) stays in ./data under
+        _env=('["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch"
+              else '["KIRRABACKUP_HOME=/opt/kirrabackup-data"]' if bundle_id=="kirrabackup"
+              else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]')
+        # KirraBackup & Sync 0.3.8 embedded (30 Dec 2026): the kit
+        # modules (engine/dashboard/help_images/kirrabackup_service)
+        # plus agent_tokens.py / migration.py / manifest.json ship
+        # beside app.py and are all bind-mounted. Data
+        # (jobs/settings/tokens) stays in ./data under
         # /srv/kirra-apps/kirrabackup, preserved across updates.
         _vols=(f'"./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro",'
+               f'"./engine.py:/opt/{bundle_id}/engine.py:ro",'
+               f'"./dashboard.py:/opt/{bundle_id}/dashboard.py:ro",'
+               f'"./help_images.py:/opt/{bundle_id}/help_images.py:ro",'
+               f'"./kirrabackup_service.py:/opt/{bundle_id}/kirrabackup_service.py:ro",'
                f'"./agent_tokens.py:/opt/{bundle_id}/agent_tokens.py:ro",'
                f'"./migration.py:/opt/{bundle_id}/migration.py:ro",'
                f'"./manifest.json:/opt/{bundle_id}/manifest.json:ro",'
@@ -8007,7 +8014,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
-{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
+{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
 {"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
@@ -9545,8 +9552,8 @@ NATIVE_SPECS={
    "exec":"/usr/bin/python3 /opt/kirraencode/app.py --port 8765 --home {home}","env":{"KIRRAENCODE_HOME":"{home}"}},
  "kirrabackup":{"port":8766,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3 rclone openssh-client",
-   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
-   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{}},
+   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || cp apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || cp apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || cp apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || cp apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
+   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{"KIRRABACKUP_HOME":"{home}"}},
  "kirrawatch":{"port":8767,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3",
    "script":"mkdir -p /opt/kirrawatch && (cp /opt/kirranas/apps/kirrawatch/app.py /opt/kirrawatch/app.py 2>/dev/null || cp apps/kirrawatch/app.py /opt/kirrawatch/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraWatch/main/app.py -o /opt/kirrawatch/app.py)",
@@ -9851,9 +9858,9 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         if _shipped.resolve() != (folder/"app.py").resolve():
             shutil.copy2(_shipped,folder/"app.py")
         if bundle_id=="kirrabackup":
-            # Drop-in modules mounted by the compose file; data/ (jobs,
+            # 0.3.8 kit modules mounted by the compose file; data/ (jobs,
             # settings, agent tokens) is never touched here.
-            for _extra_file in ("agent_tokens.py","migration.py","manifest.json"):
+            for _extra_file in ("engine.py","dashboard.py","help_images.py","kirrabackup_service.py","agent_tokens.py","migration.py","manifest.json"):
                 _src_file=EMBEDDED_APPS_DIR/bundle_id/_extra_file
                 if _src_file.exists() and _src_file.resolve() != (folder/_extra_file).resolve():
                     shutil.copy2(_src_file,folder/_extra_file)
@@ -12469,7 +12476,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button>Save settings</button></form>
 
 <h3>🔌 Integration — Windows agent tokens</h3>
-<p class=muted>Connect companion Windows apps to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>): <b>Windows Backup agent</b> for KirraBackup &amp; Sync, or <b>KirraWatch Windows agent</b> for KirraWatch. A token for one can never be used as the other. Tokens are shown <b>once</b> when created — only a hash is stored on the NAS.</p>
+<p class=muted>Connect companion Windows apps to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>): <b>Windows Backup agent</b> for KirraBackup &amp; Sync. KirraNAS only mints tokens for agents connecting <b>to</b> KirraNAS — KirraWatch generates its own agent token inside KirraWatch; KirraNAS only links to / reports KirraWatch status. Tokens are shown <b>once</b> when created — only a hash is stored on the NAS.</p>
 <ol class=muted>
 <li>Install the Windows app on the PC.</li>
 <li>Here, pick the agent type, name the token after the PC (e.g. “Office-PC backup”), and create it.</li>
@@ -12480,7 +12487,6 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 </ol>
 <p><label>Agent type<br><select id=integrationAgentType>
 <option value="kirrabackup-windows">Windows Backup agent (KirraBackup &amp; Sync)</option>
-<option value="kirrawatch-windows">KirraWatch Windows agent</option>
 </select></label>
 <label>Token name (PC name)<br><input id=integrationTokenName size=28 placeholder="e.g. Office-PC backup"></label>
 <button type=button onclick="integrationCreate()">Create token</button>
@@ -12640,7 +12646,7 @@ async function integrationLoad(){const b=document.getElementById('integrationBox
  try{const r=await(await fetch('/api/integration/tokens')).json();
   if(!r.ok){b.innerHTML='<p>🔒 '+esc(r.error||'Integration tokens are admin only.')+'</p>';return;}
   const fmtTs=t=>t?new Date(t*1000).toLocaleString():'never';
-  const typeLabel=t=>t==='kirrawatch-windows'?'KirraWatch Windows':'Windows Backup';
+  const typeLabel=t=>t==='kirrabackup-windows'?'Windows Backup':(t+' (legacy — no longer valid, revoke it)');
   b.innerHTML=r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th></th></tr>'
    +r.tokens.map(t=>'<tr><td>'+esc(t.name)+'</td><td>'+esc(typeLabel(t.agent_type))+'</td><td>'+esc(fmtTs(t.created_at))+' by '+esc(t.created_by||'')+'</td><td>'+esc(fmtTs(t.last_used_at))+'</td><td>'+esc(t.use_count||0)+'</td><td>'+(t.revoked_at?'🔴 revoked '+esc(fmtTs(t.revoked_at)):'🟢 active')+'</td><td>'+(t.revoked_at?'':'<button type=button onclick="integrationRevoke(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">Revoke</button>')+'</td></tr>').join('')
    +'</table>':'<p class=muted>No agent tokens yet. Create one above for each Windows PC.</p>';
