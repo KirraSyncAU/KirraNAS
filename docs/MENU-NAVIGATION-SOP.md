@@ -117,3 +117,25 @@ and its expanding Tasks list (its bottom job bar).
    and tab; one job never hijacks another's window.
 7. Mobile: same bar — KirraNAS button and pill stay put, window
    tabs scroll between them, the Tasks panel scrolls above the bar.
+
+## Default open: full right column (Rasel, 30 Dec 2026)
+
+Rasel, on the System Tools window floating small over the dashboard:
+"don't make the submenu floating on top, make it open on the side
+right column fully!"
+
+1. **Apps/modules open fully in the right content column by default** —
+   maximised/docked beside the left icon rail and submenu column,
+   filling the available width and height above the bottom task bar.
+   Never a small floating window over the dashboard on open. This
+   applies to System Tools and every app/module opened from the side
+   rail, submenu, or top tabs.
+2. **Floating is the user's explicit choice only** — the restore
+   button (▢) un-maximises to a draggable floating window; maximise
+   returns it to the full right column; minimise goes to the task
+   bar and its tab restores it. Dialogs/confirmations may float.
+3. The in-window hybrid structure is unchanged inside the full
+   column: header, top tabs, left submenu with starred main settings
+   first, content, floating Menu/Action/Top dock, bottom job bar.
+4. Mobile: the app opens as a full-width panel above the task bar;
+   minimise/maximise behave the same.

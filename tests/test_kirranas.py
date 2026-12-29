@@ -3248,6 +3248,31 @@ class MenuNavigationSopTests(unittest.TestCase):
                      'Ashi and Arizrah', 'KirraSyncAU@gmail.com'):
             self.assertIn(need, doc)
 
+    def test_apps_open_full_right_column_by_default(self):
+        # Rasel 30 Dec 2026: "make it open on the side right column
+        # fully" — no small floating window over the dashboard.
+        for need in ("if(max!==false)win.classList.add('max')",
+                     'Default open = full right column',
+                     'function syncMaxBtn(win)',
+                     "win.classList.add('max');syncMaxBtn(win);const body",
+                     '.win.max{inset:104px 8px 58px calc(var(--dockw) + var(--subw) + 4px)!important}',
+                     '.win.max{inset:102px 4px 56px 4px!important}'):
+            self.assertIn(need, self.src)
+        # System Tools (the screenshot) opens through openModule,
+        # which now maximises by default
+        self.assertIn("openModule('system','System Tools')", self.src)
+        doc=(Path(__file__).resolve().parent.parent
+             / "docs" / "MENU-NAVIGATION-SOP.md").read_text()
+        self.assertIn('Default open: full right column', doc)
+
+    def test_app_shell_subtitle_not_raw_submenu_list(self):
+        # Duplicate `sub` key made the subtitle render the submenu
+        # array as a comma list; subtitle/submenu are separate now.
+        self.assertIn("subtitle:'Backup and sync", self.src)
+        self.assertIn('sh.subtitle', self.src)
+        self.assertNotIn(",sub:'", self.src)
+        self.assertNotIn("\n sub:'", self.src)
+
     def test_bottom_task_bar_standard(self):
         # Rasel 30 Dec 2026: bottom task bar is the Kirra standard —
         # KirraNAS button left, open window tabs, latest-task pill

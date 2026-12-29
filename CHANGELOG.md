@@ -1,5 +1,17 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🖥️ **Apps open full in the right column (Rasel, 30 Dec 2026):**
+  "don't make the submenu floating on top, make it open on the side
+  right column fully!" — every app/module opened from the side rail,
+  submenu or top tabs now opens maximised in the right content
+  column beside the rail + submenu, above the task bar, instead of
+  a small floating window over the dashboard (System Tools was the
+  example). Floating/draggable only when the user explicitly
+  restores; maximise returns to the full column; minimise goes to
+  the task bar. Mobile opens full-width. Also fixed the app-shell
+  subtitle showing a raw comma list (duplicate `sub` key — subtitle
+  and submenu collided). Standard documented in
+  `docs/MENU-NAVIGATION-SOP.md`.
 - 📌 **Bottom task bar standard (Rasel, 30 Dec 2026):** "i like how you
   have done task bar at the bottom this should be our standard as
   well" — now documented for KirraNAS/all Kirra apps in

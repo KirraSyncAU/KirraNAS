@@ -12026,7 +12026,7 @@ body.sub-open #subMenu{display:flex}
 body.sub-open{--subw:0px}
 #subMenu{left:calc(var(--dockw) + 2px);top:104px;width:min(218px,62vw);z-index:615;box-shadow:0 24px 60px rgba(0,0,0,.6)}
 #desktop{inset:98px 0 52px var(--dockw)}
-.win.max{inset:102px 4px 56px calc(var(--dockw) + 2px)!important}
+.win.max{inset:102px 4px 56px 4px!important}
 .expandbtn{display:none}
 }
 
@@ -12824,6 +12824,7 @@ const on=id===activeWin&&w.style.display!=='none';b.classList.toggle('active',on
 b.setAttribute('aria-pressed',on?'true':'false');b.title=w.dataset.title;
 b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none'||id!==activeWin)focusWin(id);
 else{w.style.display='none';activeWin=null;renderTasks();}};box.appendChild(b);});}
+function syncMaxBtn(win){const b=win.querySelectorAll('.winbtn')[1];if(!b)return;const m=win.classList.contains('max');b.title=m?'Restore (floating window)':'Maximise (full right column)';b.setAttribute('aria-label',b.title);}
 function makeWin(id,title,w=860,h=600){if(wins[id]){focusWin(id);return wins[id];}
 const win=document.createElement('section');win.className='win';win.dataset.title=title;
 const off=(winSeq++%6)*34,mob=innerWidth<760;win.style.cssText=`left:${mob?6:120+off}px;top:${mob?52:66+off}px;width:${Math.min(w,innerWidth-(mob?12:110))}px;height:${Math.min(h,innerHeight-(mob?112:120))}px;z-index:${++zTop}`;
@@ -12831,7 +12832,7 @@ win.innerHTML=`<div class=titlebar><b></b><button class=winbtn title=Minimize>�
 win.querySelector('b').textContent=title;document.body.appendChild(win);wins[id]=win;
 const [minB,maxB,closeB]=win.querySelectorAll('.winbtn');
 minB.onclick=()=>{win.style.display='none';if(activeWin===id)activeWin=null;renderTasks();};
-maxB.onclick=()=>win.classList.toggle('max');
+maxB.onclick=()=>{win.classList.toggle('max');syncMaxBtn(win);};
 closeB.onclick=()=>{if(win._jobTimer){clearInterval(win._jobTimer);win._jobTimer=null;}
 win.remove();delete wins[id];if(activeWin===id)activeWin=null;renderTasks();};
 win.addEventListener('mousedown',()=>focusWin(id));
@@ -12921,17 +12922,17 @@ async function installDefaultApps(){
    left rail + windows stay; each app window carries the whole
    KirraBackup/KirraWatch structure inside. */
 const APP_SHELLS={
-backup:{icon:'🔄',name:'KirraBackup & Sync',sub:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
+backup:{icon:'🔄',name:'KirraBackup & Sync',subtitle:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
  tabs:[['Overview','backup'],['Backup','backup'],['Sync','backup'],['Cloud & Shares','backup'],['KirraNAS Servers','backup'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
  sub:[['⭐ KirraBackup & Sync — main settings','backup',1],['KirraNAS servers','backup'],['Cloud & shares','backup'],['🔌 Agent tokens','settings'],['⚠ Action Needed','action']]},
-settings:{icon:'⚙️',name:'Settings',sub:'KirraNAS settings, integration and security',
+settings:{icon:'⚙️',name:'Settings',subtitle:'KirraNAS settings, integration and security',
  tabs:[['Overview','settings'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
  sub:[['⭐ KirraNAS — main settings','settings',1],['🔌 Integration — agent tokens','settings'],['🌐 Network','network'],['👥 Users','users'],['👤 My Profile','profile']]},
-store:{icon:'📦',name:'App Store',sub:'Kirra apps first — install only what you choose',
+store:{icon:'📦',name:'App Store',subtitle:'Kirra apps first — install only what you choose',
  tabs:[['Overview','store'],['Apps','store'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
  sub:[['⭐ Apps — main settings','store',1],['📦 App Store','store'],['🔄 KirraBackup & Sync','backup'],['🐳 Docker','docker']]}};
 function appShellFor(id,title){const base=APP_SHELLS[id]||{icon:'🧩',name:title,
- sub:'Part of KirraNAS — same menu, same home feeling in every Kirra app',
+ subtitle:'Part of KirraNAS — same menu, same home feeling in every Kirra app',
  tabs:[['Overview',id],[title.split(' — ')[0],id],['Integrations','settings'],
        ['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
  sub:[['⭐ '+title.split(' — ')[0]+' — main settings',id,1],
@@ -12940,8 +12941,7 @@ function appShellFor(id,title){const base=APP_SHELLS[id]||{icon:'🧩',name:titl
 function shellGo(target,win){if(target==='action'){openActionPanel(document.getElementById('kdAction'));return;}
  if(target==='help'){openModule('help','Help — How-to Guide',1100,760,true);return;}
  const titles={backup:'KirraBackup & Sync',settings:'Settings',store:'App Store',network:'Network',users:'Users',profile:'My Profile',docker:'Docker'};
- const max=['backup','store'].includes(target);
- openModule(target,titles[target]||target,max?980:undefined,max?680:undefined,max);}
+ openModule(target,titles[target]||target,980,680,true);}
 function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.shell=1;
  const sh=appShellFor(id,title);const content=document.createElement('div');content.className='app-content';
  while(body.firstChild)content.appendChild(body.firstChild);
@@ -12949,7 +12949,7 @@ function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.s
  head.innerHTML='<span class=ah-icon></span><div><h2></h2><p class=ah-sub></p></div><span class=sp></span>';
  head.querySelector('.ah-icon').textContent=sh.icon;
  head.querySelector('h2').textContent=sh.name;
- head.querySelector('.ah-sub').textContent=sh.sub;
+ head.querySelector('.ah-sub').textContent=sh.subtitle;
  const tabs=document.createElement('nav');tabs.className='app-tabs';tabs.setAttribute('aria-label',sh.name+' main menu');
  sh.tabs.forEach(([label,target],i)=>{const b=document.createElement('button');b.className='app-tab'+(i===0?' active':'');
   b.textContent=label;if(i===0)b.setAttribute('aria-current','page');
@@ -12970,7 +12970,14 @@ function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.s
  job.innerHTML='<span>● Ready</span><div class=bar><div style="width:0%"></div></div><span class=muted>Jobs show progress here and in the task bar — closing this window does not stop a job.</span>';
  body.classList.add('app-shell');body.append(head,tabs,main,job);}
 
-function openModule(id,title,w,h,max){if(innerWidth<760&&document.body.classList.contains('menu-max'))setMenu('min');const win=makeWin(id,title,w,h);if(max)win.classList.add('max');const body=win.querySelector('.winbody');
+/* Default open = full right column (Rasel, 30 Dec 2026): apps/modules
+   open maximised beside the rail + submenu, filling the right column
+   above the task bar — never a small floating window over the
+   dashboard. Floating/draggable only when the user explicitly
+   restores (▢); maximise returns to the full right column;
+   minimise goes to the task bar. Pass max=false only for a
+   deliberate floating window. */
+function openModule(id,title,w,h,max){if(innerWidth<760&&document.body.classList.contains('menu-max'))setMenu('min');const win=makeWin(id,title,w,h);if(max!==false)win.classList.add('max');syncMaxBtn(win);const body=win.querySelector('.winbody');
 if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wrapAppShell(id,title,body);wireForms(body);}focusWin(id);}
 function showHelp(tid){document.querySelectorAll('.helpart').forEach(a=>a.style.display='none');
 const el=document.getElementById('help-'+tid);if(el){el.style.display='block';el.scrollIntoView({block:'start'});}}
@@ -12980,7 +12987,7 @@ document.getElementById('helpNone').style.display=any?'none':'block';}
 function openHelp(tid){openModule('help','Help — How-to Guide',1100,760,true);setTimeout(()=>showHelp(tid),60);}
 
 function openLink(title,url){url=url.replaceAll('{host}',location.hostname);const id='ext-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
-const win=makeWin(id,title,1020,700);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
+const win=makeWin(id,title,1020,700);win.classList.add('max');syncMaxBtn(win);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
 if(!body.dataset.loaded){body.innerHTML='';const f=document.createElement('iframe');f.src=url;f.title=title;body.appendChild(f);body.dataset.loaded=1;
 const bar=win.querySelector('.titlebar');const ext=document.createElement('button');ext.className='winbtn';ext.textContent='↗';ext.title='Open in new tab';
 ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);}focusWin(id);}
