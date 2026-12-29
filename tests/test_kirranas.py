@@ -3185,30 +3185,45 @@ class MenuNavigationSopTests(unittest.TestCase):
                      '__STORE_DOCK__', "openModule('store','App Store'"):
             self.assertIn(need, self.src)
 
-    def test_top_main_menu_tabs_standard(self):
-        # Rasel screenshots 30 Dec: top tab bar, Integrations + Agent
-        # Actions + Help ? + Settings, Expand/Collapse all at right.
-        for need in ('id=mainTabs', 'data-tab=overview', 'data-tab=dashboard',
-                     'data-tab=files', 'data-tab=storage', 'data-tab=apps',
-                     'data-tab=integrations', 'data-tab=actions',
-                     '⭐ Agent Actions', 'Help ?', 'data-tab=settings',
+    def test_no_duplicate_portal_top_tab_bar(self):
+        # Rasel correction 30 Dec: left icon rail is the main menu;
+        # the duplicate portal top-tab bar + portal submenu are gone.
+        for gone in ('id=mainTabs', 'id=subMenu', 'const KIRRA_SECTIONS={',
+                     'function kirraTab(', "data-tab=integrations",
+                     'body.sub-open', '--subw'):
+            self.assertNotIn(gone, self.src)
+        for need in ('id=dock', 'aria-label="KirraNAS menu"',
                      'Expand all', 'Collapse all', 'kirraExpandAll(true)',
-                     ".maintab.active{background:#e8b64c"):
+                     'class=dockexpand'):
             self.assertIn(need, self.src)
 
-    def test_left_submenu_starred_main_settings_first(self):
-        for need in ('id=subMenu', 'const KIRRA_SECTIONS={',
-                     '⭐ KirraNAS — main settings',
-                     '⭐ Integrations — main settings',
-                     '⭐ Files — main settings',
-                     ".subbtn.main{background:#e8b64c",
-                     "function kirraTab(name,btn)"):
+    def test_module_submenu_only_own_sections_starred_first(self):
+        # Submenu = only that page's section breakdown, starred main
+        # settings first, in page order; no generic filler.
+        for need in ('const MODULE_SHELLS={',
+                     "'⭐ Storage — main settings'",
+                     "'📥 Import existing pool','#importPools'",
+                     "'🗄️ ZFS Manager','#zfsMgr'",
+                     "'🌿 btrfs Manager','#btrfsMgr'",
+                     "'➕ Create a pool','h:Create a Pool'",
+                     "'💽 Disk Manager','h:Disk Manager'",
+                     "'🩺 SMART & health','#dmSmartShort'",
+                     "'📦 Volumes / Datasets','h:Volumes'",
+                     'function goToSection(id,label,smooth)',
+                     'function restoreModuleSection(id)',
+                     "localStorage.setItem('kirraModuleSection:'+id,label)",
+                     "setAttribute('aria-current','page')"):
             self.assertIn(need, self.src)
-        # starred main settings is the first item of every section
+        for filler in ("['🔌 Integrations','settings']",
+                       "['⚠ Action Needed','action'],['❓ Help','help']",
+                       "tabs:[['Overview',id]"):
+            self.assertNotIn(filler, self.src)
+        # every module shell's first section is starred main settings
         import re
-        sections=re.findall(r"items:\[\['([^']+)'", self.src)
-        self.assertGreaterEqual(len(sections), 9)
-        for first in sections:
+        shells = [x for x in re.findall(
+            r"sections:\[\n? ?\['([^']+)'", self.src) if x.strip() != '⭐']
+        self.assertGreaterEqual(len(shells), 18)
+        for first in shells:
             self.assertTrue(first.startswith('⭐'), first)
             self.assertIn('main settings', first)
 
@@ -3218,25 +3233,27 @@ class MenuNavigationSopTests(unittest.TestCase):
                      'href=/logout>Logout'):
             self.assertIn(need, self.src)
 
-    def test_mobile_tabs_scroll_submenu_overlay(self):
-        for need in ('#mainTabs{position:fixed;top:52px',
-                     'overflow-x:auto', 'body.sub-open #subMenu{display:flex}',
-                     "if(innerWidth<760)document.body.classList.remove('sub-open')",
-                     "e.target.closest('#subMenu,#mainTabs,#kirraDock,#dock,#menuBtn')"):
+    def test_mobile_rail_and_section_row(self):
+        # Mobile: rail collapses to icons/menu, module submenu is a
+        # horizontal scrollable row, window full-width above task bar.
+        for need in ('@media(max-width:760px){\n.app-sub{flex-basis:auto;flex-direction:row',
+                     'overflow-x:auto',
+                     '.win.max{inset:56px 4px 56px 4px!important}',
+                     "if(innerWidth<760&&document.body.classList.contains('menu-max'))setMenu('min')"):
             self.assertIn(need, self.src)
 
-    def test_hybrid_in_window_app_shell(self):
-        # Rasel approved hybrid 30 Dec: rail/windows stay, full Kirra
-        # structure inside each app window; Backup whole structure.
-        for need in ('const APP_SHELLS={', 'function wrapAppShell(id,title,body)',
+    def test_backup_whole_structure_others_no_top_tabs(self):
+        # Backup keeps whole KirraBackup & Sync structure incl. tabs;
+        # every other module has sections only, no in-window top tabs.
+        for need in ('const MODULE_SHELLS={', 'function wrapAppShell(id,title,body)',
                      "wrapAppShell(id,title,body);wireForms(body)",
                      "'Cloud & Shares'", "'KirraNAS Servers'",
                      '⭐ KirraBackup & Sync — main settings',
-                     'className=\'app-tabs\'', 'app-jobbar',
-                     'closing this window does not stop a job',
-                     '@media(max-width:760px){\n.app-sub{flex-basis:auto;flex-direction:row'):
+                     'if(sh.tabs){', 'app-jobbar',
+                     'closing this window does not stop a job'):
             self.assertIn(need, self.src)
-        # left rail + taskbar + windows are kept, not replaced
+        # only backup defines tabs
+        self.assertEqual(self.src.count("tabs:[['Overview'"), 1)
         for need in ('id=dock', 'id=taskbar', 'id=kirraDock', 'function makeWin'):
             self.assertIn(need, self.src)
 
@@ -3244,8 +3261,10 @@ class MenuNavigationSopTests(unittest.TestCase):
         doc=(Path(__file__).resolve().parent.parent
              / "docs" / "MENU-NAVIGATION-SOP.md").read_text()
         for need in ('KirraWatch', 'KirraBackup & Sync', 'main settings',
-                     'Expand all / Collapse all', 'Rasel Mahmud',
-                     'Ashi and Arizrah', 'KirraSyncAU@gmail.com'):
+                     'left icon rail is the main menu',
+                     'no duplicate portal top-tab bar',
+                     'Rasel Mahmud', 'Ashi and Arizrah',
+                     'KirraSyncAU@gmail.com'):
             self.assertIn(need, doc)
 
     def test_apps_open_full_right_column_by_default(self):
@@ -3255,8 +3274,8 @@ class MenuNavigationSopTests(unittest.TestCase):
                      'Default open = full right column',
                      'function syncMaxBtn(win)',
                      "win.classList.add('max');syncMaxBtn(win);const body",
-                     '.win.max{inset:104px 8px 58px calc(var(--dockw) + var(--subw) + 4px)!important}',
-                     '.win.max{inset:102px 4px 56px 4px!important}'):
+                     '.win.max{inset:58px 8px 58px calc(var(--dockw) + 4px)!important}',
+                     '.win.max{inset:56px 4px 56px 4px!important}'):
             self.assertIn(need, self.src)
         # System Tools (the screenshot) opens through openModule,
         # which now maximises by default
@@ -3321,6 +3340,68 @@ class MenuNavigationSopTests(unittest.TestCase):
                      'Closing a window does not stop the job',
                      'Rasel Mahmud', 'KirraSyncAU@gmail.com'):
             self.assertIn(need, doc)
+class KirraNasTokenScopeTests(unittest.TestCase):
+    """Rasel correction 30 Dec: KirraNAS mints tokens only for agents
+    connecting TO KirraNAS. KirraWatch mints its own kwa_ tokens;
+    legacy kwa_ tokens are auto-revoked on list and never check in."""
+
+    def setUp(self):
+        import os
+        self._env = os.environ.get("KIRRANAS_AGENT_TOKENS_PATH")
+        self._store = app._AGENT_TOKEN_STORE
+        self._audit = app.audit
+        self.audits = []
+        app.audit = lambda action, detail="": self.audits.append(action)
+        self.tmp = tempfile.mkdtemp()
+        os.environ["KIRRANAS_AGENT_TOKENS_PATH"] = str(
+            Path(self.tmp) / "agent-tokens.json")
+        app._AGENT_TOKEN_STORE = None
+
+    def tearDown(self):
+        import os
+        app._AGENT_TOKEN_STORE = self._store
+        app.audit = self._audit
+        if self._env is None:
+            os.environ.pop("KIRRANAS_AGENT_TOKENS_PATH", None)
+        else:
+            os.environ["KIRRANAS_AGENT_TOKENS_PATH"] = self._env
+
+    def test_kirranas_mints_only_backup_agent_tokens(self):
+        r = app.integration_tokens_action(
+            form(action="create", name="Office-PC",
+                 agent_type="kirrabackup-windows"), "admin", "rasel")
+        self.assertTrue(r["ok"]); self.assertTrue(r["token"].startswith("kba_"))
+        r = app.integration_tokens_action(
+            form(action="create", name="Office-PC",
+                 agent_type="kirrawatch-windows"), "admin", "rasel")
+        self.assertFalse(r["ok"]); self.assertEqual(r["_status"], 400)
+        self.assertIn("KirraWatch", r["error"])
+        lst = app.integration_tokens_action(form(action="list"), "admin", "rasel")
+        self.assertEqual([t["id"] for t in lst["agent_types"]],
+                         ["kirrabackup-windows"])
+
+    def test_legacy_kwa_auto_revoked_and_never_checks_in(self):
+        # simulate a pre-correction kwa_ token in the store
+        store = app.agent_token_store()
+        rec, tok = store.create("Old-PC", "kirrawatch-windows", "admin")
+        self.assertTrue(tok.startswith("kwa_"))
+        out, code = app.integration_agent_checkin(
+            tok, "kirrawatch-windows", "10.0.0.5")
+        self.assertEqual((out["ok"], code), (False, 401))
+        lst = app.integration_tokens_action(form(action="list"), "admin", "rasel")
+        legacy = [t for t in lst["tokens"] if t["id"] == rec["id"]][0]
+        self.assertTrue(legacy["legacy"]); self.assertTrue(legacy["revoked_at"])
+        self.assertIn("KirraWatch", lst["migration_note"])
+        self.assertIn("agent_token.legacy_revoked", self.audits)
+        # backup check-in still works end to end
+        r = app.integration_tokens_action(
+            form(action="create", name="PC2",
+                 agent_type="kirrabackup-windows"), "admin", "rasel")
+        out, code = app.integration_agent_checkin(
+            r["token"], "kirrabackup-windows", "10.0.0.6")
+        self.assertEqual((out["ok"], code), (True, 200))
+
+
 class AppAccessAclTests(unittest.TestCase):
     """Rasel 30 Dec 2026: per-installed-app ACLs — admin allow/deny
     KirraNAS users, enforced Gatekeeper + OIDC, default allow until

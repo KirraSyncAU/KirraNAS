@@ -7559,17 +7559,24 @@ def audit(action,detail=""):
     cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
 
 # --- Settings > Integration: Windows agent tokens (Rasel, 30 Dec 2026) ---
-# Scoped, revocable tokens so the Windows Backup app connects TO
-# KirraNAS without an admin password ever being shared or stored in
-# the Windows app:
-#   kirrabackup-windows (kba_...) -> KirraBackup & Sync
-# KirraNAS mints tokens only for agents connecting to KirraNAS.
-# KirraWatch generates its own agent token inside KirraWatch;
-# KirraNAS only links to / reports KirraWatch status. Legacy
-# kirrawatch-windows tokens no longer authenticate. Plaintext is
-# shown once at creation; only its sha256 hash is stored (0600).
+# KirraNAS mints tokens ONLY for agents connecting TO KirraNAS:
+#   kirrabackup-windows (kba_...) -> Windows Backup agent -> KirraNAS
+# KirraWatch mints its own agent tokens (kwa_...) inside KirraWatch;
+# KirraNAS never mints or validates them — link/status only here.
+# Legacy kwa_ tokens minted before this correction are auto-revoked
+# on first list (migration, audited) and never authenticate again.
+# Plaintext is shown once at creation; only its sha256 hash is
+# stored (0600). Hashed / shown-once / revoke / audit unchanged.
 # Concept, idea and project management — Rasel Mahmud (founder).
 # Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com
+KIRRANAS_AGENT_TYPES = {
+    "kirrabackup-windows": "Windows Backup agent (KirraBackup & Sync)",
+}
+LEGACY_AGENT_TYPES = {"kirrawatch-windows"}
+LEGACY_TOKEN_NOTE = ("Migration: KirraWatch agent tokens (kwa_) are minted "
+                     "by KirraWatch itself, not KirraNAS. Any legacy kwa_ "
+                     "token listed here has been revoked and no longer "
+                     "connects — create its replacement inside KirraWatch.")
 _AGENT_TOKENS_MOD = None
 _AGENT_TOKEN_STORE = None
 def _agent_tokens_module():
@@ -7613,13 +7620,34 @@ def integration_tokens_action(form, role="user", username=""):
     act = (form.get("action") or ["list"])[0]
     try:
         store = agent_token_store()
-        types = _agent_tokens_module().AGENT_TYPES
         if act == "list":
-            return {"ok": True, "tokens": store.list(),
-                    "agent_types": [{"id": k, "label": v} for k, v in types.items()]}
+            tokens, migrated = [], 0
+            for rec in store.list():
+                rec = dict(rec)
+                if rec.get("agent_type") in LEGACY_AGENT_TYPES:
+                    rec["legacy"] = True
+                    if not rec.get("revoked_at") and store.revoke(
+                            rec["id"], "migration:kirranas-token-scope"):
+                        migrated += 1
+                        rec["revoked_at"] = int(time.time())
+                tokens.append(rec)
+            if migrated:
+                audit("agent_token.legacy_revoked",
+                      f"{migrated} legacy kirrawatch-windows token(s) "
+                      "revoked; KirraWatch mints its own tokens")
+            return {"ok": True, "tokens": tokens,
+                    "agent_types": [{"id": k, "label": v}
+                                    for k, v in KIRRANAS_AGENT_TYPES.items()],
+                    "migration_note": LEGACY_TOKEN_NOTE if any(
+                        t.get("legacy") for t in tokens) else ""}
         if act == "create":
             name = (form.get("name") or [""])[0].strip()[:80]
             agent_type = (form.get("agent_type") or [""])[0].strip()
+            if agent_type not in KIRRANAS_AGENT_TYPES:
+                return {"ok": False, "_status": 400, "error":
+                        "KirraNAS only mints tokens for agents connecting "
+                        "to KirraNAS (Windows Backup agent). KirraWatch "
+                        "agent tokens are created inside KirraWatch."}
             rec, token = store.create(name, agent_type,
                                       canonical_username(username) or "admin")
             return {"ok": True, "token": token, "record": rec,
@@ -7639,9 +7667,11 @@ def integration_tokens_action(form, role="user", username=""):
 def integration_agent_checkin(token, agent_type, source="unknown",
                               hostname="", version=""):
     """POST /api/integration/agent/checkin — Bearer-token check-in for
-    the Windows Backup agent connecting TO KirraNAS. Generic failure:
-    no existence/scope leak. KirraWatch generates its own agent token;
-    KirraNAS never mints or validates KirraWatch tokens here."""
+    agents connecting TO KirraNAS (Windows Backup agent only).
+    KirraWatch tokens are minted and validated by KirraWatch, never
+    here. Generic failure: no existence/scope leak."""
+    if agent_type not in KIRRANAS_AGENT_TYPES:
+        return {"ok": False}, 401
     try:
         rec = agent_token_store().authenticate(token or "", agent_type or "",
                                                source or "unknown")
@@ -7940,20 +7970,14 @@ def bundle_compose(bundle_id):
                "kirrawatch":(8767,"","--config /opt/kirrawatch-data/config.json --port 8767")}[bundle_id]
         _port,_pkgs,_args=_spec
         _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
-        _env=('["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch"
-              else '["KIRRABACKUP_HOME=/opt/kirrabackup-data"]' if bundle_id=="kirrabackup"
-              else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]')
-        # KirraBackup & Sync 0.3.8 embedded (30 Dec 2026): the kit
-        # modules (engine/dashboard/help_images/kirrabackup_service)
-        # plus agent_tokens.py / migration.py / manifest.json ship
-        # beside app.py and are all bind-mounted. Data
-        # (jobs/settings/tokens) stays in ./data under
+        _env='["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch" else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]'
+        # KirraBackup & Sync drop-in structure (30 Dec 2026): the app
+        # folder carries agent_tokens.py / migration.py / manifest.json
+        # beside app.py, so a finalised KirraBackup build drops in by
+        # replacing apps/kirrabackup/ without changing install wiring.
+        # Data (jobs/settings/tokens) stays in ./data under
         # /srv/kirra-apps/kirrabackup, preserved across updates.
         _vols=(f'"./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro",'
-               f'"./engine.py:/opt/{bundle_id}/engine.py:ro",'
-               f'"./dashboard.py:/opt/{bundle_id}/dashboard.py:ro",'
-               f'"./help_images.py:/opt/{bundle_id}/help_images.py:ro",'
-               f'"./kirrabackup_service.py:/opt/{bundle_id}/kirrabackup_service.py:ro",'
                f'"./agent_tokens.py:/opt/{bundle_id}/agent_tokens.py:ro",'
                f'"./migration.py:/opt/{bundle_id}/migration.py:ro",'
                f'"./manifest.json:/opt/{bundle_id}/manifest.json:ro",'
@@ -8014,7 +8038,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
-{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
+{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
 {"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
@@ -9552,8 +9576,8 @@ NATIVE_SPECS={
    "exec":"/usr/bin/python3 /opt/kirraencode/app.py --port 8765 --home {home}","env":{"KIRRAENCODE_HOME":"{home}"}},
  "kirrabackup":{"port":8766,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3 rclone openssh-client",
-   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || cp apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || cp apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || cp apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || cp apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
-   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{"KIRRABACKUP_HOME":"{home}"}},
+   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
+   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{}},
  "kirrawatch":{"port":8767,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3",
    "script":"mkdir -p /opt/kirrawatch && (cp /opt/kirranas/apps/kirrawatch/app.py /opt/kirrawatch/app.py 2>/dev/null || cp apps/kirrawatch/app.py /opt/kirrawatch/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraWatch/main/app.py -o /opt/kirrawatch/app.py)",
@@ -9858,9 +9882,9 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         if _shipped.resolve() != (folder/"app.py").resolve():
             shutil.copy2(_shipped,folder/"app.py")
         if bundle_id=="kirrabackup":
-            # 0.3.8 kit modules mounted by the compose file; data/ (jobs,
+            # Drop-in modules mounted by the compose file; data/ (jobs,
             # settings, agent tokens) is never touched here.
-            for _extra_file in ("engine.py","dashboard.py","help_images.py","kirrabackup_service.py","agent_tokens.py","migration.py","manifest.json"):
+            for _extra_file in ("agent_tokens.py","migration.py","manifest.json"):
                 _src_file=EMBEDDED_APPS_DIR/bundle_id/_extra_file
                 if _src_file.exists() and _src_file.resolve() != (folder/_extra_file).resolve():
                     shutil.copy2(_src_file,folder/_extra_file)
@@ -11967,10 +11991,12 @@ details.raw pre{font-size:11.5px}
 .li-warn{border:1px solid #e8b64c;border-radius:12px;padding:12px;margin:12px 0;background:rgba(232,182,76,.08)}
 button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:not-allowed}
 
-/* Hybrid standard (Rasel approved 30 Dec 2026): KirraNAS keeps its left
-   icon rail + windows + taskbar; inside each app window the full Kirra
-   structure — header, top tabs, left submenu (starred main settings
-   first), content — so users feel familiar/home in every Kirra app. */
+/* Navigation correction (Rasel, 30 Dec 2026): the left icon rail is
+   the main menu — no duplicate portal top-tab bar and no duplicate
+   in-window top tabs. Each module opens full in the right column;
+   its left submenu is ONLY that page's own section breakdown
+   (starred main settings first), clicking scrolls to that section.
+   Backup alone keeps the whole KirraBackup & Sync structure. */
 .winbody.app-shell{padding:0;display:flex;flex-direction:column;overflow:hidden}
 .app-head{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:10px 14px 4px}
 .app-head .ah-icon{font-size:26px}.app-head h2{margin:0;font-size:20px}
@@ -11999,65 +12025,33 @@ button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:n
 .app-content{padding:12px}
 .app-head h2{font-size:17px}.app-head .ah-sub{display:none}
 }
-/* Kirra menu/submenu standard (Rasel screenshots 30 Dec 2026, KirraWatch +
-   KirraBackup & Sync reference): header, top main-menu tabs, left submenu
-   with starred main settings first, floating dock, bottom job bar. */
+/* Kirra header (Rasel, 30 Dec 2026): subtitle, clock, Theme, profile,
+   Logout stay; the left icon rail below it is the main menu. */
 #topbar{height:52px}
 #homeBtn .brandtext{display:flex;flex-direction:column;align-items:flex-start;line-height:1.15}
 #homeBtn .brandsub{font-size:11px;color:#b9aede;font-weight:500;white-space:nowrap}
 #themeSel{background:rgba(255,255,255,.1);color:#f6f2ff;border:1px solid rgba(255,255,255,.2);border-radius:9px;padding:6px 8px;min-height:36px}
-#mainTabs{position:fixed;top:52px;left:0;right:0;height:46px;z-index:495;display:flex;align-items:center;gap:6px;padding:5px 12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;-webkit-overflow-scrolling:touch;
-background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-bottom:1px solid rgba(232,182,76,.35)}
-.maintab{flex:0 0 auto;background:rgba(255,255,255,.07);color:#efe9ff;border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:7px 14px;font-size:13.5px;font-weight:650;min-height:36px;white-space:nowrap}
-.maintab:hover{background:rgba(232,182,76,.2)}
-.maintab.active{background:#e8b64c;color:#241a45;border-color:#e8b64c}
-.maintab:focus-visible,.subbtn:focus-visible,#themeSel:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
-#mainTabs .tabsp{flex:1;min-width:8px}
-.expandbtn{flex:0 0 auto;background:rgba(255,255,255,.1);color:#f6f2ff;border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:7px 12px;font-size:12.5px;min-height:36px;white-space:nowrap}
-body{--subw:0px}body.sub-open{--subw:218px}
-#subMenu{position:fixed;left:calc(var(--dockw) + 4px);top:104px;bottom:60px;width:206px;z-index:488;display:none;flex-direction:column;gap:6px;padding:10px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin;
-background:rgba(18,8,38,.86);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.14);border-radius:18px}
-body.sub-open #subMenu{display:flex}
-.subbtn{width:100%;text-align:left;background:rgba(255,255,255,.05);color:#efe9ff;border:1px solid rgba(255,255,255,.13);border-radius:11px;padding:10px 12px;font-size:13.5px;font-weight:600;min-height:42px}
-.subbtn:hover{background:rgba(232,182,76,.18)}
-.subbtn.main{background:#e8b64c;color:#241a45;border-color:#e8b64c;font-weight:800}
-.subbtn.active{outline:2px solid #e8b64c;outline-offset:-2px}
+#themeSel:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
 .subhead{font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:#b9aede;padding:8px 4px 2px}
-#dock{top:104px;max-height:calc(100dvh - 164px)}
-#desktop{inset:98px 0 52px calc(var(--dockw) + var(--subw))}
-.win.max{inset:104px 8px 58px calc(var(--dockw) + var(--subw) + 4px)!important}
+.dockexpand{display:none;gap:6px;padding:2px 2px 4px}
+body.menu-max .dockexpand{display:flex}
+.dockexpand button{flex:1;background:rgba(255,255,255,.1);color:#f6f2ff;border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:7px 6px;font-size:12px;min-height:36px;white-space:nowrap}
+#dock{top:60px;max-height:calc(100dvh - 120px)}
+#desktop{inset:52px 0 52px var(--dockw)}
+.win.max{inset:58px 8px 58px calc(var(--dockw) + 4px)!important}
 @media(max-width:760px){
 #homeBtn .brandsub{display:none}
 #themeSel{display:none}
-#mainTabs{top:52px;padding:5px 8px}
-body.sub-open{--subw:0px}
-#subMenu{left:calc(var(--dockw) + 2px);top:104px;width:min(218px,62vw);z-index:615;box-shadow:0 24px 60px rgba(0,0,0,.6)}
-#desktop{inset:98px 0 52px var(--dockw)}
-.win.max{inset:102px 4px 56px 4px!important}
-.expandbtn{display:none}
+#desktop{inset:52px 0 52px var(--dockw)}
+.win.max{inset:56px 4px 56px 4px!important}
 }
-
 </style></head><body>
 <div id=topbar><button id=menuBtn onclick="toggleMenu()" aria-label="Show or hide menu" title="Menu">☰</button><button id=homeBtn onclick="showDesktop()" aria-label="KirraNAS home — Desktop" title="Home — Desktop"><img src=/icon.webp alt=""><span class=brandtext><b>KirraNAS</b><span class=brandsub>Your files, photos and apps — one login · LAN only</span></span></button><span class="pill host">__HOST__</span>__DEMO____NASONLY____PRIV__
 <span class=sp></span><span id=clock></span><label class=muted style="font-size:12px">Theme <select id=themeSel aria-label="Theme" onchange="applyTheme(this.value)"><option value=kirra>🟣 Kirra Purple</option><option value=midnight>🌙 Midnight</option><option value=ocean>🌊 Ocean</option><option value=sunset>🌇 Sunset</option><option value=light>☀️ Light</option></select></label><button class="pill profile" style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 
-<nav id=mainTabs aria-label="KirraNAS main menu">
-<button class="maintab active" data-tab=overview aria-current=page onclick="kirraTab('overview',this)">Overview</button>
-<button class=maintab data-tab=dashboard onclick="kirraTab('dashboard',this)">📊 Dashboard</button>
-<button class=maintab data-tab=files onclick="kirraTab('files',this)">Files</button>
-<button class=maintab data-tab=storage onclick="kirraTab('storage',this)">Storage</button>
-<button class=maintab data-tab=apps onclick="kirraTab('apps',this)">Apps</button>
-<button class=maintab data-tab=integrations onclick="kirraTab('integrations',this)">Integrations</button>
-<button class=maintab data-tab=actions onclick="kirraTab('actions',this)">⭐ Agent Actions</button>
-<button class=maintab data-tab=help onclick="kirraTab('help',this)">Help ?</button>
-<button class=maintab data-tab=settings onclick="kirraTab('settings',this)">Settings</button>
-<span class=tabsp></span>
-<button class=expandbtn onclick="kirraExpandAll(true)">Expand all</button>
-<button class=expandbtn onclick="kirraExpandAll(false)">Collapse all</button>
-</nav>
-<nav id=subMenu aria-label="Section submenu"></nav>
 <nav id=dock aria-label="KirraNAS menu">
 <div class=dockhead><span class=menutitle>Menu</span><button onclick="setMenu('min');kdMenuTransient=false" aria-label="Minimise menu to icons" title="Minimise menu (icons only)">—</button><button onclick="setMenu('max');kdMenuTransient=false" aria-label="Maximise menu with labels" title="Maximise menu (labels)">▢</button><button onclick="setMenu('hidden')" aria-label="Hide menu" title="Hide menu">✕</button></div>
+<div class=dockexpand><button onclick="kirraExpandAll(true)">Expand all</button><button onclick="kirraExpandAll(false)">Collapse all</button></div>
 <button class=dockbtn data-win=action onclick="openActionPanel(this)"><span class=ic>⚠</span>Action Needed<span class="kdBadge zero" id=dockActionBadge>0</span></button>
 <div class=dockgroup data-group=system><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Kirra System group">🛠️ Kirra System <span class=chev>▾</span></button>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
@@ -12476,7 +12470,8 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button>Save settings</button></form>
 
 <h3>🔌 Integration — Windows agent tokens</h3>
-<p class=muted>Connect companion Windows apps to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>): <b>Windows Backup agent</b> for KirraBackup &amp; Sync. KirraNAS only mints tokens for agents connecting <b>to</b> KirraNAS — KirraWatch generates its own agent token inside KirraWatch; KirraNAS only links to / reports KirraWatch status. Tokens are shown <b>once</b> when created — only a hash is stored on the NAS.</p>
+<p class=muted>Connect the <b>Windows Backup agent</b> to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>). KirraNAS mints tokens <b>only for agents connecting to KirraNAS</b>. Tokens are shown <b>once</b> when created — only a hash is stored on the NAS.</p>
+<p class=muted>👁️ <b>KirraWatch:</b> its Windows agent token is created <b>inside KirraWatch</b> (KirraWatch mints its own tokens) — KirraNAS does not mint KirraWatch tokens. <button type=button class=ghost onclick="openModule('store','App Store',980,680,true)">Open App Store — KirraWatch</button></p>
 <ol class=muted>
 <li>Install the Windows app on the PC.</li>
 <li>Here, pick the agent type, name the token after the PC (e.g. “Office-PC backup”), and create it.</li>
@@ -12646,10 +12641,10 @@ async function integrationLoad(){const b=document.getElementById('integrationBox
  try{const r=await(await fetch('/api/integration/tokens')).json();
   if(!r.ok){b.innerHTML='<p>🔒 '+esc(r.error||'Integration tokens are admin only.')+'</p>';return;}
   const fmtTs=t=>t?new Date(t*1000).toLocaleString():'never';
-  const typeLabel=t=>t==='kirrabackup-windows'?'Windows Backup':(t+' (legacy — no longer valid, revoke it)');
-  b.innerHTML=r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th></th></tr>'
+  const typeLabel=t=>t==='kirrawatch-windows'?'KirraWatch Windows (legacy — revoked; mint in KirraWatch)':'Windows Backup';
+  b.innerHTML=(r.migration_note?'<p class=muted>ℹ️ '+esc(r.migration_note)+'</p>':'')+(r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th></th></tr>'
    +r.tokens.map(t=>'<tr><td>'+esc(t.name)+'</td><td>'+esc(typeLabel(t.agent_type))+'</td><td>'+esc(fmtTs(t.created_at))+' by '+esc(t.created_by||'')+'</td><td>'+esc(fmtTs(t.last_used_at))+'</td><td>'+esc(t.use_count||0)+'</td><td>'+(t.revoked_at?'🔴 revoked '+esc(fmtTs(t.revoked_at)):'🟢 active')+'</td><td>'+(t.revoked_at?'':'<button type=button onclick="integrationRevoke(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">Revoke</button>')+'</td></tr>').join('')
-   +'</table>':'<p class=muted>No agent tokens yet. Create one above for each Windows PC.</p>';
+   +'</table>':'<p class=muted>No agent tokens yet. Create one above for each Windows PC.</p>');
  }catch(e){b.innerHTML='<p class=muted>Could not load tokens: '+esc(e.message)+'</p>';}}
 async function integrationCreate(){const name=document.getElementById('integrationTokenName').value.trim();
  const agent_type=document.getElementById('integrationAgentType').value;
@@ -12924,67 +12919,166 @@ async function installDefaultApps(){
   'Installs KirraCloud, KirraOffice (included with KirraCloud) and KirraPhotos, the KirraNAS defaults. Downloads can take a few minutes; progress shows in the task bar. Other apps install only if you choose them.',
   'Install','', '📦'))post('/api/apps/default',{});}
 
-/* Hybrid in-window Kirra standard (Rasel approved 30 Dec 2026):
-   left rail + windows stay; each app window carries the whole
-   KirraBackup/KirraWatch structure inside. */
-const APP_SHELLS={
+/* Navigation correction (Rasel, 30 Dec 2026): the left icon rail is
+   the main menu. No duplicate portal top-tab bar, no duplicate
+   in-window top tabs, no generic Integrations/Agent Actions/Help/
+   Settings submenu filler. Each module opens full in the right
+   column; its submenu is ONLY that page's own section breakdown
+   (starred main settings first, in page order). Clicking a section
+   scrolls to that section only, highlights it and remembers it.
+   Backup alone keeps the whole KirraBackup & Sync structure.
+   Section target: '' = top of page, '#id'/'.class' = element,
+   'h:Text' = first heading starting with Text. */
+const MODULE_SHELLS={
+storage:{icon:'🗄️',name:'Storage & Disks',subtitle:'Pools, disks, filesystems and SMART health',sections:[
+ ['⭐ Storage — main settings','',1],['🗄️ Pools & filesystems','#poolList'],
+ ['📥 Import existing pool','#importPools'],['🗄️ ZFS Manager','#zfsMgr'],
+ ['🌿 btrfs Manager','#btrfsMgr'],['🧩 Filesystem Manager','h:Filesystem Manager'],
+ ['➕ Create a pool','h:Create a Pool'],['💽 Disk Manager','h:Disk Manager'],
+ ['🩺 SMART & health','#dmSmartShort'],['📦 Volumes / Datasets','h:Volumes']]},
+files:{icon:'🗂️',name:'File Manager',subtitle:'Pools, mounts and home folders',sections:[
+ ['⭐ Files — main settings','',1],['🔎 Search, sort & view','#fmSearch'],
+ ['🗂️ Browse files','#fmList']]},
+network:{icon:'🌐',name:'Network',subtitle:'Interfaces, hostname, static IP / DHCP',sections:[
+ ['⭐ Network — main settings','',1],['🌐 Interfaces','#netInfo'],
+ ['🏷️ Hostname','h:Hostname'],['📡 Static IP / DHCP','h:Static IP']]},
+services:{icon:'🧩',name:'Services',subtitle:'Start, stop and restart system services',sections:[
+ ['⭐ Services — main settings','',1],['🧩 All services','#svcSearch']]},
+tasks:{icon:'⏰',name:'Scheduler',subtitle:'Scheduled tasks and cron jobs',sections:[
+ ['⭐ Scheduler — main settings','',1],['⏰ Scheduled tasks','#cronList'],
+ ['➕ Add scheduled task','h:Add scheduled task'],['▶️ Run now','h:Run script']]},
+logs:{icon:'📜',name:'Logs',subtitle:'System and service logs',sections:[
+ ['⭐ Logs — main settings','',1],['🔎 View logs','#logForm'],
+ ['📜 Log output','#logOut']]},
+audit:{icon:'🧾',name:'Audit Log',subtitle:'Who changed what, and when',sections:[
+ ['⭐ Audit — main settings','',1]]},
+shell:{icon:'⌨️',name:'Shell',subtitle:'Host shell in the portal (admin only)',sections:[
+ ['⭐ Shell — main settings','',1],['⌨️ Terminal','#shellOut'],
+ ['▶️ Run command','#shellForm']]},
+settings:{icon:'⚙️',name:'Settings',subtitle:'KirraNAS settings, integration and security',sections:[
+ ['⭐ KirraNAS — main settings','',1],
+ ['🔌 Integration — agent tokens','h:🔌 Integration'],
+ ['🔐 SSH access','h:🔐 SSH'],['🖨️ Printers','h:🖨️ Printers'],
+ ['🌐 Remote Access','h:🌐 Remote Access'],['ℹ️ About KirraNAS','h:About KirraNAS']]},
+shares:{icon:'📁',name:'Shares',subtitle:'SMB/NFS shares and access',sections:[
+ ['⭐ Shares — main settings','',1],['➕ Add a share','#shareForm']]},
+users:{icon:'👥',name:'Users',subtitle:'Users, groups and permissions',sections:[
+ ['⭐ Users — main settings','',1],['👥 User list','#userList'],
+ ['➕ Create user','h:Create user'],['🔐 ACL setup','h:ACL setup']]},
+directory:{icon:'🏢',name:'Directory & Domain',subtitle:'Active Directory users, groups and computers',sections:[
+ ['⭐ Directory — main settings','',1],
+ ['🛠️ Set up Active Directory','h:Set up Active Directory'],
+ ['👥 Domain users','h:Domain users'],['👥 Groups & OUs','h:Groups & OUs'],
+ ['💻 Computers','h:Computers'],['🔑 Password policy','h:Password policy'],
+ ['🌐 DNS records','h:DNS records'],['🔗 Join a computer','h:Join a computer']]},
+store:{icon:'📦',name:'App Store',subtitle:'Kirra apps first — install only what you choose',sections:[
+ ['⭐ App Store — main settings','',1],['🧩 Other apps','h:Other apps'],
+ ['📦 Zero-config bundles','h:Zero-config bundles'],
+ ['🔎 All other apps','h:All other apps'],
+ ['🐳 Custom Docker App','h:Custom Docker App']]},
+nvr:{icon:'📹',name:'KirraNVR — Cameras',subtitle:'Discover, record and play back cameras',sections:[
+ ['⭐ KirraNVR — main settings','',1],['📹 Cameras','#nvrCams'],
+ ['➕ Add a camera','h:➕ Add a camera'],['🎞️ Playback','h:🎞️ Playback'],
+ ['🔔 Alerts','h:🔔 Alerts'],['⚙️ Recording & storage','h:⚙️ Settings']]},
+vault:{icon:'🔐',name:'KirraVault',subtitle:'Your KeePass vault, behind your KirraNAS login',sections:[
+ ['⭐ KirraVault — main settings','',1],['🔓 Unlock / entries','#vaultPw'],
+ ['➕ Add entry','h:Add entry'],['📋 Entries','#vaultOut']]},
+system:{icon:'🛠️',name:'System Tools',subtitle:'KirraNAS built-in tools — one login',sections:[
+ ['⭐ System Tools — main settings','',1],['🛠️ All tools','.appgrid']]},
+help:{icon:'❓',name:'Help — How-to Guide',subtitle:'Plain-English how-to for everything KirraNAS does',sections:[
+ ['⭐ Help — main settings','',1],['🔎 Search topics','#helpSearch'],
+ ['📚 Topics','#helpNav'],['📖 Topic','#helpBody']]},
+docker:{icon:'🐳',name:'Docker Manager',subtitle:'Containers and images',sections:[
+ ['⭐ Docker — main settings','',1],['🐳 Containers','#dockerInfo'],
+ ['📜 Output','#dockerOut']]},
+profile:{icon:'👤',name:'My Profile',subtitle:'Your profile, password, 2FA and passkey',sections:[
+ ['⭐ My Profile — main settings','',1],['👤 Profile','#profileForm'],
+ ['🔑 Change password','h:Change password'],
+ ['📱 Two-factor authentication','h:Two-factor'],['🔐 Passkey','h:Passkey']]},
 backup:{icon:'🔄',name:'KirraBackup & Sync',subtitle:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
  tabs:[['Overview','backup'],['Backup','backup'],['Sync','backup'],['Cloud & Shares','backup'],['KirraNAS Servers','backup'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
- sub:[['⭐ KirraBackup & Sync — main settings','backup',1],['KirraNAS servers','backup'],['Cloud & shares','backup'],['🔌 Agent tokens','settings'],['⚠ Action Needed','action']]},
-settings:{icon:'⚙️',name:'Settings',subtitle:'KirraNAS settings, integration and security',
- tabs:[['Overview','settings'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
- sub:[['⭐ KirraNAS — main settings','settings',1],['🔌 Integration — agent tokens','settings'],['🌐 Network','network'],['👥 Users','users'],['👤 My Profile','profile']]},
-store:{icon:'📦',name:'App Store',subtitle:'Kirra apps first — install only what you choose',
- tabs:[['Overview','store'],['Apps','store'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
- sub:[['⭐ Apps — main settings','store',1],['📦 App Store','store'],['🔄 KirraBackup & Sync','backup'],['🐳 Docker','docker']]}};
-function appShellFor(id,title){const base=APP_SHELLS[id]||{icon:'🧩',name:title,
+ sections:[
+ ['⭐ KirraBackup & Sync — main settings','',1],
+ ['☁️ Cloud remotes','h:Cloud remotes'],
+ ['🔗 Connect a network share','h:Connect a network share'],
+ ['🔄 Backup jobs','h:Unified backup jobs'],
+ ['🪟 Windows agent','h:Windows agent'],['🔁 Sync job','h:Sync job']]}};
+function moduleShellFor(id,title){return MODULE_SHELLS[id]||{icon:'🧩',name:title,
  subtitle:'Part of KirraNAS — same menu, same home feeling in every Kirra app',
- tabs:[['Overview',id],[title.split(' — ')[0],id],['Integrations','settings'],
-       ['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
- sub:[['⭐ '+title.split(' — ')[0]+' — main settings',id,1],
-      ['🔌 Integrations','settings'],['⚠ Action Needed','action'],['❓ Help','help']]};
- return base;}
-function shellGo(target,win){if(target==='action'){openActionPanel(document.getElementById('kdAction'));return;}
+ sections:[['⭐ '+title.split(' — ')[0]+' — main settings','',1]]};}
+function shellGo(target){if(target==='action'){openActionPanel(document.getElementById('kdAction'));return;}
  if(target==='help'){openModule('help','Help — How-to Guide',1100,760,true);return;}
  const titles={backup:'KirraBackup & Sync',settings:'Settings',store:'App Store',network:'Network',users:'Users',profile:'My Profile',docker:'Docker'};
  openModule(target,titles[target]||target,980,680,true);}
+const moduleShellState={};
+function sectionEl(content,target){if(!target)return null;
+ if(target.startsWith('h:')){const want=target.slice(2);
+  return [...content.querySelectorAll('h2,h3,h4')].find(
+   h=>h.textContent.trim().startsWith(want))||null;}
+ try{return content.querySelector(target);}catch(e){return null;}}
+function sectionTop(content,el){if(!el)return 0;
+ return el.getBoundingClientRect().top-content.getBoundingClientRect().top
+  +content.scrollTop-8;}
+function setActiveSection(id,label,remember){const st=moduleShellState[id];if(!st)return;
+ st.buttons.forEach(b=>{const on=b.dataset.section===label;
+  b.classList.toggle('active',on);
+  if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+ if(remember)try{localStorage.setItem('kirraModuleSection:'+id,label);}catch(e){}}
+function goToSection(id,label,smooth){const st=moduleShellState[id];if(!st)return;
+ const sec=st.sections.find(x=>x[0]===label);if(!sec)return;
+ setActiveSection(id,label,true);
+ st.content.scrollTo({top:Math.max(0,sectionTop(st.content,
+  sectionEl(st.content,sec[1]))),behavior:smooth?'smooth':'auto'});}
+function restoreModuleSection(id){const st=moduleShellState[id];if(!st)return;
+ let label=null;try{label=localStorage.getItem('kirraModuleSection:'+id);}catch(e){}
+ if(label&&st.sections.some(x=>x[0]===label))goToSection(id,label,false);
+ else setActiveSection(id,st.sections[0][0],false);}
 function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.shell=1;
- const sh=appShellFor(id,title);const content=document.createElement('div');content.className='app-content';
+ const sh=moduleShellFor(id,title);const content=document.createElement('div');content.className='app-content';
  while(body.firstChild)content.appendChild(body.firstChild);
  const head=document.createElement('div');head.className='app-head';
  head.innerHTML='<span class=ah-icon></span><div><h2></h2><p class=ah-sub></p></div><span class=sp></span>';
  head.querySelector('.ah-icon').textContent=sh.icon;
  head.querySelector('h2').textContent=sh.name;
  head.querySelector('.ah-sub').textContent=sh.subtitle;
- const tabs=document.createElement('nav');tabs.className='app-tabs';tabs.setAttribute('aria-label',sh.name+' main menu');
- sh.tabs.forEach(([label,target],i)=>{const b=document.createElement('button');b.className='app-tab'+(i===0?' active':'');
-  b.textContent=label;if(i===0)b.setAttribute('aria-current','page');
-  b.onclick=()=>{tabs.querySelectorAll('.app-tab').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
-   b.classList.add('active');b.setAttribute('aria-current','page');
-   if(target!==id)shellGo(target);else content.scrollTo({top:0,behavior:'smooth'});};
-  tabs.appendChild(b);});
- const sub=document.createElement('nav');sub.className='app-sub';sub.setAttribute('aria-label',sh.name+' submenu');
+ body.appendChild(head);
+ if(sh.tabs){const tabs=document.createElement('nav');tabs.className='app-tabs';tabs.setAttribute('aria-label',sh.name+' main menu');
+  sh.tabs.forEach(([label,target],i)=>{const b=document.createElement('button');b.className='app-tab'+(i===0?' active':'');
+   b.textContent=label;if(i===0)b.setAttribute('aria-current','page');
+   b.onclick=()=>{tabs.querySelectorAll('.app-tab').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
+    b.classList.add('active');b.setAttribute('aria-current','page');
+    if(target!==id)shellGo(target);else content.scrollTo({top:0,behavior:'smooth'});};
+   tabs.appendChild(b);});
+  body.appendChild(tabs);}
+ const sub=document.createElement('nav');sub.className='app-sub';sub.setAttribute('aria-label',sh.name+' sections');
  const shHead=document.createElement('div');shHead.className='subhead';shHead.textContent=sh.name;sub.appendChild(shHead);
- sh.sub.forEach(([label,target,main])=>{const b=document.createElement('button');
-  b.className='app-subbtn'+(main?' main':'');b.textContent=label;
-  b.onclick=()=>{sub.querySelectorAll('.app-subbtn').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
-   b.classList.add('active');b.setAttribute('aria-current','page');
-   if(target!==id)shellGo(target);else content.scrollTo({top:0,behavior:'smooth'});};
-  sub.appendChild(b);});
+ const buttons=sh.sections.map(([label,target,main])=>{const b=document.createElement('button');
+  b.className='app-subbtn'+(main?' main':'');b.textContent=label;b.dataset.section=label;
+  b.onclick=()=>goToSection(id,label,true);
+  sub.appendChild(b);return b;});
  const main=document.createElement('div');main.className='app-main';main.append(sub,content);
  const job=document.createElement('div');job.className='app-jobbar';
  job.innerHTML='<span>● Ready</span><div class=bar><div style="width:0%"></div></div><span class=muted>Jobs show progress here and in the task bar — closing this window does not stop a job.</span>';
- body.classList.add('app-shell');body.append(head,tabs,main,job);}
+ body.classList.add('app-shell');body.append(main,job);
+ moduleShellState[id]={content,buttons,sections:sh.sections};
+ let spyTick=false;
+ content.addEventListener('scroll',()=>{if(spyTick)return;spyTick=true;
+  requestAnimationFrame(()=>{spyTick=false;
+   let current=sh.sections[0][0];
+   for(const[label,target]of sh.sections){const el=sectionEl(content,target);
+    if(el&&sectionTop(content,el)<=content.scrollTop+90)current=label;}
+   setActiveSection(id,current,true);});},{passive:true});
+ setTimeout(()=>restoreModuleSection(id),60);}
 
 /* Default open = full right column (Rasel, 30 Dec 2026): apps/modules
-   open maximised beside the rail + submenu, filling the right column
+   open maximised beside the rail, filling the right column
    above the task bar — never a small floating window over the
    dashboard. Floating/draggable only when the user explicitly
    restores (▢); maximise returns to the full right column;
    minimise goes to the task bar. Pass max=false only for a
    deliberate floating window. */
 function openModule(id,title,w,h,max){if(innerWidth<760&&document.body.classList.contains('menu-max'))setMenu('min');const win=makeWin(id,title,w,h);if(max!==false)win.classList.add('max');syncMaxBtn(win);const body=win.querySelector('.winbody');
-if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wrapAppShell(id,title,body);wireForms(body);}focusWin(id);}
+if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wrapAppShell(id,title,body);wireForms(body);}else restoreModuleSection(id);focusWin(id);}
 function showHelp(tid){document.querySelectorAll('.helpart').forEach(a=>a.style.display='none');
 const el=document.getElementById('help-'+tid);if(el){el.style.display='block';el.scrollIntoView({block:'start'});}}
 function filterHelp(){const q=(document.getElementById('helpSearch').value||'').toLowerCase().trim();let any=false;
@@ -13000,43 +13094,10 @@ ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);
 function installBundle(id){bundle(id);}
 function openApp(name,port,id){if(id){window.open('/gate/'+id,'_blank');return;}openLink(name,'https://{host}:'+port+'/');}
 
-/* Kirra menu/submenu standard: top tabs + left submenu (starred main
-   settings first), floating dock kept. Reference: KirraWatch and
-   KirraBackup & Sync Integrations screens (Rasel, 30 Dec 2026). */
-const KIRRA_SECTIONS={
-overview:{title:'KirraNAS',open:()=>showDesktop(),items:[['⭐ KirraNAS — main settings','settings','Settings',1],['🖥️ Desktop','desktop'],['🛠️ System Tools','system','System Tools'],['🌐 Network','network','Network'],['🧩 Services','services','Services',980,680]]},
-dashboard:{title:'Dashboard',open:()=>showDesktop(),items:[['⭐ Dashboard — main settings','settings','Settings',1],['📊 Desktop widgets','desktop'],['📜 Logs','logs','Logs',980,680],['🧾 Audit Log','audit','Audit Log'],['⏰ Scheduler','tasks','Scheduler — Tasks & Cron']]},
-files:{title:'Files',open:()=>openModule('files','File Manager',1200,800,true),items:[['⭐ Files — main settings','shares','Shares',1],['🗂️ File Manager','files','File Manager',1200,800,true],['📁 Shares','shares','Shares'],['👥 Users','users','Users'],['🏢 Directory & Domain','directory','Directory & Domain (AD)',1100,760,true]]},
-storage:{title:'Storage',open:()=>openModule('storage','Storage & Disks',1200,800,true),items:[['⭐ Storage — main settings','storage','Storage & Disks',1200,800,true,1],['🗄️ Pools & Disks','storage','Storage & Disks',1200,800,true],['📁 Shares','shares','Shares'],['🔄 KirraBackup & Sync','backup','KirraBackup & Sync',980,680,true]]},
-apps:{title:'Apps',open:()=>openModule('store','App Store',980,680,true),items:[['⭐ Apps — main settings','store','App Store',980,680,true,1],['📦 App Store','store','App Store',980,680,true],['🔄 KirraBackup & Sync','backup','KirraBackup & Sync',980,680,true],['🔐 KirraVault','vault','KirraVault — KeePass',980,680,true],['📹 KirraNVR','nvr','KirraNVR — Cameras',1100,760,true],['🐳 Docker','docker','Docker']]},
-integrations:{title:'Integrations',open:()=>openModule('settings','Settings'),items:[['⭐ Integrations — main settings','settings','Settings',1],['🔌 Agent tokens','settings','Settings'],['🔄 KirraBackup & Sync','backup','KirraBackup & Sync',980,680,true],['📦 App Store','store','App Store',980,680,true]]},
-actions:{title:'Agent Actions',open:()=>openActionPanel(document.getElementById('kdAction')),items:[['⭐ Agent Actions — main settings','settings','Settings',1],['⚠ Action Needed','action'],['🧾 Audit Log','audit','Audit Log'],['📜 Logs','logs','Logs',980,680]]},
-help:{title:'Help',open:()=>openModule('help','Help — How-to Guide',1100,760,true),items:[['⭐ Help — main settings','help','Help — How-to Guide',1100,760,true,1],['❓ How-to Guide','help','Help — How-to Guide',1100,760,true]]},
-settings:{title:'Settings',open:()=>openModule('settings','Settings'),items:[['⭐ KirraNAS — main settings','settings','Settings',1],['⚙️ Settings','settings','Settings'],['🌐 Network','network','Network'],['👥 Users','users','Users'],['👤 My Profile','profile','My Profile'],['⌨️ Shell','shell','Shell',980,640]]}};
-let kirraSection='overview';
-function kirraSubItem(it){const[label,id,title,w,h,max,main]=it;
- const b=document.createElement('button');b.className='subbtn'+(main?' main':'');b.textContent=label;
- b.onclick=()=>{document.querySelectorAll('.subbtn').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
-  b.classList.add('active');b.setAttribute('aria-current','page');
-  if(id==='desktop')showDesktop();else if(id==='action')openActionPanel(document.getElementById('kdAction'));
-  else openModule(id,title,w,h,max);
-  if(innerWidth<760)document.body.classList.remove('sub-open');};
- return b;}
-function kirraTab(name,btn){const sec=KIRRA_SECTIONS[name];if(!sec)return;kirraSection=name;
- document.querySelectorAll('.maintab').forEach(t=>{const on=t.dataset.tab===name;t.classList.toggle('active',on);
-  if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current')});
- const sub=document.getElementById('subMenu');sub.innerHTML='';
- const head=document.createElement('div');head.className='subhead';head.textContent=sec.title;sub.appendChild(head);
- sec.items.forEach(it=>sub.appendChild(kirraSubItem(it)));
- document.body.classList.add('sub-open');
- try{localStorage.setItem('kirraSection',name)}catch(e){}
- sec.open();}
-function kirraExpandAll(open){document.querySelectorAll('.dockgroup').forEach(g=>g.classList.toggle('collapsed',!open));syncDockGroups();
- if(open)document.body.classList.add('sub-open');}
-document.addEventListener('keydown',e=>{if(e.key==='Escape'&&innerWidth<760)document.body.classList.remove('sub-open')});
-document.addEventListener('click',e=>{if(innerWidth>=760)return;
- if(e.target.closest('#subMenu,#mainTabs,#kirraDock,#dock,#menuBtn'))return;
- document.body.classList.remove('sub-open')});
+/* Left icon rail is the main menu (Rasel, 30 Dec 2026): grouped
+   rail with Expand all / Collapse all; no portal top-tab bar and
+   no portal submenu duplicating it. */
+function kirraExpandAll(open){document.querySelectorAll('.dockgroup').forEach(g=>g.classList.toggle('collapsed',!open));syncDockGroups();}
 try{const _ts=document.getElementById('themeSel');const _th=localStorage.getItem('kirraTheme');
  if(_ts&&_th&&THEMES[_th])_ts.value=_th;}catch(e){}
 

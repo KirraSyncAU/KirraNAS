@@ -1,30 +1,28 @@
 # KirraNAS OS changelog
 ## Unreleased
-- 💾 **KirraBackup & Sync 0.3.8 embedded in KirraNAS (Rasel approved,
-  30 Dec 2026):** the finalised 0.3.8 kit (zip SHA256 verified) now
-  ships in `apps/kirrabackup/` — kit `engine.py` / `dashboard.py` /
-  `help_images.py` / `kirrabackup_service.py` (credit header added,
-  code otherwise intact) behind a KirraNAS wrapper `app.py`
-  (`--config/--port/--demo`, data dir = config parent under
-  `/srv/kirra-apps/kirrabackup`, plain HTTP LAN-only behind the
-  Gatekeeper HTTPS gate on 8478, first-run wizard + own login,
-  `/api/status` + `/health` reporting version 0.3.8). 0.3.8
-  features: selectable rclone option flags per job/sync pair,
-  UTF-8-safe shell output (Windows charmap crash gone), edit
-  jobs/sync pairs in place (same id/history), left-panel remote
-  tree. Existing jobs/settings migrate losslessly (original kept
-  once as `config.json.pre-migration.bak`, idempotent); demo writes
-  nothing. Docker compose volumes, native install script and the
-  bundle-refresh extra-files list copy/mount the new modules;
-  Default-section user-choice install unchanged. Integration
-  tokens: KirraNAS now mints **only** for agents connecting TO
-  KirraNAS (`kirrabackup-windows`); KirraWatch generates its own
-  agent token (KirraNAS only links/status) and legacy
-  `kirrawatch-windows` tokens no longer authenticate. Manifest
-  version 0.3.8. The standalone kirrabackup repo was not pushed.
-  Concept, idea and project management — Rasel Mahmud (founder);
-  developers Ashi and Arizrah; copyright contact
-  KirraSyncAU@gmail.com.
+- 🧭 **Navigation correction (Rasel, 30 Dec 2026):** the left icon
+  rail is the main menu. Removed the duplicate portal top-tab bar and
+  portal submenu, the duplicate in-window top tabs, and the generic
+  Integrations/Agent Actions/Help/Settings submenu filler from every
+  module. Each module opens full in the right column; its submenu is
+  now only that page's own section breakdown (starred main settings
+  first, page order — e.g. Storage: Pools & filesystems, Import
+  existing pool, ZFS Manager, btrfs Manager, Filesystem Manager,
+  Create a pool, Disk Manager, SMART & health, Volumes/Datasets).
+  Clicking a section scrolls to that section only, highlights it
+  (scroll-spy + `aria-current`) and remembers it per module. Backup
+  keeps the whole KirraBackup & Sync structure. Header/theme/logout,
+  floating Menu/Action/Top dock and the bottom task bar standard are
+  unchanged; Expand/Collapse all moved into the rail. Mobile submenu
+  is a horizontal scrollable row.
+- 🔌 **Agent-token scope (Rasel, 30 Dec 2026):** KirraNAS mints tokens
+  only for agents connecting **to** KirraNAS (Windows Backup agent,
+  `kba_`). KirraWatch mints its own agent tokens (`kwa_`) inside
+  KirraWatch; KirraNAS no longer mints or validates them (link/status
+  only in Settings → Integration). Legacy `kwa_` tokens are
+  auto-revoked on first admin list with a migration note + audit
+  entry and never authenticate again. Hashed/shown-once/revoke/audit
+  unchanged.
 - 🖥️ **Apps open full in the right column (Rasel, 30 Dec 2026):**
   "don't make the submenu floating on top, make it open on the side
   right column fully!" — every app/module opened from the side rail,
@@ -96,16 +94,17 @@
 - 🔌 **Settings → Integration agent tokens + KirraBackup & Sync
   structure (Rasel, 30 Dec 2026):** scoped, revocable, shown-once
   tokens (hash-only storage, audit, rate-limit) so the Windows Backup
-  app (`kba_…`) connects TO KirraNAS without an admin password
-  (KirraWatch generates its own agent token); admin-only
-  create/list/revoke UI with plain
+  app (`kba_…`) and KirraWatch Windows app (`kwa_…`) connect without
+  an admin password; admin-only create/list/revoke UI with plain
   step-by-step instructions and `POST /api/integration/agent/checkin`.
   KirraBackup & Sync: Default section, not default-install (user's
   choice), Gatekeeper SSO front door + own-login first-run wizard,
   native or Docker, data `/srv/kirra-apps/kirrabackup`, HTTPS 8478,
   status/progress, uninstall keep/remove data, lossless jobs/settings
-  migration to config v2 (0.3.8 embed: see entry above). Concept,
-  idea and project management —
+  migration to config v2. Finalised 0.3.8 is share-only/inaccessible
+  to this worker — not embedded, nothing labelled 0.3.8; drop-in
+  contract in `apps/kirrabackup/manifest.json`. KirraWatch app-side
+  token hook still flagged. Concept, idea and project management —
   Rasel Mahmud (founder); developers Ashi and Arizrah; copyright
   contact KirraSyncAU@gmail.com.
 - 🌐 **ISO DHCP enablement verified, not assumed (Rasel 30 Dec 2026):**
