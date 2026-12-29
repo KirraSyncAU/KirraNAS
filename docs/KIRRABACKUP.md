@@ -49,3 +49,28 @@ crypt remote, rotated USB, UrBackup image on separate pool); test restores
   / B2 versioning presets, restore wizard (point-in-time file restore).
 - Phase 3: Windows agent tray app + VSS snapshots, macOS/Linux agents,
   backup health alerts (email/push), ransomware canary + anomaly report.
+
+## Integration tokens + replacement status (30 Dec 2026)
+
+Windows Backup PCs and the KirraWatch Windows app connect with scoped,
+revocable agent tokens from KirraNAS **Settings → Integration**
+(admin only, shown once, hash-only storage, audit + rate-limit) —
+never an admin password. Check-in: `POST /api/integration/agent/checkin`
+(Bearer token). Full detail: [INTEGRATION-AGENT-TOKENS.md](INTEGRATION-AGENT-TOKENS.md).
+
+KirraBackup & Sync is a Default-section app, **not installed by
+default**; installing is the user's choice. Gatekeeper (Continue with
+KirraNAS SSO front door or the app's own login from its first-run
+wizard), HTTPS 8478, native or Docker, data under
+`/srv/kirra-apps/kirrabackup`, status/progress, uninstall keep/remove
+data. Existing jobs/settings migrate losslessly to config format v2.
+
+Blocked: the finalised 0.3.8 build is share-only and was not
+accessible to this worker, so it is not embedded and nothing is
+labelled 0.3.8. The shipped folder is the drop-in slot — replace
+`apps/kirrabackup/` app code/modules, preserve config v2 + token
+store, verify, then label. KirraBackup repo push still needs Rasel's
+explicit yes (not done).
+
+Concept, idea and project management — Rasel Mahmud (founder).
+Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com.

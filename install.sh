@@ -68,7 +68,26 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-log() { printf '\n==> %s\n' "$*"; }
+START_TS=$(date +%s)
+log() { printf '\n==> [%ss] %s\n' "$(( $(date +%s) - START_TS ))" "$*"; }
+# Container (LXC) fast path (Rasel 30 Dec: LXC install taking so long):
+# the full bare-metal package set (Samba AD DC, NFS kernel server,
+# KeePassXC, CUPS, storage tools...) is hundreds of MB, mostly unusable
+# or slow inside an unprivileged LXC, and -qq hid all progress so it
+# looked hung. In a container install the slim core now; heavy optional
+# packages install on first use / with KIRRA_FULL_PACKAGES=1.
+IN_CONTAINER=0
+[ "${KIRRA_CONTAINER:-0}" = 1 ] && IN_CONTAINER=1
+command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --container >/dev/null 2>&1 && IN_CONTAINER=1
+[ -e /run/.containerenv ] && IN_CONTAINER=1
+grep -qa '^container=' /proc/1/environ 2>/dev/null && IN_CONTAINER=1
+apt_update_fresh() {
+  # Skip a second apt-get update when lists are <1h old (the LXC creator
+  # already updated; repeating it was minutes of silence).
+  local newest
+  newest=$(find /var/lib/apt/lists -maxdepth 1 -name '*_Packages*' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)
+  [ -n "$newest" ] && [ $(( $(date +%s) - ${newest%.*} )) -lt 3600 ]
+}
 portal_answers() {
   # Any HTTP response (200/302/401) proves portal listening; curl -k for self-signed.
   curl -ksS -o /dev/null --max-time 3 "https://127.0.0.1:$PORT/" 2>/dev/null \
@@ -177,9 +196,15 @@ log "Installing packages (python3 + ffmpeg for the PikiStudio render engine $EXT
 case "$PKG" in
   apt)
     export DEBIAN_FRONTEND=noninteractive
-    run apt-get update -qq
-    # shellcheck disable=SC2086
-    run apt-get install -y -qq python3 ca-certificates curl tar samba samba-ad-dc krb5-user winbind ldb-tools nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs e2fsprogs exfatprogs f2fs-tools hdparm mdadm lvm2 cryptsetup-bin nvme-cli quota util-linux acl libpam0g keepassxc rclone python3-cryptography ffmpeg fonts-dejavu-core cups cups-client avahi-utils avahi-daemon $EXTRA_PKGS ;;
+    if apt_update_fresh; then log "Package lists are fresh (<1h) — skipping apt-get update"; else run apt-get update; fi
+    if [ "$IN_CONTAINER" = 1 ] && [ "${KIRRA_FULL_PACKAGES:-0}" != 1 ]; then
+      log "Container/LXC detected — slim core packages (portal first; heavy Samba/NFS/AD/CUPS/storage tools install on first use, or re-run with KIRRA_FULL_PACKAGES=1)"
+      # shellcheck disable=SC2086
+      run apt-get install -y -o Dpkg::Progress-Fancy=1 python3 ca-certificates curl tar util-linux acl libpam0g rclone python3-cryptography ffmpeg fonts-dejavu-core smartmontools btrfs-progs gdisk parted dosfstools e2fsprogs hdparm $EXTRA_PKGS
+    else
+      # shellcheck disable=SC2086
+      run apt-get install -y -o Dpkg::Progress-Fancy=1 python3 ca-certificates curl tar samba samba-ad-dc krb5-user winbind ldb-tools nfs-kernel-server smartmontools btrfs-progs zfsutils-linux gdisk parted dosfstools ntfs-3g xfsprogs e2fsprogs exfatprogs f2fs-tools hdparm mdadm lvm2 cryptsetup-bin nvme-cli quota util-linux acl libpam0g keepassxc rclone python3-cryptography ffmpeg fonts-dejavu-core cups cups-client avahi-utils avahi-daemon $EXTRA_PKGS
+    fi ;;
   dnf)
     # shellcheck disable=SC2086
     run dnf install -y -q python3 ca-certificates curl tar ffmpeg $EXTRA_PKGS ;;
@@ -197,11 +222,18 @@ if [ "$WITH_DOCKER" = 1 ]; then
   if command -v docker >/dev/null 2>&1; then
     log "Docker already installed: $(docker --version 2>/dev/null || echo present)"
   else
-    log "Installing Docker Engine + Compose (official convenience script)"
-    if [ "$DRY_RUN" = 1 ]; then
-      echo "[dry-run] curl -fsSL https://get.docker.com | sh"
+    if [ "$IN_CONTAINER" = 1 ] && [ "$PKG" = apt ]; then
+      # get.docker.com re-runs apt update + adds a repo inside LXC (slow,
+      # silent). Debian's docker.io + compose plugin is one apt transaction.
+      log "Installing Docker from Debian packages (docker.io + compose) — container fast path"
+      run apt-get install -y -o Dpkg::Progress-Fancy=1 docker.io docker-compose-v2 || run apt-get install -y docker.io docker-compose
     else
-      curl -fsSL https://get.docker.com | sh
+      log "Installing Docker Engine + Compose (official convenience script)"
+      if [ "$DRY_RUN" = 1 ]; then
+        echo "[dry-run] curl -fsSL https://get.docker.com | sh"
+      else
+        curl -fsSL https://get.docker.com | sh
+      fi
     fi
   fi
   if command -v systemctl >/dev/null 2>&1; then
@@ -492,7 +524,8 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] if no network manager config exists, write /etc/systemd/network/20-kirranas-dhcp.network (DHCP) and enable systemd-networkd/resolved"
 elif [ "$(id -u)" = 0 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
      && ! command -v nmcli >/dev/null 2>&1 \
-     && ! ls /etc/systemd/network/*.network >/dev/null 2>&1 \
+     && { ! ls /etc/systemd/network/*.network >/dev/null 2>&1 \
+          || ! systemctl is-enabled systemd-networkd >/dev/null 2>&1; } \
      && ! grep -qsE '^[[:space:]]*iface[[:space:]]+[^[:space:]]+[[:space:]]+inet[[:space:]]+(dhcp|static)' \
           /etc/network/interfaces /etc/network/interfaces.d/* 2>/dev/null; then
   log "No network configuration found — setting up DHCP (systemd-networkd)"
@@ -516,7 +549,10 @@ NETEOF
 ExecStart=
 ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any --timeout=30
 NETEOF
-    systemctl enable --now systemd-networkd systemd-resolved 2>/dev/null || true
+    mkdir -p /etc/systemd/system-preset
+    printf 'enable systemd-networkd.service\nenable systemd-resolved.service\nenable systemd-networkd-wait-online.service\n' \
+      > /etc/systemd/system-preset/10-kirranas.preset
+    systemctl enable --now systemd-networkd systemd-resolved systemd-networkd-wait-online 2>/dev/null || true
     if systemctl is-enabled systemd-resolved >/dev/null 2>&1; then
       ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf || true
     fi

@@ -2284,13 +2284,31 @@ class LiveInstallTests(unittest.TestCase):
         self.assertIn("20-kirranas-dhcp.network", sh)
         self.assertIn("Name=en* eth*", sh)
         self.assertIn("DHCP=yes", sh)
-        self.assertIn("systemctl enable systemd-networkd systemd-resolved", sh)
+        self.assertIn("systemctl enable systemd-networkd systemd-resolved systemd-networkd-wait-online", sh)
+        # Rasel 30 Dec 2026: enablement must be verified in the TARGET,
+        # not silently || true in a chroot; first-boot preset pass must
+        # not disable wait-online (upstream 90-systemd.preset does).
+        self.assertIn('systemctl --root="$MNT" enable systemd-networkd', sh)
+        self.assertIn("multi-user.target.wants/systemd-networkd.service", sh)
+        self.assertIn("network-online.target.wants/systemd-networkd-wait-online.service", sh)
+        self.assertIn("10-kirranas.preset", sh)
+        self.assertIn("enable systemd-networkd-wait-online.service", sh)
+        self.assertIn("source /etc/network/interfaces.d/*", sh)
         self.assertIn("apt-get install -y systemd systemd-resolved", sh)
         self.assertIn("interfaces.d/kirranas-dhcp", sh)  # ifupdown fallback
         self.assertIn("stub-resolv.conf", sh)
         iso = (root / "build-iso.sh").read_text()
         self.assertNotIn("\nsystemd-networkd\n", iso)  # not a package; in systemd
         self.assertIn("\nsystemd-resolved\n", iso)
+        # build hook fails loudly if networkd/enablement missing, and
+        # the image carries the preset that survives first boot
+        self.assertIn("ERROR: systemd-networkd binary missing from image", iso)
+        self.assertIn("system-preset/10-kirranas.preset", iso)
+        self.assertIn("enable systemd-networkd-wait-online.service", iso)
+        # curl repair also fixes config-present-but-networkd-disabled
+        inst = (root / "install.sh").read_text()
+        self.assertIn("! systemctl is-enabled systemd-networkd", inst)
+        self.assertIn("10-kirranas.preset", inst)
         # portal Network static/DHCP must work without nmcli (ISO installs)
         src = (root / "app.py").read_text()
         self.assertIn("def _networkd_apply", src)
@@ -3103,3 +3121,715 @@ class LiveDemoTests(unittest.TestCase):
             self.assertNotIn(leak, demo)
         self.assertIn("https://kirrasyncau.github.io/KirraNAS/demo/",
                       (root / "README.md").read_text())
+
+
+class MenuNavigationSopTests(unittest.TestCase):
+    """Rasel, 30 Dec 2026: KirraWatch menu/navigation SOP on KirraNAS —
+    floating bottom-right dock (Menu / Action [count] / Top), Action
+    Needed first with live badge, aria-current, Esc/outside close with
+    focus return, one submenu panel remembered, one action source
+    refreshed every 30s, logo = home, no browser popups."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+
+    def test_floating_dock_menu_action_top(self):
+        for need in ('id=kirraDock', 'id=kdMenu', '☰ Menu', 'id=kdAction',
+                     '⚠ Action', 'id=kdBadge', 'id=kdTop', '↑ Top',
+                     '#kirraDock{position:fixed;right:14px;bottom:62px'):
+            self.assertIn(need, self.src)
+
+    def test_action_needed_first_and_badge_greyed_at_zero(self):
+        # first item in the grouped menu, before the System group
+        self.assertLess(self.src.index('data-win=action'),
+                        self.src.index('data-group=system'))
+        self.assertIn('.kdBadge.zero{', self.src)
+        self.assertIn("b.classList.toggle('zero',n===0)", self.src)
+        self.assertIn("'Action Needed, none'", self.src)
+
+    def test_one_action_source_refreshed_30s(self):
+        self.assertIn("function actionNeededFromJobs", self.src)
+        self.assertIn("j.status==='error'", self.src)
+        self.assertIn("setInterval(refreshActionNeeded,30000)", self.src)
+        # both badges fed from the same render
+        self.assertIn("['kdBadge','dockActionBadge']", self.src)
+
+    def test_aria_current_and_expanded(self):
+        self.assertIn("setAttribute('aria-current','page')", self.src)
+        self.assertIn("removeAttribute('aria-current')", self.src)
+        self.assertIn('aria-controls=dock', self.src)
+        self.assertIn('aria-controls=actionPanel', self.src)
+        self.assertIn("h.setAttribute('aria-expanded'", self.src)
+
+    def test_esc_outside_close_focus_return_one_panel(self):
+        for need in ("e.key!=='Escape'", "closeKdPanels(true)",
+                     "kdOpener.focus()", "closest('#kirraDock,#actionPanel,#dock,#menuBtn')",
+                     "one submenu panel at a time",
+                     "localStorage.setItem('kirraDockCollapsed'",
+                     "localStorage.setItem('kirraLastPanel'"):
+            self.assertIn(need, self.src)
+
+    def test_logo_is_home_and_no_browser_popups(self):
+        self.assertIn('id=homeBtn onclick="showDesktop()"', self.src)
+        self.assertIn('aria-label="KirraNAS home — Desktop"', self.src)
+        import re
+        self.assertEqual(re.findall(r"\b(?:prompt|confirm|alert)\s*\(", self.src), [])
+
+    def test_existing_navigation_kept(self):
+        # grouped menu, maximise/minimise, App Store dock entry untouched
+        for need in ('data-group=system', 'data-group=files',
+                     'data-group=apps', 'data-group=help',
+                     "setMenu('max');kdMenuTransient=false",
+                     '__STORE_DOCK__', "openModule('store','App Store'"):
+            self.assertIn(need, self.src)
+class AppAccessAclTests(unittest.TestCase):
+    """Rasel 30 Dec 2026: per-installed-app ACLs — admin allow/deny
+    KirraNAS users, enforced Gatekeeper + OIDC, default allow until
+    set, admin always allowed, canonical usernames, audit."""
+
+    CFG = {"admin": {"username": "Rasel"},
+           "users": [{"name": "family", "role": "user"},
+                     {"name": "guest", "role": "user"}]}
+
+    def test_default_allow_preserved(self):
+        for user in ("family", "guest", "anyone"):
+            ok, why = app.app_access_allowed("kirrawatch", user, "user",
+                                             dict(self.CFG))
+            self.assertTrue(ok, user)
+            self.assertEqual(why, "default")
+
+    def test_deny_canonical_and_others_still_allowed(self):
+        cfg = dict(self.CFG, app_access={
+            "kirrawatch": {"users": {"Family": "deny"}}})
+        self.assertFalse(app.app_access_allowed(
+            "kirrawatch", "FAMILY", "user", cfg)[0])
+        self.assertTrue(app.app_access_allowed(
+            "kirrawatch", "guest", "user", cfg)[0])
+
+    def test_allowlist_admin_always_allowed(self):
+        cfg = dict(self.CFG, app_access={
+            "kirrawatch": {"users": {"family": "allow"}}})
+        self.assertTrue(app.app_access_allowed(
+            "kirrawatch", "Family", "user", cfg)[0])
+        self.assertFalse(app.app_access_allowed(
+            "kirrawatch", "guest", "user", cfg)[0])
+        # config admin (any case) and session admin both always in
+        self.assertTrue(app.app_access_allowed(
+            "kirrawatch", "RASEL", "user", cfg)[0])
+        self.assertTrue(app.app_access_allowed(
+            "kirrawatch", "guest", "admin", cfg)[0])
+        # deny entry cannot lock out an admin
+        cfg2 = dict(self.CFG, app_access={
+            "kirrawatch": {"users": {"rasel": "deny"}}})
+        self.assertTrue(app.app_access_allowed(
+            "kirrawatch", "rasel", "user", cfg2)[0])
+
+    def test_oidc_client_maps_to_bundle_and_alias_acl(self):
+        self.assertEqual(app.app_id_for_oidc_client("kirranas-nextcloud"),
+                         "nextcloud-onlyoffice")
+        cfg = dict(self.CFG, app_access={
+            "nextcloud-onlyoffice": {"users": {"guest": "deny"}}})
+        self.assertFalse(app.app_access_allowed(
+            "nextcloud", "guest", "user", cfg)[0])
+
+    def test_set_clear_and_audit(self):
+        old = (app.DEMO, app.CONFIG_PATH)
+        try:
+            app.DEMO = False
+            with tempfile.TemporaryDirectory() as td:
+                app.CONFIG_PATH = Path(td) / "config.json"
+                app.save_json(app.CONFIG_PATH, dict(self.CFG))
+                # non-admin cannot set
+                r = app.set_app_access("kirrawatch",
+                                       form(access_family="deny"),
+                                       actor="family", role="user")
+                self.assertFalse(r["ok"])
+                r = app.set_app_access("kirrawatch",
+                                       form(access_FAMILY="deny",
+                                            access_guest="allow"),
+                                       actor="Rasel", role="admin")
+                self.assertTrue(r["ok"], r)
+                saved = json.loads(app.CONFIG_PATH.read_text())
+                self.assertEqual(saved["app_access"]["kirrawatch"]["users"],
+                                 {"family": "deny", "guest": "allow"})
+                self.assertTrue(any(
+                    a["action"] == "app_access.update"
+                    for a in saved.get("audit", [])))
+                # unknown user rejected, nothing saved over
+                r = app.set_app_access("kirrawatch",
+                                       form(access_nobody="deny"),
+                                       actor="Rasel", role="admin")
+                self.assertFalse(r["ok"])
+                # clear -> default allow again
+                r = app.set_app_access("kirrawatch", form(clear="1"),
+                                       actor="Rasel", role="admin")
+                self.assertTrue(r["ok"], r)
+                saved = json.loads(app.CONFIG_PATH.read_text())
+                self.assertNotIn("app_access", saved)
+        finally:
+            app.DEMO, app.CONFIG_PATH = old
+
+    def test_enforcement_points_and_picker_ui(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("app_access.denied", "oidc-authorize", "oidc-token",
+                    "Access not allowed", "No account was created",
+                    "async function appAccess(id)", "🔐 Access",
+                    "/access", "app_access_data", "set_app_access"):
+            self.assertIn(tok, src)
+        # denied at authorize before any code is issued
+        auth = src[src.index('if path == "/oidc/authorize"'):]
+        self.assertLess(auth.index("app_access_allowed"),
+                        auth.index("OIDC_CODES[code]"))
+
+    def test_probe_redirect_to_login_is_up(self):
+        # KirraWatch on .29: /health redirects to /login, HEAD 501.
+        # Probe uses GET and treats the redirect as answering.
+        import http.server, threading
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            gate = app.gate_app("kirrawatch")
+            gate["backend_port"] = srv.server_address[1]
+            probe = app.app_probe(gate, timeout=2)
+            self.assertTrue(probe["ok"], probe)
+            self.assertEqual(probe["status"], 302)
+        finally:
+            srv.shutdown()
+        gate = app.gate_app("kirrawatch")
+        gate["backend_port"] = 1  # nothing listens on port 1
+        self.assertFalse(app.app_probe(gate, timeout=0.3)["ok"])
+
+    def test_kirrawatch_health_head_trusted_proxy(self):
+        kw = (Path(app.__file__).parent / "apps" / "kirrawatch"
+              / "app.py").read_text()
+        for tok in ('u.path == "/health"', "def do_HEAD",
+                    "def trusted_proxy", "KIRRAWATCH_TRUSTED_PROXIES",
+                    "setup wizard (/setup)"):
+            self.assertIn(tok, kw)
+        compose = app.bundle_compose("kirrawatch")
+        self.assertIn("KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,"
+                      "172.16.0.0/12", compose)
+        # still user-choice, never default-installed
+        self.assertNotIn("kirrawatch", app.DEFAULT_INSTALLED_BUNDLES)
+        self.assertEqual(app.gate_url(app.gate_app("kirrawatch"),
+                                      "nas", "app"),
+                         "https://nas:8479/login")
+
+class FileManagerParityTests(unittest.TestCase):
+    # Rasel 30 Dec 2026: show/hide hidden files + full standard file
+    # browser (docs/FILE-BROWSER-PARITY.md: 36 included, 10 deferred,
+    # 2 out of scope). Existing thumbnails/list/S-M-L/compress-extract/
+    # print/office/photo/tick-⋯-bottom bar are retained (covered by
+    # FileManagerSelectTests / FileManagerArchiveTests above).
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self._old = (app.FILE_ROOTS, app.DEMO, app.audit, app.CONFIG_PATH)
+        app.FILE_ROOTS = [str(self.root)]
+        app.DEMO = False
+        self.audits = []
+        app.audit = lambda a, d="": self.audits.append((a, d))
+        app.CONFIG_PATH = self.root / "config.json"
+        (self.root / "docs" / "sub").mkdir(parents=True)
+        (self.root / "docs" / "a.txt").write_text("hello")
+        (self.root / "docs" / "sub" / "b.txt").write_text("nested!")
+        (self.root / "photo.jpg").write_bytes(b"\xff\xd8fake")
+        (self.root / "big.bin").write_bytes(b"x" * 5000)
+        (self.root / ".secret").write_text("hidden")
+        (self.root / ".hdir").mkdir()
+        (self.root / "dest").mkdir()
+        import os
+        os.utime(self.root / "photo.jpg", (1700000000, 1700000000))
+        os.utime(self.root / "big.bin", (1800000000, 1800000000))
+
+    def tearDown(self):
+        (app.FILE_ROOTS, app.DEMO, app.audit,
+         app.CONFIG_PATH) = self._old
+        self._td.cleanup()
+
+    def names(self, **kw):
+        r = app.list_files(str(self.root), **kw)
+        self.assertNotIn("error", r, r)
+        return [e["name"] for e in r["entries"]], r
+
+    def test_hidden_excluded_by_default_shown_on_request(self):
+        names, r = self.names()
+        self.assertNotIn(".secret", names)
+        self.assertNotIn(".hdir", names)
+        self.assertEqual(r["hidden_total"], 2)
+        self.assertFalse(r["show_hidden"])
+        names, r = self.names(show_hidden=True)
+        self.assertIn(".secret", names)
+        self.assertIn(".hdir", names)
+        entry = [e for e in r["entries"] if e["name"] == ".secret"][0]
+        self.assertTrue(entry["hidden"])
+        # demo listing obeys the same rule
+        app.DEMO = True
+        try:
+            demo = app.list_files("/srv")
+            self.assertNotIn(".hidden-demo",
+                             [e["name"] for e in demo["entries"]])
+            demo = app.list_files("/srv", show_hidden=True)
+            self.assertIn(".hidden-demo",
+                          [e["name"] for e in demo["entries"]])
+        finally:
+            app.DEMO = False
+
+    def test_sort_name_size_date_type_both_directions(self):
+        names, _ = self.names(sort="name", direction="asc")
+        self.assertEqual(names[:2], ["dest", "docs"])  # folders first
+        self.assertEqual(names[2:], ["big.bin", "photo.jpg"])
+        names, _ = self.names(sort="name", direction="desc")
+        self.assertEqual(names, ["docs", "dest", "photo.jpg", "big.bin"])
+        names, _ = self.names(sort="size", direction="asc")
+        self.assertEqual(names[2:], ["photo.jpg", "big.bin"])
+        names, _ = self.names(sort="size", direction="desc")
+        self.assertEqual(names[2:], ["big.bin", "photo.jpg"])
+        names, _ = self.names(sort="date", direction="asc")
+        self.assertEqual(names[2:], ["photo.jpg", "big.bin"])
+        names, _ = self.names(sort="date", direction="desc")
+        self.assertEqual(names[2:], ["big.bin", "photo.jpg"])
+        names, _ = self.names(sort="type", direction="asc")
+        self.assertEqual(names[2:], ["big.bin", "photo.jpg"])
+        names, _ = self.names(sort="bogus", direction="sideways")
+        self.assertEqual(names[2:], ["big.bin", "photo.jpg"])  # name asc
+
+    def test_in_folder_search_filter(self):
+        names, r = self.names(query="PHOTO")
+        self.assertEqual(names, ["photo.jpg"])
+        self.assertEqual(r["shown"], 1)
+        names, _ = self.names(query="secret")
+        self.assertEqual(names, [])  # hidden stays hidden in search
+        names, _ = self.names(query="secret", show_hidden=True)
+        self.assertEqual(names, [".secret"])
+        names, _ = self.names(query="no-such-thing")
+        self.assertEqual(names, [])
+
+    def test_copy_move_conflict_and_confirmed_overwrite(self):
+        r = app.transfer_files([str(self.root / "docs")],
+                               str(self.root / "dest"), "copy")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(
+            (self.root / "dest" / "docs" / "sub" / "b.txt").read_text(),
+            "nested!")
+        self.assertTrue((self.root / "docs" / "a.txt").exists())
+        # conflict: refused whole, nothing overwritten
+        (self.root / "dest" / "docs" / "a.txt").write_text("keep me")
+        r = app.transfer_files([str(self.root / "docs")],
+                               str(self.root / "dest"), "copy")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["conflict"])
+        self.assertEqual(
+            (self.root / "dest" / "docs" / "a.txt").read_text(), "keep me")
+        # confirmed overwrite replaces
+        r = app.transfer_files([str(self.root / "docs")],
+                               str(self.root / "dest"), "copy",
+                               overwrite=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(
+            (self.root / "dest" / "docs" / "a.txt").read_text(), "hello")
+        # cut + paste = move
+        r = app.transfer_files([str(self.root / "photo.jpg")],
+                               str(self.root / "dest"), "move")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse((self.root / "photo.jpg").exists())
+        self.assertTrue((self.root / "dest" / "photo.jpg").exists())
+        # paste into same folder / into itself / outside roots refused
+        r = app.transfer_files([str(self.root / "big.bin")],
+                               str(self.root), "copy")
+        self.assertFalse(r["ok"]); self.assertTrue(r["conflict"])
+        r = app.transfer_files([str(self.root / "docs")],
+                               str(self.root / "docs" / "sub"), "move")
+        self.assertFalse(r["ok"]); self.assertIn("itself", r["error"])
+        self.assertFalse(app.transfer_files(
+            [str(self.root / "big.bin")], "/etc", "copy")["ok"])
+        self.assertFalse(app.transfer_files(
+            ["/etc/passwd"], str(self.root / "dest"), "copy")["ok"])
+        self.assertFalse(app.transfer_files(
+            [str(self.root)], str(self.root / "dest"), "move")["ok"])
+
+    def test_copy_skips_symlinks(self):
+        import os
+        try:
+            os.symlink("/etc/passwd", self.root / "docs" / "link.txt")
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        r = app.transfer_files([str(self.root / "docs")],
+                               str(self.root / "dest"), "copy")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["skipped"], 1)
+        self.assertFalse((self.root / "dest" / "docs" / "link.txt").exists())
+
+    def test_duplicate_never_overwrites(self):
+        r = app.duplicate_files([str(self.root / "big.bin")])
+        self.assertTrue(r["ok"], r)
+        self.assertTrue((self.root / "big copy.bin").exists())
+        r = app.duplicate_files([str(self.root / "big.bin")])
+        self.assertTrue((self.root / "big copy 2.bin").exists())
+        (self.root / "pack.tar.gz").write_bytes(b"gz")
+        r = app.duplicate_files([str(self.root / "pack.tar.gz")])
+        self.assertTrue((self.root / "pack copy.tar.gz").exists(), r)
+        r = app.duplicate_files([str(self.root / "docs")])
+        self.assertTrue((self.root / "docs copy" / "a.txt").exists())
+
+    def test_new_folder_text_rename_delete_guards(self):
+        r = app.make_folder(str(self.root), "New Folder")
+        self.assertTrue(r["ok"], r)
+        r = app.make_folder(str(self.root), "New Folder")
+        self.assertFalse(r["ok"]); self.assertTrue(r["conflict"])
+        self.assertFalse(app.make_folder(str(self.root), "../evil")["ok"])
+        self.assertFalse(app.make_folder(str(self.root), "a/b")["ok"])
+        r = app.create_text_file(str(self.root), "notes")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue((self.root / "notes.txt").exists())
+        r = app.create_text_file(str(self.root), "notes.txt")
+        self.assertFalse(r["ok"]); self.assertTrue(r["conflict"])
+        self.assertFalse(app.create_text_file(str(self.root), "x/y")["ok"])
+        # rename onto existing file refused, original kept
+        r = app.rename_file(str(self.root / "big.bin"), "photo.jpg")
+        self.assertFalse(r["ok"]); self.assertTrue(r["conflict"])
+        self.assertEqual((self.root / "photo.jpg").read_bytes(),
+                         b"\xff\xd8fake")
+        r = app.rename_file(str(self.root / "big.bin"), "renamed.bin")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(app.rename_file(
+            str(self.root / "renamed.bin"), "../evil")["ok"])
+        # delete batch: one bad path refuses the whole batch
+        r = app.delete_files([str(self.root / "renamed.bin"), "/etc/passwd"])
+        self.assertFalse(r["ok"])
+        self.assertTrue((self.root / "renamed.bin").exists())
+        self.assertFalse(app.delete_files([str(self.root)])["ok"])
+        r = app.delete_files([str(self.root / "renamed.bin")])
+        self.assertTrue(r["ok"], r)
+        self.assertFalse((self.root / "renamed.bin").exists())
+
+    def test_properties_and_permissions_view(self):
+        import os
+        os.chmod(self.root / "big.bin", 0o640)
+        r = app.file_properties(str(self.root / "big.bin"))
+        self.assertTrue(r["ok"], r)
+        p = r["properties"]
+        self.assertEqual(p["size"], 5000)
+        self.assertEqual(p["type"], "BIN file")
+        self.assertEqual(p["permissions"]["mode_octal"], "640")
+        self.assertEqual(p["permissions"]["mode_text"], "-rw-r-----")
+        self.assertTrue(p["permissions"]["owner"]["write"])
+        self.assertFalse(p["permissions"]["other"]["read"])
+        self.assertTrue(p["owner"])
+        r = app.file_properties(str(self.root / "docs"))
+        p = r["properties"]
+        self.assertTrue(p["dir"])
+        self.assertEqual(p["files"], 2)
+        self.assertEqual(p["folders"], 1)
+        self.assertEqual(p["size"], len("hello") + len("nested!"))
+        self.assertFalse(app.file_properties("/etc/passwd")["ok"])
+
+    def test_share_link_expiry_revoke_and_hashing(self):
+        r = app.create_share_link(str(self.root / "docs"), 24, "rasel")
+        self.assertFalse(r["ok"])  # folders cannot be shared
+        r = app.create_share_link(str(self.root / "big.bin"), 24, "rasel")
+        self.assertTrue(r["ok"], r)
+        token = r["link"].split("/")[-1]
+        # raw token is never stored; only its hash
+        stored = (self.root / "config.json").read_text()
+        self.assertNotIn(token, stored)
+        self.assertEqual(app.resolve_share_link(token),
+                         (self.root / "big.bin").resolve())
+        self.assertIsNone(app.resolve_share_link("wrong-token"))
+        links = app.list_share_links()["links"]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["created_by"], "rasel")
+        # expired link stops resolving
+        import json as _json
+        cfg = _json.loads(stored)
+        cfg["file_shares"][0]["expires"] = 1
+        (self.root / "config.json").write_text(_json.dumps(cfg))
+        self.assertIsNone(app.resolve_share_link(token))
+        # fresh link, then revoke
+        r = app.create_share_link(str(self.root / "big.bin"), 1, "rasel")
+        token = r["link"].split("/")[-1]
+        self.assertIsNotNone(app.resolve_share_link(token))
+        self.assertTrue(app.revoke_share_link(r["id"])["ok"])
+        self.assertIsNone(app.resolve_share_link(token))
+        self.assertFalse(app.revoke_share_link(r["id"])["ok"])
+
+    def test_file_action_wiring_audit_and_ui(self):
+        import json
+        r = app.file_action(form(
+            action="copy", path=str(self.root / "dest"),
+            dest=str(self.root / "dest"),
+            paths=json.dumps([str(self.root / "big.bin")])))
+        self.assertTrue(r["ok"], r)
+        r = app.file_action(form(
+            action="move", path=str(self.root),
+            dest=str(self.root),
+            paths=json.dumps([str(self.root / "dest" / "big.bin")])))
+        self.assertFalse(r["ok"])  # big.bin already in root: conflict
+        r = app.file_action(form(action="properties",
+                                 path=str(self.root / "big.bin")))
+        self.assertTrue(r["ok"], r)
+        self.assertIn("permissions", r["properties"])
+        r = app.file_action(form(action="share-create",
+                                 path=str(self.root / "big.bin"),
+                                 hours="24"), user="rasel")
+        self.assertTrue(r["ok"], r)
+        actions = [a for a, _d in self.audits]
+        self.assertIn("file.copy", actions)
+        self.assertIn("file.share.create", actions)
+        src = Path(app.__file__).read_text()
+        for tok in ("fmHidden", "kirraFmHidden", "fmSort", "kirraFmSort",
+                    "fmSearch", "fmBack", "fmForward", "fmRefresh",
+                    "fmPaste", "fmClip", "fmNewText", "fmSelAll",
+                    "fmSelInvert", "fmSetClip", "fmPasteInto",
+                    "fmDuplicate", "fmProperties", "fmShare",
+                    "data-a=copy", "data-a=cut", "data-a=dup",
+                    "data-a=props", "data-a=share", "fmBBCopy",
+                    "fmBBCut", "fmBBDup", "fmBBProps", "fmBBShare",
+                    "Select all", "Invert", "Hidden files",
+                    "def transfer_files", "def duplicate_files",
+                    "def create_text_file", "def file_properties",
+                    "def create_share_link", "def resolve_share_link",
+                    "/share/"):
+            self.assertIn(tok, src, tok)
+        fm = src[src.index("async function initFiles"):
+                 src.index("function filterApps")]
+        for banned in ("alert(", "confirm(", "prompt("):
+            self.assertNotIn(banned, fm, banned)
+        # parity checklist doc: counts + credit
+        doc = (Path(app.__file__).parent / "docs"
+               / "FILE-BROWSER-PARITY.md").read_text()
+        for tok in ("Included: **36**", "Deferred: **10**",
+                    "Out of scope: **2**", "Total audited: **48**",
+                    "Rasel Mahmud", "Ashi + Arizrah",
+                    "KirraSyncAU@gmail.com"):
+            self.assertIn(tok, doc, tok)
+
+class CatalogNativeTests(unittest.TestCase):
+    def test_metube_and_other_catalog_native(self):
+        for aid in ("metube","filebrowser","syncthing","qbittorrent","gitea",
+                    "uptimekuma","vaultwarden","grafana","photoprism",
+                    "jellyfin","nextcloud","adguard"):
+            self.assertTrue(app.native_available(aid), aid)
+            self.assertIsNotNone(app.native_spec_for(aid), aid)
+            self.assertEqual(app.install_modes(aid)["native"], "available", aid)
+        spec = app.CATALOG_NATIVE_SPECS["metube"]
+        self.assertEqual(spec["port"], 8087)
+        unit = app._generic_native_unit("metube", spec, "/tmp/mt-home", "nas")
+        self.assertIn("DOWNLOAD_DIR=/tmp/mt-home/downloads", unit)
+        self.assertIn("PORT=8087", unit)
+        # catalog.json agrees
+        cat = {a["id"]: a for a in app.CATALOG}
+        self.assertEqual(cat["metube"]["native_status"], "available")
+        self.assertIn("native", cat["metube"]["install_modes"])
+        # fetch fix (hub12 27 Dec): native deps incl. watchfiles + yt-dlp
+        # extras, Docker env pins downloads/state + PUID, reinstall pulls
+        self.assertIn("watchfiles", spec["script"])
+        self.assertIn("yt-dlp[default,curl-cffi,deno]", spec["script"])
+        self.assertIn("DOWNLOAD_DIR=/downloads", cat["metube"]["environment"])
+        self.assertIn("PUID=1000", cat["metube"]["environment"])
+        src = Path(app.__file__).read_text()
+        self.assertIn('"pull"]', src)
+        self.assertIn("os.chown(_p, 1000, 1000)", src)
+        # docker-only stays honest
+        self.assertFalse(app.native_available("immich"))
+        r = app.start_catalog_install("immich", "native")
+        self.assertFalse(r["ok"]); self.assertIn("native", r["error"])
+    def test_catalog_native_ui_wiring(self):
+        src = Path(app.__file__).read_text()
+        for tok in ("Install native (OS)", "start_catalog_install",
+                    "CATALOG_NATIVE_SPECS", "act('{a['id']}','install','native')"):
+            self.assertIn(tok, src, tok)
+
+class AppStoreMaximisedTests(unittest.TestCase):
+    def test_store_opens_maximised(self):
+        # Rasel 27 Dec: App Store should open in maximum view — both
+        # entry points (dock + Installed Apps button) pass max=true.
+        src = Path(app.__file__).read_text()
+        self.assertEqual(
+            src.count("openModule('store','App Store',980,680,true)"), 2)
+        self.assertNotIn("openModule('store','App Store',980,680)\"", src)
+
+class AllAppsDockerLxcTests(unittest.TestCase):
+    def test_every_app_has_docker_route(self):
+        # Rasel 27 Dec: all apps Docker + LXC. Every bundle except the
+        # built-in PikiStudio must produce a Docker Compose definition,
+        # and every catalog (Other) app must name a Docker image — so
+        # the whole App Store installs in Docker, including inside a
+        # Proxmox LXC with nesting enabled.
+        for b in app.BUNDLES:
+            if b.get("builtin"):
+                continue
+            compose = app.bundle_compose(b["id"])
+            self.assertTrue(compose and "services:" in compose, b["id"])
+        for a in app.catalog():
+            self.assertTrue(a.get("image"), a["id"])
+    def test_lxc_creator_enables_docker(self):
+        script = (Path(app.__file__).parent
+                  / "scripts" / "kirranas-lxc-create.sh").read_text()
+        self.assertIn("nesting=1", script)
+        self.assertIn("keyctl=1", script)
+
+
+class CaseInsensitiveUsernameTests(unittest.TestCase):
+    """Rasel 28 Dec 2026: username login case-insensitive everywhere,
+    password strictly case-sensitive, one canonical identity across
+    PAM/SSO/lockout/audit, no duplicate accounts differing only by case."""
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        td = Path(self._td.name)
+        self._orig = (app.CONFIG_PATH, app.DEMO)
+        app.CONFIG_PATH = td / "config.json"
+        app.DEMO = False
+        app.LOGIN_FAILS.clear()
+        # Existing portal admin stored with chosen casing; it must keep
+        # working and stay the canonical form (no home/app-data move).
+        cfg = {"admin": {"username": "Rasel", **app.hash_pw("Secret123")},
+               "users": [], "shares": []}
+        app.CONFIG_PATH.write_text(json.dumps(cfg))
+
+    def tearDown(self):
+        app.CONFIG_PATH, app.DEMO = self._orig
+        app.LOGIN_FAILS.clear()
+        self._td.cleanup()
+
+    def test_mixed_case_login_wrong_case_password_fails(self):
+        for typed in ("Rasel", "rasel", "RASEL", "rAsEl", " rasel "):
+            self.assertEqual(app.canonical_username(typed), "Rasel", typed)
+            self.assertEqual(app.authenticate(typed, "Secret123"),
+                             ("admin", "portal"), typed)
+            # Password is never folded.
+            self.assertEqual(app.authenticate(typed, "secret123"),
+                             (None, None), typed)
+            self.assertEqual(app.authenticate(typed, "SECRET123"),
+                             (None, None), typed)
+
+    def test_host_pam_sees_canonical_name_exact_password(self):
+        import types
+        from unittest import mock
+        pw = types.SimpleNamespace(pw_name="rasel", pw_uid=1000,
+                                   pw_gid=1000, pw_shell="/bin/bash",
+                                   pw_dir="/home/rasel")
+        seen = []
+        def fake_pam(username, password, service="kirranas"):
+            seen.append((username, password))
+            return password == "Secret123"
+        def fake_getpwnam(name):
+            if name == "rasel":
+                return pw
+            raise KeyError(name)
+        with mock.patch.object(app.pwd, "getpwnam", fake_getpwnam), \
+             mock.patch.object(app.pwd, "getpwall", return_value=[pw]), \
+             mock.patch.object(app, "pam_authenticate", fake_pam), \
+             mock.patch.object(app, "user_groups", return_value=set()):
+            self.assertEqual(app.canonical_username("RASEL"), "rasel")
+            self.assertEqual(app.authenticate("RASEL", "Secret123"),
+                             ("user", "host"))
+            self.assertEqual(app.authenticate("Rasel", "secret123"),
+                             (None, None))
+        self.assertEqual(seen, [("rasel", "Secret123"),
+                                ("rasel", "secret123")])
+
+    def test_lockout_counts_across_case_variants_and_audits_canonical(self):
+        ip = "192.168.11.99"
+        for typed in ("Rasel", "rasel", "RASEL", "rAsEl"):
+            self.assertFalse(app.record_login_result(typed, ip, False))
+            self.assertTrue(app.login_attempt_allowed("RASEL", ip))
+        self.assertTrue(app.record_login_result("raSEL", ip, False))
+        self.assertFalse(app.login_attempt_allowed("rasel", ip))
+        self.assertFalse(app.login_attempt_allowed("RASEL", ip))
+        # One bucket only, keyed on the canonical account.
+        self.assertEqual(list(app.LOGIN_FAILS), [("Rasel", ip)])
+        audit = json.loads(app.CONFIG_PATH.read_text())["audit"]
+        lockouts = [a for a in audit if a["action"] == "login.lockout"]
+        self.assertEqual(len(lockouts), 1)
+        self.assertEqual(lockouts[0]["detail"], f"Rasel from {ip}")
+        # Success clears the same canonical bucket.
+        app.record_login_result("RASEL", ip, True)
+        self.assertEqual(app.LOGIN_FAILS, {})
+
+    def test_sso_claims_canonical(self):
+        import base64
+        token = app.oidc_id_token("kirranas-test", "RASEL",
+                                  "https://nas.local:8768", role="admin")
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload))
+        self.assertEqual(claims["sub"], "Rasel")
+        self.assertEqual(claims["preferred_username"], "Rasel")
+        self.assertEqual(claims["email"], "Rasel@kirranas.local")
+
+    def test_duplicate_case_creation_rejected(self):
+        app.DEMO = True  # demo host users include rasel + admin
+        for typed in ("Rasel", "RASEL", "rasel"):
+            r = app.user_action(form(action="create", name=typed,
+                                     password="Secret123", role="user"))
+            self.assertFalse(r["ok"], typed)
+            self.assertIn("already exists", r["error"], typed)
+        # Reserved names are case-insensitive too.
+        r = app.user_action(form(action="create", name="ROOT",
+                                 password="Secret123", role="user"))
+        self.assertFalse(r["ok"])
+        # A genuinely new mixed-case name is created canonical/lowercase.
+        r = app.user_action(form(action="create", name="Alice",
+                                 password="Secret123", role="user"))
+        self.assertTrue(r["ok"], r)
+        self.assertIn("alice", r["message"])
+
+    def test_share_acl_canonical_and_most_restrictive(self):
+        perms = app._share_perms({"permissions": {
+            "users": {"Rasel": "rw", "RASEL": "deny"}, "groups": {}}})
+        self.assertEqual(perms["users"], {"Rasel": "deny"})
+
+    def test_totp_legacy_case_key_migrates(self):
+        cfg = json.loads(app.CONFIG_PATH.read_text())
+        cfg["totp"] = {"RASEL": {"secret": "JBSWY3DPEHPK3PXP",
+                                 "enabled": True}}
+        app.CONFIG_PATH.write_text(json.dumps(cfg))
+        r = app.totp_action(form(action="status"), "rasel")
+        self.assertTrue(r["enabled"], r)
+        saved = json.loads(app.CONFIG_PATH.read_text())
+        # status is read-only in memory; enrolment path writes canonical
+        r = app.totp_action(form(action="setup"), "RASEL")
+        self.assertTrue(r["ok"], r)
+        saved = json.loads(app.CONFIG_PATH.read_text())
+        self.assertEqual(list(saved["totp"]), ["Rasel"])
+
+    def test_build_iso_builder_patches(self):
+        # 27 Dec builder-local patches, now in the repo: efiboot 16MB
+        # (BOOTX64.EFI is ~9.4MB) and live-build lazy-unmount fallback
+        # for LXC builds (chroot/sys "target is busy").
+        script = (Path(app.__file__).parent / "build-iso.sh").read_text()
+        self.assertIn('efiboot.img" bs=1M count=16', script)
+        self.assertIn("umount -l", script)
+        self.assertIn("chroot_sysfs", script)
+
+
+
+class LxcFastInstallTests(unittest.TestCase):
+    def test_container_slim_and_progress(self):
+        install = (Path(__file__).resolve().parent.parent / "install.sh").read_text()
+        self.assertIn("IN_CONTAINER", install)
+        self.assertIn("KIRRA_FULL_PACKAGES", install)
+        self.assertIn("apt_update_fresh", install)
+        self.assertIn("docker.io docker-compose-v2", install)
+        self.assertIn("Dpkg::Progress-Fancy=1", install)
+        # slim container list must not carry the heavy bare-metal set
+        slim = install.split("slim core packages")[1].split("else")[0]
+        for heavy in ("samba-ad-dc", "nfs-kernel-server", "keepassxc", "cups-client"):
+            self.assertNotIn(heavy, slim)
+        creator = (Path(__file__).resolve().parent.parent / "scripts/kirranas-lxc-create.sh").read_text()
+        self.assertIn("KIRRA_CONTAINER=1", creator)
+        self.assertIn("START_TS", creator)
+

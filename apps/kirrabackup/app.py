@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""KirraBackup - safe scheduled backup dashboard (rclone engine).
+"""KirraBackup & Sync - safe scheduled backup dashboard (rclone engine).
 
 Local/network folder jobs plus an Immich preset (library files +
 database dump). Default mode is incremental copy with NO deletes;
@@ -7,14 +7,32 @@ mirror (rclone sync) only when a job explicitly sets mode=mirror.
 Python standard library only. If rclone is not installed, local-path
 jobs fall back to a built-in copy engine with the same semantics.
 
-WARNING: no login in v1. Trusted LAN only, never port-forward.
+KirraNAS structure (Rasel, 30 Dec 2026): Default-section app, NOT
+installed by default — installing is the user's choice. Opens via the
+KirraNAS Gatekeeper (Continue with KirraNAS SSO front door, or this
+app's own login from the first-run wizard below), HTTPS on 8478 via
+the KirraNAS proxy, Docker or native, data under
+/srv/kirra-apps/kirrabackup. Windows Backup PCs connect with a scoped
+agent token from KirraNAS Settings > Integration (never an admin
+password). Existing jobs/settings are preserved: old configs migrate
+losslessly to format v2 on load (migration.py, original kept as
+config.json.pre-migration.bak). This shipped engine is the drop-in
+slot for the finalised KirraBackup & Sync build: replacing this
+folder's app.py/modules keeps config v2, jobs, settings and tokens.
+
+Never port-forward the plain HTTP port; use the KirraNAS HTTPS gate.
+
+Concept, idea and project management — Rasel Mahmud (founder).
+Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com
 
 Usage: python3 app.py [--config config.json] [--port 8766] [--demo]
 """
-import argparse, json, os, re, shutil, subprocess, threading, time
+import argparse, hashlib, hmac, json, os, re, secrets, shutil, subprocess, threading, time
 from datetime import datetime, timedelta
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 LOCK = threading.Lock()
@@ -36,15 +54,108 @@ PRESETS = {
 def now(): return datetime.now()
 def ts(): return now().strftime("%Y-%m-%d %H:%M:%S")
 
+def _migrate():
+    """Lossless old-config migration (jobs/settings preserved)."""
+    try:
+        import sys as _sys
+        if str(ROOT) not in _sys.path:
+            _sys.path.insert(0, str(ROOT))
+        from migration import migrate_config
+        return migrate_config
+    except Exception:
+        return None
+
 def load_config():
     global CFG
     if CFG_PATH.exists():
-        CFG = json.loads(CFG_PATH.read_text())
+        raw = json.loads(CFG_PATH.read_text())
+        migrate = _migrate()
+        if migrate is not None:
+            migrated = migrate(raw)
+            if migrated != raw and not DEMO:
+                # Keep the untouched original beside the migrated file.
+                bak = CFG_PATH.with_name(CFG_PATH.name + ".pre-migration.bak")
+                if not bak.exists():
+                    bak.write_text(json.dumps(raw, indent=2))
+                CFG = migrated
+                save_config()
+            else:
+                CFG = migrated
+        else:
+            CFG = raw
+    CFG.setdefault("version", 2)
     CFG.setdefault("jobs", [])
+    CFG.setdefault("settings", {})
 
 def save_config():
     if not DEMO:
-        CFG_PATH.write_text(json.dumps(CFG, indent=2))
+        CFG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CFG_PATH.with_name(CFG_PATH.name + ".tmp")
+        tmp.write_text(json.dumps(CFG, indent=2))
+        try: tmp.chmod(0o600)
+        except Exception: pass
+        os.replace(tmp, CFG_PATH)
+
+# ---------- first-run wizard + own login ----------
+# Gatekeeper offers Continue with KirraNAS (SSO front door) or this
+# app's own login. First run asks once: create an own admin login, or
+# explicitly continue without one on a trusted LAN (Gatekeeper still
+# fronts it). Existing jobs/settings are never touched by setup.
+SESSIONS = {}
+def _settings():
+    return CFG.setdefault("settings", {})
+def auth_record():
+    return _settings().get("auth") or {}
+def setup_done():
+    return bool(_settings().get("setup_done") or auth_record().get("password_hash"))
+def _hash_pw(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(),
+                                 bytes.fromhex(salt), 200_000).hex()
+    return {"salt": salt, "password_hash": digest}
+def setup_own_login(username, password):
+    username = (username or "").strip()
+    if not username:
+        return {"ok": False, "error": "Username is required."}
+    if len(password or "") < 8:
+        return {"ok": False, "error": "Password at least 8 characters."}
+    _settings()["auth"] = {"username": username, **_hash_pw(password)}
+    _settings()["setup_done"] = True
+    save_config()
+    return {"ok": True, "message": "Own login created. Sign in with it, "
+            "or keep using Continue with KirraNAS from the Gatekeeper."}
+def setup_skip_login():
+    _settings()["setup_done"] = True
+    save_config()
+    return {"ok": True, "message": "Continuing without an own login "
+            "(trusted LAN only; the KirraNAS Gatekeeper still fronts "
+            "this app). You can set one later by clearing setup_done "
+            "in config.json settings."}
+def check_own_login(username, password):
+    rec = auth_record()
+    if not rec.get("password_hash"):
+        return False
+    # Username case-insensitive, password exactly as typed.
+    if (username or "").strip().casefold() != str(rec.get("username", "")).casefold():
+        return False
+    return hmac.compare_digest(
+        _hash_pw(password or "", rec["salt"])["password_hash"],
+        rec["password_hash"])
+def new_session(username):
+    tok = secrets.token_urlsafe(32)
+    SESSIONS[tok] = {"username": username, "exp": time.time() + 12 * 3600}
+    return tok
+def session_user(cookie_header):
+    c = SimpleCookie(cookie_header or "")
+    tok = c["kirrabackup_session"].value if "kirrabackup_session" in c else ""
+    sess = SESSIONS.get(tok)
+    if sess and sess.get("exp", 0) < time.time():
+        SESSIONS.pop(tok, None); return None
+    return sess
+def login_required(cookie_header):
+    if DEMO or not auth_record().get("password_hash"):
+        return False
+    return session_user(cookie_header) is None
 
 def load_state():
     global STATE
@@ -106,7 +217,8 @@ def local_copy(src, dst, job, name):
 def run_job(idx):
     job = CFG["jobs"][idx]; name = job["name"]; st = job_state(name)
     if st["status"] == "running": return
-    st["status"] = "running"; st["last_run"] = ts(); save_state()
+    st["status"] = "running"; st["stage"] = "Starting…"
+    st["progress_pct"] = None; st["last_run"] = ts(); save_state()
     log(name, f"START mode={job.get('mode','incremental')} {job['source']} -> {job['destination']}")
     try:
         dest = job["destination"]
@@ -124,6 +236,7 @@ def run_job(idx):
                 log(name, "database dump ok")
             else:
                 log(name, "no db_dump_cmd configured, files only")
+        st["stage"] = "Copying…"; save_state()
         if shutil.which("rclone"):
             verb = "sync" if job.get("mode") == "mirror" else "copy"
             args = ["rclone", verb, job["source"], dest,
@@ -142,11 +255,13 @@ def run_job(idx):
         else:
             log(name, "rclone not found, built-in local copy engine")
             files, size = local_copy(job["source"], dest, job, name)
-        st.update(status="idle", last_result="ok", files=files, size_bytes=size)
+        st.update(status="idle", stage="Done", progress_pct=100,
+                  last_result="ok", files=files, size_bytes=size)
         st["runs"] = st.get("runs", 0) + 1; st["successes"] = st.get("successes", 0) + 1
         log(name, f"DONE files={files} size={human(size)}")
     except Exception as e:
-        st.update(status="idle", last_result=f"failed: {e}")
+        st.update(status="idle", stage="Failed", progress_pct=None,
+                  last_result=f"failed: {e}")
         st["runs"] = st.get("runs", 0) + 1; st["failures"] = st.get("failures", 0) + 1
         log(name, f"FAIL {e}")
     save_state()
@@ -228,8 +343,8 @@ def public_jobs():
     for i, j in enumerate(CFG["jobs"]):
         d = dict(j); d["index"] = i
         d.update({k: job_state(j["name"]).get(k) for k in
-                  ("status", "last_run", "last_result", "size_bytes", "files", "log",
-                   "runs", "successes", "failures")})
+                  ("status", "stage", "progress_pct", "last_run", "last_result",
+                   "size_bytes", "files", "log", "runs", "successes", "failures")})
         d["size_human"] = human(d.get("size_bytes") or 0)
         runs = d.get("runs") or 0
         d["success_pct"] = round((d.get("successes") or 0) / runs * 100) if runs else \
@@ -243,7 +358,7 @@ def public_jobs():
 
 PAGE = """<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>KirraBackup</title><link rel=icon href=/icon.webp>
+<title>KirraBackup &amp; Sync</title><link rel=icon href=/icon.webp>
 <style>body{font-family:system-ui;background:#1a1033;color:#f3efff;margin:0;padding:20px}
 h1{color:#f5c542} .card{background:#2a1b52;border-radius:14px;padding:16px;margin:12px 0}
 button{background:#f5c542;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer;margin-right:8px}
@@ -259,8 +374,8 @@ input,select{background:#140a29;color:#fff;border:1px solid #4b3685;border-radiu
 .donutwrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.kv{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0}
 .kv div{background:#1a1033;border:1px solid #4b3685;border-radius:10px;padding:8px 12px;min-width:110px}.kv small{display:block;color:#b9a8e8}.kv b{font-size:14px}
 .btnrow{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}</style></head><body>
-<h1><img src=/icon.webp width=44 style="vertical-align:middle;border-radius:10px"> KirraBackup</h1>
-<p class=muted>Safe scheduled backups. Incremental copy, no deletes by default. LAN only.</p>
+<h1><img src=/icon.webp width=44 style="vertical-align:middle;border-radius:10px"> KirraBackup &amp; Sync</h1>
+<p class=muted>Safe scheduled backups and sync. Incremental copy, no deletes by default. Windows PCs connect with a token from KirraNAS Settings → Integration.</p>
 <div id=jobs></div>
 <div class=card><h3>Add / edit job</h3>
 <form id=f>
@@ -304,11 +419,11 @@ document.getElementById('jobs').innerHTML=
 (jobs.map(j=>`<div class=card><div class=donutwrap>${donut(j.success_pct,'success')}<div style="flex:1;min-width:240px">
 <b>${j.type==='immich'?'📸':'📁'} ${j.name}</b> <span class=badge>${j.type||'folder'}</span> <span class=badge>${j.mode}</span> <span class=badge>⏰ ${j.schedule}</span>${j.paused?' <span class="badge warn">PAUSED</span>':''} ${(j.last_result||'').startsWith('ok')?'<span class="badge ok">🟢 last run ok</span>':j.last_result?'<span class="badge bad">🔴 last run failed</span>':'<span class="badge warn">⚪ not run yet</span>'}
 <div class=btnrow>${capSide('📤 Source',j.source,j.src_cap)}<div style="align-self:center;font-size:20px">➡️</div>${capSide('📥 Destination',j.destination,j.dst_cap)}</div>
-${kv([['Status',j.status],['Last run',j.last_run||'never'],['Runs',(j.runs||0)+' ('+(j.successes||0)+' ok / '+(j.failures||0)+' failed)'],['Files',j.files||0],['Size',j.size_human],['Retention',(j.retention_days||30)+' days']])}
+${kv([['Status',j.status+(j.stage?' — '+j.stage:'')+(j.progress_pct!=null?' ('+j.progress_pct+'%)':'')],['Last run',j.last_run||'never'],['Runs',(j.runs||0)+' ('+(j.successes||0)+' ok / '+(j.failures||0)+' failed)'],['Files',j.files||0],['Size',j.size_human],['Retention',(j.retention_days||30)+' days']])}
 ${retLine(j)}<br>
 <button onclick="if(confirm('Run ${j.name} now?'))post('/api/jobs/${j.index}/run')">Run now</button>
 <button class=alt onclick="post('/api/jobs/${j.index}/${j.paused?'resume':'pause'}')">${j.paused?'Resume':'Pause'}</button>
-<details><summary class=muted>Log</summary><pre>${(j.log||[]).join('\n')}</pre></details>
+<details><summary class=muted>Log</summary><pre>${(j.log||[]).join('\\n')}</pre></details>
 </div></div></div>`).join('')||'<p>No jobs yet.</p>')}
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
 const d=Object.fromEntries(new FormData(e.target));d.checksum=!!d.checksum;
@@ -316,7 +431,56 @@ d.exclude=d.exclude?d.exclude.split(',').map(s=>s.trim()).filter(Boolean):[];
 if(d.mode==='mirror'&&!confirm('Mirror deletes extra files at destination. Continue?'))return;
 await post('/api/jobs',d);e.target.reset()};
 load();setInterval(load,15000);
-</script></body></html>"""
+</script><p class=muted style="font-size:12px">Concept, idea and project management — Rasel Mahmud (founder). Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com. rclone engine credited upstream.</p></body></html>"""
+
+def _auth_page(kind):
+    """First-run wizard / own-login page (plain instructions)."""
+    if kind == "setup":
+        title = "KirraBackup &amp; Sync — first-run setup"
+        body = """<p>Welcome. One choice before your backup jobs:</p>
+<p><b>Create this app's own admin login</b> (recommended if anyone else
+can reach this NAS), or continue without one on a trusted LAN — the
+KirraNAS Gatekeeper (Continue with KirraNAS) still fronts this app
+either way. Existing jobs and settings are kept exactly as they are.</p>
+<form id=f><input name=username placeholder="Username" required>
+<input name=password type=password placeholder="Password (min 8)" required>
+<button>Create own login</button></form>
+<p><button class=alt onclick="skip()">Continue without own login (trusted LAN only)</button></p>
+<script>
+const H={'X-KirraBackup':'1','Content-Type':'application/json'};
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+ const d=Object.fromEntries(new FormData(e.target));
+ const r=await(await fetch('/api/setup',{method:'POST',headers:H,body:JSON.stringify(d)})).json();
+ if(r.ok)location.href='/login';else alert(r.error||'Setup failed');};
+async function skip(){const r=await(await fetch('/api/setup',{method:'POST',headers:H,body:JSON.stringify({skip:true})})).json();
+ if(r.ok)location.href='/';else alert(r.error||'Setup failed');}
+</script>"""
+    else:
+        title = "KirraBackup &amp; Sync — sign in"
+        body = """<p>Sign in with this app's own login, or go back to KirraNAS
+and choose <b>Continue with KirraNAS</b> at the Gatekeeper.</p>
+<form id=f><input name=username placeholder="Username" required>
+<input name=password type=password placeholder="Password" required>
+<button>Sign in</button></form>
+<script>
+const H={'X-KirraBackup':'1','Content-Type':'application/json'};
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+ const d=Object.fromEntries(new FormData(e.target));
+ const r=await fetch('/api/login',{method:'POST',headers:H,body:JSON.stringify(d)});
+ if(r.ok)location.href='/';else alert('Invalid login');};
+</script>"""
+    return f"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>{title}</title><link rel=icon href=/icon.webp>
+<style>body{{font-family:system-ui;background:#1a1033;color:#f3efff;margin:0;padding:20px}}
+.card{{background:#2a1b52;border-radius:14px;padding:20px;margin:40px auto;max-width:520px}}
+button{{background:#f5c542;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer;margin:6px 6px 0 0}}
+button.alt{{background:#4b3685;color:#fff}}
+input{{background:#140a29;color:#fff;border:1px solid #4b3685;border-radius:8px;padding:8px;margin:4px;display:block;width:92%}}
+.muted{{color:#b9a8e8}}</style></head><body><div class=card>
+<h1>{title}</h1>{body}
+<p class=muted style="font-size:12px">Concept, idea and project management — Rasel Mahmud (founder). Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com.</p>
+</div></body></html>"""
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -326,11 +490,39 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b))); self.end_headers()
         self.wfile.write(b)
     def do_GET(self):
-        if self.path == "/":
-            self.send_body(200, PAGE)
-        elif self.path == "/api/jobs":
-            self.send_body(200, json.dumps(public_jobs()), "application/json")
-        elif self.path == "/icon.webp":
+        path = urlparse(self.path).path
+        if path == "/api/status":
+            # Health/status for the portal status icon: no job details.
+            running = sum(1 for j in CFG["jobs"]
+                          if job_state(j["name"]).get("status") == "running")
+            self.send_body(200, json.dumps({
+                "ok": True, "app": "kirrabackup", "name": "KirraBackup & Sync",
+                "setup_done": setup_done(),
+                "own_login": bool(auth_record().get("password_hash")),
+                "jobs": len(CFG["jobs"]), "running": running}),
+                "application/json")
+        elif path == "/setup" and not setup_done() and not DEMO:
+            self.send_body(200, _auth_page("setup"))
+        elif path == "/login":
+            if login_required(self.headers.get("Cookie", "")):
+                self.send_body(200, _auth_page("login"))
+            else:
+                self.send_response(302); self.send_header("Location", "/")
+                self.send_header("Content-Length", "0"); self.end_headers()
+        elif path == "/":
+            if not setup_done() and not DEMO:
+                self.send_body(200, _auth_page("setup"))
+            elif login_required(self.headers.get("Cookie", "")):
+                self.send_body(200, _auth_page("login"))
+            else:
+                self.send_body(200, PAGE)
+        elif path == "/api/jobs":
+            if login_required(self.headers.get("Cookie", "")):
+                self.send_body(401, json.dumps({"ok": False, "error": "login required"}),
+                               "application/json")
+            else:
+                self.send_body(200, json.dumps(public_jobs()), "application/json")
+        elif path == "/icon.webp":
             p = ROOT / "assets" / "icon.webp"
             self.send_body(200, p.read_bytes() if p.exists() else b"", "image/webp")
         else:
@@ -341,9 +533,44 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         try: data = json.loads(self.rfile.read(length) or b"{}")
         except Exception: data = {}
-        m = re.match(r"/api/jobs/(\d+)/(run|pause|resume|edit)$", self.path)
+        path = urlparse(self.path).path
+        if path == "/api/setup":
+            if setup_done() and not DEMO:
+                return self.send_body(403, json.dumps(
+                    {"ok": False, "error": "Setup is already done."}),
+                    "application/json")
+            with LOCK:
+                r = (setup_skip_login() if data.get("skip") else
+                     setup_own_login(data.get("username", ""),
+                                     data.get("password", "")))
+            return self.send_body(200 if r["ok"] else 400,
+                                  json.dumps(r), "application/json")
+        if path == "/api/login":
+            if not check_own_login(data.get("username", ""),
+                                   data.get("password", "")):
+                return self.send_body(401, json.dumps(
+                    {"ok": False, "error": "Invalid login"}), "application/json")
+            tok = new_session(str(auth_record().get("username", "")))
+            body = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie",
+                             f"kirrabackup_session={tok}; HttpOnly; Path=/; "
+                             "SameSite=Lax; Max-Age=43200")
+            self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body); return
+        if path == "/api/logout":
+            c = SimpleCookie(self.headers.get("Cookie", ""))
+            if "kirrabackup_session" in c:
+                SESSIONS.pop(c["kirrabackup_session"].value, None)
+            return self.send_body(200, json.dumps({"ok": True}),
+                                  "application/json")
+        if login_required(self.headers.get("Cookie", "")):
+            return self.send_body(401, json.dumps(
+                {"ok": False, "error": "login required"}), "application/json")
+        m = re.match(r"/api/jobs/(\d+)/(run|pause|resume|edit)$", path)
         with LOCK:
-            if self.path == "/api/jobs":
+            if path == "/api/jobs":
                 job = self.clean_job(data)
                 for i, j in enumerate(CFG["jobs"]):
                     if j["name"] == job["name"]:
@@ -366,9 +593,12 @@ class Handler(BaseHTTPRequestHandler):
     def clean_job(d):
         preset = PRESETS.get(d.get("preset") or "", {})
         job = dict(preset)
+        # id/engine/enabled/legacy/encryption ride along so editing a
+        # migrated (v2) job never drops its identity or old fields.
         for k in ("name", "type", "source", "destination", "mode", "schedule",
                   "time", "cron", "exclude", "bwlimit", "transfers",
-                  "checksum", "db_dump_cmd", "paused", "retention_days"):
+                  "checksum", "db_dump_cmd", "paused", "retention_days",
+                  "id", "engine", "enabled", "legacy", "encryption"):
             if d.get(k) not in (None, ""): job[k] = d[k]
         job.setdefault("type", "folder"); job.setdefault("mode", "incremental")
         job.setdefault("schedule", "daily"); job.setdefault("exclude", [])
@@ -398,6 +628,7 @@ def demo_setup():
         "size_bytes": 850_000_000, "files": 321, "log": ["demo"], "runs": 12,
         "successes": 12, "failures": 0}
     CFG["jobs"][0]["retention_days"] = 90; CFG["jobs"][1]["retention_days"] = 30
+    CFG.setdefault("settings", {})["setup_done"] = True  # demo: no wizard
     print(f"demo folders: {base}")
 
 def main():

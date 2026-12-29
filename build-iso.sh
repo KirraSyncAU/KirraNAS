@@ -81,6 +81,7 @@ fi
 mkdir -p "$WORK/config/package-lists" "$WORK/config/hooks/live" \
          "$WORK/config/includes.chroot/opt/kirranas" \
          "$WORK/config/includes.chroot/etc/systemd/network" \
+         "$WORK/config/includes.chroot/etc/systemd/system-preset" \
          "$WORK/config/bootloaders/isolinux"
 cd "$WORK"
 # NOTE: live-build 3.0~a57 (Ubuntu) predates trixie. Its debian-installer
@@ -256,6 +257,16 @@ Name=en* eth*
 DHCP=yes
 IPv6AcceptRA=yes
 NETEOF
+# First boot (installer deletes machine-id) runs systemd's preset pass:
+# upstream 90-systemd.preset enables networkd/resolved but DISABLES
+# systemd-networkd-wait-online, so network-online.target was reached
+# before DHCP finished and the console banner/portal raced the address
+# (Rasel 30 Dec 2026). 10- sorts first; first matching preset wins.
+cat > config/includes.chroot/etc/systemd/system-preset/10-kirranas.preset <<'NETEOF'
+enable systemd-networkd.service
+enable systemd-resolved.service
+enable systemd-networkd-wait-online.service
+NETEOF
 mkdir -p config/includes.chroot/etc/systemd/system/systemd-networkd-wait-online.service.d
 cat > config/includes.chroot/etc/systemd/system/systemd-networkd-wait-online.service.d/kirranas.conf <<'NETEOF'
 [Service]
@@ -297,7 +308,13 @@ RestartSec=3
 WantedBy=multi-user.target
 UNIT
 systemctl enable kirranas || true
-systemctl enable systemd-networkd systemd-resolved 2>/dev/null || true
+# DHCP is not optional on a NAS: fail the build loudly if networkd is
+# absent or enablement symlinks were not created (silent || true here
+# shipped ISOs whose installed system booted with no network).
+[ -e /usr/lib/systemd/systemd-networkd ] || [ -e /lib/systemd/systemd-networkd ] || { echo "ERROR: systemd-networkd binary missing from image" >&2; exit 1; }
+systemctl enable systemd-networkd systemd-resolved systemd-networkd-wait-online
+[ -e /etc/systemd/system/multi-user.target.wants/systemd-networkd.service ] || { echo "ERROR: systemd-networkd not enabled in image" >&2; exit 1; }
+[ -e /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service ] || { echo "ERROR: systemd-networkd-wait-online not enabled in image" >&2; exit 1; }
 # Regular file, not stub symlink: live-build lb_chroot_resolv remove
 # fails through the dangling symlink in the build chroot (29 Dec).
 printf 'nameserver 127.0.0.53\noptions edns0 trust-ad\n' > /etc/resolv.conf || true

@@ -1,5 +1,63 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 📁 **File Browser parity (Rasel 30 Dec):** show/hide hidden files
+  (remembered, server-enforced — hidden excluded by default), sort by
+  name/size/date/type asc/desc (remembered), in-folder search, copy /
+  cut / paste / move, duplicate, new text file, properties + permissions
+  view, expiring revocable single-file share links, back/forward/up/
+  refresh, select all / invert, keyboard shortcuts and empty-folder
+  actions — on top of the existing thumbnails, list + S/M/L, compress/
+  extract, print, KirraOffice/KirraPhotos, tick-⋯-bottom bar and
+  drag-drop upload with progress. Nothing overwrites without an in-app
+  confirmation; roots and names are path-guarded and mutating actions
+  audited. Checklist: `docs/FILE-BROWSER-PARITY.md` (36 included,
+  10 deferred, 2 out of scope). Credit: founder, concept, idea and
+  project management — Rasel Mahmud; developers Ashi + Arizrah.
+- ⚡ **LXC install fast path (Rasel 30 Dec):** container detection,
+  slim core packages in LXC (heavy Samba/NFS/AD/CUPS/storage set only
+  with KIRRA_FULL_PACKAGES=1), fresh apt lists reused (no second
+  update), Docker from Debian packages in one transaction, step
+  elapsed-time + apt progress instead of silent -qq. Portal first;
+  default apps install in background with portal progress.
+- 🔌 **Settings → Integration agent tokens + KirraBackup & Sync
+  structure (Rasel, 30 Dec 2026):** scoped, revocable, shown-once
+  tokens (hash-only storage, audit, rate-limit) so the Windows Backup
+  app (`kba_…`) and KirraWatch Windows app (`kwa_…`) connect without
+  an admin password; admin-only create/list/revoke UI with plain
+  step-by-step instructions and `POST /api/integration/agent/checkin`.
+  KirraBackup & Sync: Default section, not default-install (user's
+  choice), Gatekeeper SSO front door + own-login first-run wizard,
+  native or Docker, data `/srv/kirra-apps/kirrabackup`, HTTPS 8478,
+  status/progress, uninstall keep/remove data, lossless jobs/settings
+  migration to config v2. Finalised 0.3.8 is share-only/inaccessible
+  to this worker — not embedded, nothing labelled 0.3.8; drop-in
+  contract in `apps/kirrabackup/manifest.json`. KirraWatch app-side
+  token hook still flagged. Concept, idea and project management —
+  Rasel Mahmud (founder); developers Ashi and Arizrah; copyright
+  contact KirraSyncAU@gmail.com.
+- 🌐 **ISO DHCP enablement verified, not assumed (Rasel 30 Dec 2026):**
+  installed system still booted with no network after the boot-menu
+  fix. Installer now enables systemd-networkd/resolved/wait-online in
+  the target with `systemctl --root` and verifies the enablement
+  symlinks, failing loudly instead of silently; image + installer +
+  curl repair ship `/etc/systemd/system-preset/10-kirranas.preset` so
+  the first-boot preset pass (machine-id deleted by installer) cannot
+  disable wait-online and race the DHCP address; build hook fails if
+  networkd or its enablement is missing from the image; ifupdown
+  fallback now sources interfaces.d and warns honestly when neither
+  stack exists; curl repair also fixes config-present-but-disabled.
+  Release hold stands until hardware install + reboot + DHCP proof.
+- 🧭 **Menu/navigation SOP (Rasel, 30 Dec):** floating bottom-right dock
+  (☰ Menu / ⚠ Action [count] / ↑ Top) over the existing grouped menu.
+  Action Needed is the first menu item; its live badge (greyed at zero)
+  and the dock badge share one source — failed background jobs from
+  `/api/jobs`, refreshed every 30 seconds — and tapping an item opens
+  that task's progress window. One panel at a time (Menu or Action
+  Needed; one submenu group open, remembered), Esc/outside click
+  closes with focus return, `aria-current`/`aria-expanded` throughout,
+  logo = home (Desktop), no browser popups. A menu maximised from its
+  own header stays maximised. Concept, idea and project management —
+  Rasel Mahmud; development Ashi and Arizrah.
 - 🔧 **ISO build DNS fix (29 Dec):** pre-install `dctrl-tools` in the
   main package list. systemd-resolved's postinst symlinks
   `/etc/resolv.conf` to the stub resolver (absent inside the build

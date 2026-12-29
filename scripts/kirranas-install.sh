@@ -335,6 +335,12 @@ printf '127.0.0.1 localhost\n127.0.1.1 %s\n' "$HOSTNAME_IN" > "$MNT/etc/hosts"
 # 32-bit and 64-bit). systemd-networkd + resolved are enabled in the
 # chroot step below; if they cannot be installed there, an ifupdown
 # DHCP stanza for the live interface is written as fallback instead.
+mkdir -p "$MNT/etc/systemd/system-preset"
+cat > "$MNT/etc/systemd/system-preset/10-kirranas.preset" <<'EOF'
+enable systemd-networkd.service
+enable systemd-resolved.service
+enable systemd-networkd-wait-online.service
+EOF
 mkdir -p "$MNT/etc/systemd/network"
 cat > "$MNT/etc/systemd/network/20-kirranas-dhcp.network" <<'EOF'
 [Match]
@@ -385,7 +391,7 @@ chroot "$MNT" /bin/sh -c "
     export DEBIAN_FRONTEND=noninteractive
     apt-get update && apt-get install -y systemd systemd-resolved || echo networkd-install-failed-using-ifupdown-fallback
   fi
-  systemctl enable systemd-networkd systemd-resolved 2>/dev/null || true
+  systemctl enable systemd-networkd systemd-resolved systemd-networkd-wait-online 2>/dev/null || true
   for u in webmin casaos-message-bus casaos-user-service casaos-local-storage casaos-app-management casaos casaos-gateway; do systemctl enable \"\$u\" 2>/dev/null || true; done
   systemctl disable kirranas-installer 2>/dev/null || true
   if ! command -v grub-install >/dev/null 2>&1 || ! command -v update-grub >/dev/null 2>&1; then
@@ -406,6 +412,21 @@ chroot "$MNT" /bin/sh -c "
   update-grub
 "
 if [ -e "$MNT/usr/lib/systemd/systemd-networkd" ] || [ -e "$MNT/lib/systemd/systemd-networkd" ]; then
+  # Enable from the live host with --root (deterministic offline symlink
+  # creation; chroot systemctl enable above is best-effort only) and
+  # VERIFY the symlinks in the target. Silent enable failure shipped
+  # installs that booted with no network (Rasel 27-30 Dec 2026).
+  systemctl --root="$MNT" enable systemd-networkd systemd-resolved \
+    systemd-networkd-wait-online >/dev/null 2>&1 || true
+  if [ ! -e "$MNT/etc/systemd/system/multi-user.target.wants/systemd-networkd.service" ] \
+     || [ ! -e "$MNT/etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service" ]; then
+    echo "ERROR: systemd-networkd could not be enabled in the installed system." >&2
+    echo "The installed system would boot with NO network. Fix from this live session:" >&2
+    echo "  sudo systemctl --root=$MNT enable systemd-networkd systemd-resolved systemd-networkd-wait-online" >&2
+    echo "then re-run the installer check before rebooting." >&2
+    exit 1
+  fi
+  echo "Network: DHCP via systemd-networkd (enabled in installed system, verified)"
   # DNS from DHCP via systemd-resolved stub (replaces the live copy).
   rm -f "$MNT/etc/resolv.conf"
   ln -s ../run/systemd/resolve/stub-resolv.conf "$MNT/etc/resolv.conf"
@@ -418,7 +439,16 @@ else
     mkdir -p "$MNT/etc/network/interfaces.d"
     printf 'allow-hotplug %s\niface %s inet dhcp\n' "$LIVE_IFACE" "$LIVE_IFACE" \
       > "$MNT/etc/network/interfaces.d/kirranas-dhcp"
-    echo "Network: ifupdown DHCP on $LIVE_IFACE (networkd unavailable)"
+    # interfaces.d is only read when the main file sources it.
+    grep -qs 'interfaces.d' "$MNT/etc/network/interfaces" 2>/dev/null || \
+      printf 'source /etc/network/interfaces.d/*\n' >> "$MNT/etc/network/interfaces"
+    systemctl --root="$MNT" enable networking >/dev/null 2>&1 || true
+    if [ -e "$MNT/sbin/ifup" ] || [ -e "$MNT/usr/sbin/ifup" ]; then
+      echo "Network: ifupdown DHCP on $LIVE_IFACE (networkd unavailable)"
+    else
+      echo "WARNING: no systemd-networkd and no ifupdown in installed system;" >&2
+      echo "it will boot with NO network until one is installed from the console." >&2
+    fi
   fi
 fi
 progress 95 "Finishing up"

@@ -1,4 +1,10 @@
 config.json
 state.json
-apps/
+apps/*
+!apps/kirrabackup/
+apps/kirrabackup/*
+!apps/kirrabackup/app.py
+!apps/kirrabackup/agent_tokens.py
+!apps/kirrabackup/migration.py
+!apps/kirrabackup/manifest.json
 __pycache__/

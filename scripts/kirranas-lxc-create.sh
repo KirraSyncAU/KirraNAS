@@ -49,7 +49,8 @@ SUPPORT_PUBKEY="${SUPPORT_PUBKEY:-}"
 SUPPORT_USER="${SUPPORT_USER:-support}"
 KIRRANAS_INSTALL_URL="https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.sh"
 
-step() { echo; echo "==> $*"; }
+START_TS=$(date +%s)
+step() { echo; echo "==> [$(( $(date +%s) - START_TS ))s] $*"; }
 ask() { # ask "Prompt" "default" -> echoes answer
   local prompt="$1" def="$2" ans=""
   read -r -p "$prompt [$def]: " ans || true
@@ -125,8 +126,8 @@ echo "LXC IP: $IP"
 step "Installing base packages + SSH inside LXC"
 pct exec "$CTID" -- bash -c '
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq curl sudo openssh-server ca-certificates >/dev/null
+  apt-get update
+  apt-get install -y -o Dpkg::Progress-Fancy=1 curl sudo openssh-server ca-certificates
   systemctl enable --now ssh || systemctl enable --now sshd || true
 '
 
@@ -156,8 +157,8 @@ if [ -n "$SUPPORT_PUBKEY" ]; then
   "
 fi
 
-step "Installing KirraNAS (this takes a few minutes, progress below)"
-pct exec "$CTID" -- bash -c "curl -fsSL $KIRRANAS_INSTALL_URL | bash" || {
+step "Installing KirraNAS (portal usually 3-8 min on fast LAN; default apps Cloud/Office/Photos then install in background with portal progress)"
+pct exec "$CTID" -- bash -c "curl -fsSL $KIRRANAS_INSTALL_URL | KIRRA_CONTAINER=1 bash" || {
   echo "WARNING: KirraNAS installer reported an error. Enter the LXC and re-run:"
   echo "  pct enter $CTID"
   echo "  curl -fsSL $KIRRANAS_INSTALL_URL | bash"

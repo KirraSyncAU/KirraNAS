@@ -83,3 +83,22 @@ users, set up storage/shares, install apps from the App Store, set up
 backup, enable 2FA. Updates are by re-running the curl installer
 inside the LXC (`pct enter <CTID>` first); config and data are
 preserved.
+
+## How long it takes / why it was slow (fixed 30 Dec 2026)
+
+Expected: template download one-off (size varies), container create
+under a minute, base packages 1-3 min, KirraNAS portal **3-8 minutes**
+on a fast LAN/mirror. Default apps (KirraCloud/Office/Photos) install
+afterwards in the background — watch progress in the portal task bar;
+the portal is usable before they finish.
+
+It was slow because the installer used the full bare-metal package
+set inside the LXC (Samba AD DC, NFS kernel server, KeePassXC, CUPS,
+storage tools — hundreds of MB, much of it unusable in an unprivileged
+container), ran `apt-get update` twice, installed Docker via a script
+that updates apt again, and hid all of it behind quiet flags so it
+looked hung. Now: container detection with a slim core package set,
+fresh package lists are reused, Docker comes from Debian packages in
+one transaction, every step shows elapsed time and apt progress.
+Need the full set anyway? Re-run inside the LXC with
+`KIRRA_FULL_PACKAGES=1`.

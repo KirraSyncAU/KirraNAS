@@ -365,6 +365,13 @@ flexibility to pick:
   account, no NAS user management, and NAS mounts are **not visible** to
   those users.
 
+Per-installed-app access: admins set Allow/Deny/Default per KirraNAS
+user (App Store card → 🔐 Access). No list = everyone allowed
+(default); Allow entries make it allow-only (admins always allowed);
+denied users get a plain message at the gate/OIDC authorize and are
+never provisioned in the app. The app's own login/setup-wizard
+account stays separate, managed inside the app.
+
 Catalog apps with zero-config KirraNAS login at install: Grafana, Gitea,
 Paperless-ngx and Open WebUI (OIDC settings injected / auth source
 registered automatically, KirraNAS CA trusted), plus PhotoPrism and

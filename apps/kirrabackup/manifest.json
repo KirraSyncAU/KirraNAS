@@ -1,0 +1,49 @@
+{
+  "agent_integration": {
+    "checkin_endpoint": "POST /api/integration/agent/checkin",
+    "settings_location": "Settings > Integration",
+    "token_scope": "kirrabackup-windows"
+  },
+  "credit": "Concept, idea and project management \u2014 Rasel Mahmud (founder). Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com",
+  "data_dir": "/srv/kirra-apps/kirrabackup",
+  "default_install": false,
+  "description": "Backup and sync jobs (rclone engine, credited upstream), schedules, versioned copies, Essential Eight regular-backup checklist, and Windows agent connection via Integration agent token. Default-section app: installing is the user's choice, it is not installed by default.",
+  "drop_in": {
+    "folder": "apps/kirrabackup",
+    "preserve": [
+      "data/config.json (format v2)",
+      "data/state.json",
+      "data/agent-tokens.json"
+    ],
+    "replace": [
+      "app.py",
+      "agent_tokens.py",
+      "migration.py",
+      "manifest.json"
+    ],
+    "status_endpoint": "GET /api/status"
+  },
+  "gatekeeper": {
+    "first_run_wizard": true,
+    "own_login": true,
+    "sso": true,
+    "sso_note": "Continue with KirraNAS Gatekeeper front door (portal session) or the app's own login from its first-run wizard."
+  },
+  "https_port": 8478,
+  "id": "kirrabackup",
+  "install_modes": [
+    "native",
+    "docker",
+    "lxc"
+  ],
+  "name": "KirraBackup & Sync",
+  "progress_reporting": true,
+  "section": "default",
+  "status_icon": true,
+  "uninstall": {
+    "keep_data_option": true,
+    "remove_data_option": true
+  },
+  "version": "pending-0.3.8-source",
+  "version_note": "Finalised KirraBackup & Sync 0.3.8 is share-only and was not accessible to this worker (30 Dec 2026), so it is NOT embedded here and no build may be labelled 0.3.8 until that source is dropped into apps/kirrabackup/ and verified. Drop-in contract: replace app.py/modules in apps/kirrabackup/, keep config format v2 (jobs/settings preserved by migration.py), agent-token store at data/agent-tokens.json under /srv/kirra-apps/kirrabackup, check-in POST /api/integration/agent/checkin, Gatekeeper + HTTPS 8478, native-or-Docker install wiring unchanged."
+}

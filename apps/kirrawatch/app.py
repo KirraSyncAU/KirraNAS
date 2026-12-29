@@ -7213,10 +7213,33 @@ def ensure_tls(cfg, cfg_path=None):
     except Exception: pass
     return {"dir":d,"ca":ca,"cert":crt,"key":key,"ca_fingerprint_sha256":fp,"hostname":host,
             "https_port":int(tls.get("https_port") or 9443),"sans_ips":_local_ips()}
+def trusted_proxy(cfg, remote):
+    """True if `remote` may set X-Forwarded-Proto / SSO headers.
+    Entries may be IPs or CIDRs; KIRRAWATCH_TRUSTED_PROXIES (comma
+    list) adds to config. KirraNAS Docker bundle sets the Docker
+    bridge range (172.16.0.0/12): the KirraNAS HTTPS proxy reaches
+    the container from the bridge gateway, not 127.0.0.1, so without
+    this KirraWatch thought the request was plain HTTP and bounced
+    the browser to its own https://<host>:9443 (self-signed CA) —
+    'didn't open after the landing page' (Rasel, 30 Dec 2026)."""
+    entries=list((cfg.get("kirranas_sso") or {}).get("trusted_proxies")
+                 or ["127.0.0.1","::1"])
+    entries+=[x.strip() for x in
+              os.environ.get("KIRRAWATCH_TRUSTED_PROXIES","").split(",")
+              if x.strip()]
+    for entry in entries:
+        if remote==entry: return True
+        try:
+            if ipaddress.ip_address(remote) in \
+                    ipaddress.ip_network(entry,strict=False):
+                return True
+        except Exception: pass
+    return False
+
 def sso_session(cfg, headers, remote):
     s=cfg.get("kirranas_sso") or {}
     if not s.get("enabled") or not s.get("shared_secret"): return None
-    if remote not in (s.get("trusted_proxies") or []): return None
+    if not trusted_proxy(cfg, remote): return None
     user=str(headers.get(s.get("user_header") or "X-KirraNAS-User","")).strip()
     groups=str(headers.get(s.get("groups_header") or "X-KirraNAS-Groups","")).strip()
     ts=str(headers.get("X-KirraNAS-Timestamp","")).strip()
@@ -7236,7 +7259,7 @@ def make_handler(store, cfg, cfg_path=None, demo=False):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
-        def _send(self, code, body, ctype="application/json", headers=None):
+        def _send(self, code, body, ctype="application/json", headers=None, head_only=False):
             if isinstance(body, (dict, list)):
                 body = json.dumps(body).encode()
             elif isinstance(body, str):
@@ -7246,11 +7269,10 @@ def make_handler(store, cfg, cfg_path=None, demo=False):
             for k,v in (headers or {}).items(): self.send_header(k,v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if not head_only: self.wfile.write(body)
         def _scheme(self):
             if isinstance(self.connection, ssl.SSLSocket): return "https"
-            trusted=(cfg.get("kirranas_sso") or {}).get("trusted_proxies") or []
-            return "https" if self.headers.get("X-Forwarded-Proto")=="https" and self.client_address[0] in trusted else "http"
+            return "https" if self.headers.get("X-Forwarded-Proto")=="https" and trusted_proxy(cfg,self.client_address[0]) else "http"
         def _session(self):
             sso=sso_session(cfg,self.headers,self.client_address[0])
             if sso: return sso
@@ -7275,8 +7297,31 @@ def make_handler(store, cfg, cfg_path=None, demo=False):
             h={"Location":loc}
             if cookie: h["Set-Cookie"]=cookie
             return self._send(302,"","text/html",headers=h)
+        def do_HEAD(self):
+            # HEAD must not 501 (probes/monitors use it): answer like
+            # GET for the public pages, headers only.
+            u = urlparse(self.path)
+            if u.path == "/health":
+                return self._send(200, {"ok":True,"app":"kirrawatch"},
+                                  head_only=True)
+            if u.path in ("/login","/setup","/"):
+                if setup_state(cfg)["needs_setup"] and not demo \
+                        and u.path != "/setup":
+                    return self._send(302, "", "text/html",
+                                      headers={"Location":"/setup"},
+                                      head_only=True)
+                return self._send(200, "", "text/html", head_only=True)
+            return self._send(404, {"error":"not found"}, head_only=True)
         def do_GET(self):
             u = urlparse(self.path)
+            if u.path == "/health":
+                # Public liveness only — no data, no login redirect.
+                # (Before: /health fell through to the login redirect
+                # and HEAD returned 501, so probes called it down.)
+                return self._send(200, {"ok":True,"app":"kirrawatch",
+                                        "setup_needed":bool(
+                                            setup_state(cfg)["needs_setup"]
+                                            and not demo)})
             if u.path in ("/kirrawatch-ca.crt","/ca.crt"):
                 try:
                     info=ensure_tls(cfg,cfg_path)

@@ -5645,28 +5645,509 @@ def file_thumbnail(raw):
         pass
     return body, "image/jpeg"
 
-def list_files(raw):
+
+# --- File Manager parity (Rasel, 30 Dec 2026) ---
+# Full standard file-browser set on top of the existing thumbnails /
+# list / S-M-L / compress-extract / print / office / photo / tick-⋯-
+# bottom-bar UI: hidden-files toggle (server-enforced, hidden excluded
+# by default), sort, in-folder search, copy/cut/paste/move, duplicate,
+# new text file, properties + permissions view, expiring revocable
+# share links (single file), select-all/invert and keyboard shortcuts
+# in the UI. Checklist: docs/FILE-BROWSER-PARITY.md (36 included,
+# 10 deferred, 2 out of scope). Credit: founder, concept, idea and
+# project management — Rasel Mahmud; developers Ashi + Arizrah;
+# copyright contact KirraSyncAU@gmail.com only.
+# Safety: every path is re-checked against FILE_ROOTS, child names
+# cannot contain / or \, a root itself can never be deleted, moved or
+# renamed, nothing is overwritten without an explicit confirmed
+# overwrite flag, symlinks are skipped (never followed) when copying,
+# and mutating actions are audited by file_action().
+
+def _is_hidden_name(name):
+    return (name or "").startswith(".")
+
+def _clean_child_name(raw):
+    """One new item name inside a folder, or None if unsafe."""
+    name = (raw or "").strip()
+    if (not name or name in (".", "..") or "/" in name or "\\" in name
+            or "\x00" in name or len(name) > 255):
+        return None
+    return name
+
+def _file_type_label(name, is_dir):
+    if is_dir:
+        return "Folder"
+    ext = Path(name).suffix.lower().lstrip(".")
+    return f"{ext.upper()} file" if ext else "File"
+
+def _finish_listing(path, parent, entries, show_hidden, sort, direction,
+                    query):
+    sort = sort if sort in ("name", "size", "date", "type") else "name"
+    direction = "desc" if (direction or "").lower() == "desc" else "asc"
+    query = (query or "").strip()
+    total = len(entries)
+    hidden_total = sum(1 for e in entries if e["hidden"])
+    shown = [e for e in entries if show_hidden or not e["hidden"]]
+    if query:
+        q = query.casefold()
+        shown = [e for e in shown if q in e["name"].casefold()]
+    def key(e):
+        if sort == "size":
+            return (e["size"] or 0, e["name"].lower())
+        if sort == "date":
+            return (e["mtime_ts"] or 0, e["name"].lower())
+        if sort == "type":
+            return (e["ext"], e["name"].lower())
+        return e["name"].lower()
+    rev = direction == "desc"
+    # Folders stay first in both directions (normal file-browser
+    # behaviour); the chosen key orders within folders and files.
+    dirs = sorted([e for e in shown if e["dir"]], key=key, reverse=rev)
+    files = sorted([e for e in shown if not e["dir"]], key=key, reverse=rev)
+    return {"path": path, "parent": parent, "entries": dirs + files,
+            "total": total, "shown": len(dirs) + len(files),
+            "hidden_total": hidden_total, "show_hidden": bool(show_hidden),
+            "sort": sort, "direction": direction, "query": query}
+
+def list_files(raw, show_hidden=False, sort="name", direction="asc",
+               query=""):
     if DEMO:
-        return {"path": raw or "/srv", "entries": [
-            {"name": "tank", "dir": True, "size": None, "mtime": ""},
-            {"name": "photos", "dir": True, "size": None, "mtime": ""},
-            {"name": "readme.txt", "dir": False, "size": 1234, "mtime": "2026-12-23 21:00"}]}
+        demo = [
+            {"name": "tank", "dir": True, "size": None,
+             "mtime": "2026-12-23 21:00", "mtime_ts": 1798066800},
+            {"name": "photos", "dir": True, "size": None,
+             "mtime": "2026-12-24 09:30", "mtime_ts": 1798111800},
+            {"name": "readme.txt", "dir": False, "size": 1234,
+             "mtime": "2026-12-23 21:00", "mtime_ts": 1798066800},
+            {"name": "family-photo.jpg", "dir": False, "size": 2048000,
+             "mtime": "2026-12-25 12:00", "mtime_ts": 1798207200},
+            {"name": ".hidden-demo", "dir": False, "size": 42,
+             "mtime": "2026-12-22 08:00", "mtime_ts": 1797933600}]
+        for e in demo:
+            e["hidden"] = _is_hidden_name(e["name"])
+            e["ext"] = Path(e["name"]).suffix.lower().lstrip(".")
+            e["type"] = _file_type_label(e["name"], e["dir"])
+        return _finish_listing(raw or "/srv", None, demo, show_hidden,
+                               sort, direction, query)
     path = _safe_path(raw)
     if path is None:
         return {"ok": False, "error": "Path is outside the file manager roots (/srv, /mnt, /home)"}
     if not path.is_dir():
         return {"ok": False, "error": f"Not a folder: {path}"}
     entries = []
-    for child in sorted(path.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
+    try:
+        children = list(path.iterdir())
+    except OSError as ex:
+        return {"ok": False, "error": f"Cannot open {path}: {ex}"}
+    for child in children:
         try:
             st = child.stat()
-            entries.append({"name": child.name, "dir": child.is_dir(),
-                            "size": None if child.is_dir() else st.st_size,
-                            "mtime": time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))})
+            is_dir = child.is_dir()
+            entries.append({
+                "name": child.name, "dir": is_dir,
+                "size": None if is_dir else st.st_size,
+                "mtime": time.strftime("%Y-%m-%d %H:%M",
+                                       time.localtime(st.st_mtime)),
+                "mtime_ts": int(st.st_mtime),
+                "hidden": _is_hidden_name(child.name),
+                "ext": child.suffix.lower().lstrip("."),
+                "type": _file_type_label(child.name, is_dir)})
         except OSError:
-            entries.append({"name": child.name, "dir": False, "size": None, "mtime": ""})
+            entries.append({
+                "name": child.name, "dir": False, "size": None,
+                "mtime": "", "mtime_ts": 0,
+                "hidden": _is_hidden_name(child.name),
+                "ext": child.suffix.lower().lstrip("."),
+                "type": _file_type_label(child.name, False)})
     parent = str(path.parent) if _safe_path(str(path.parent)) else None
-    return {"path": str(path), "parent": parent, "entries": entries}
+    return _finish_listing(str(path), parent, entries, show_hidden,
+                           sort, direction, query)
+
+def _checked_items(raw_paths):
+    """Resolve a selection to safe paths, or (None, error)."""
+    if not raw_paths:
+        return None, "Select at least one file or folder first."
+    items, seen = [], set()
+    for raw in raw_paths:
+        p = _safe_path(raw)
+        if p is None:
+            return None, "Path is outside the file manager roots (/srv, /mnt, /home)"
+        if str(p) in FILE_ROOTS:
+            return None, f"Cannot do that to {p} itself — open it and select items inside."
+        if not (p.exists() or p.is_symlink()):
+            return None, f"Not found: {p.name}"
+        if str(p) not in seen:
+            seen.add(str(p)); items.append(p)
+    return items, ""
+
+def _copy_tree_skip_links(src, dest):
+    """Copy a file/folder to dest (which must not exist), skipping
+    symlinks and special files. Returns (files, skipped)."""
+    if src.is_symlink() or not (src.is_dir() or src.is_file()):
+        return 0, 1
+    if src.is_file():
+        shutil.copy2(src, dest)
+        return 1, 0
+    dest.mkdir()
+    files = skipped = 0
+    for child in sorted(src.iterdir(), key=lambda c: c.name.lower()):
+        f, s = _copy_tree_skip_links(child, dest / child.name)
+        files += f; skipped += s
+    try:
+        shutil.copystat(src, dest)
+    except OSError:
+        pass
+    return files, skipped
+
+def transfer_files(raw_paths, raw_dest, mode="copy", overwrite=False):
+    """Copy or move (cut+paste) a selection into a destination folder.
+    Preflighted as one batch: any problem (outside roots, destination
+    inside a moved/copied folder, duplicate names, name conflicts)
+    refuses the whole batch before anything changes. Conflicts return
+    conflict=True so the UI can ask, in-app, before re-sending with
+    overwrite=True (replace)."""
+    mode = "move" if (mode or "").lower() == "move" else "copy"
+    items, err = _checked_items(raw_paths)
+    if err:
+        return {"ok": False, "error": err}
+    dest_dir = _safe_path(raw_dest)
+    if dest_dir is None:
+        return {"ok": False, "error": "Destination is outside the file manager roots (/srv, /mnt, /home)"}
+    if not dest_dir.is_dir():
+        return {"ok": False, "error": f"Destination is not a folder: {dest_dir}"}
+    names = [p.name for p in items]
+    if len(set(names)) != len(names):
+        return {"ok": False, "error": "Two selected items have the same name — paste them one at a time."}
+    plan = []
+    for p in items:
+        target = dest_dir / p.name
+        if target == p:
+            return {"ok": False, "conflict": True, "conflicts": [p.name],
+                    "error": f"{p.name} is already in {dest_dir}."}
+        if p.is_dir() and (dest_dir == p or p in dest_dir.parents):
+            return {"ok": False,
+                    "error": f"Cannot {mode} {p.name} into itself or its own sub-folder."}
+        plan.append((p, target))
+    conflicts = [t.name for _p, t in plan
+                 if t.exists() or t.is_symlink()]
+    if conflicts and not overwrite:
+        return {"ok": False, "conflict": True, "conflicts": conflicts,
+                "error": "Already exists in " + str(dest_dir) + ": "
+                         + ", ".join(conflicts)
+                         + ". Nothing was changed."}
+    done, skipped = [], 0
+    try:
+        for p, target in plan:
+            replaced = target.exists() or target.is_symlink()
+            if replaced:  # confirmed overwrite: replace the whole item
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            if mode == "move":
+                shutil.move(str(p), str(target))
+                done.append((p, target))
+            else:
+                _files, sk = _copy_tree_skip_links(p, target)
+                skipped += sk
+                done.append((p, target))
+    except OSError as ex:
+        # Roll back what this batch created / move back what moved.
+        for p, target in reversed(done):
+            try:
+                if mode == "move" and not p.exists():
+                    shutil.move(str(target), str(p))
+                elif mode == "copy":
+                    if target.is_dir() and not target.is_symlink():
+                        shutil.rmtree(target)
+                    else:
+                        target.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return {"ok": False,
+                "error": f"{'Move' if mode == 'move' else 'Copy'} failed: {ex}. "
+                         "Items from this batch were put back where possible; "
+                         "a confirmed replaced item cannot be restored."}
+    verb = "Moved" if mode == "move" else "Copied"
+    note = f" ({skipped} symlink/special item(s) skipped)" if skipped else ""
+    return {"ok": True, "mode": mode, "dest": str(dest_dir),
+            "items": [str(t) for _p, t in plan], "skipped": skipped,
+            "message": f"{verb} {len(plan)} item(s) to {dest_dir}{note}."}
+
+def duplicate_files(raw_paths):
+    """Duplicate each item beside itself as 'name copy' (unique)."""
+    items, err = _checked_items(raw_paths)
+    if err:
+        return {"ok": False, "error": err}
+    made, skipped = [], 0
+    try:
+        for p in items:
+            if p.is_dir():
+                stem, suffix = p.name, ""
+            elif _archive_kind(p.name):
+                stem = _archive_stem(p.name)
+                suffix = p.name[len(stem):]
+            else:
+                stem, suffix = p.stem or p.name, p.suffix
+            target = _unique_path(p.parent, stem + " copy", suffix)
+            if target.name == stem + " copy" + suffix:
+                pass
+            else:  # 'name copy (2)' reads better as 'name copy 2'
+                n = 2
+                while True:
+                    cand = p.parent / f"{stem} copy {n}{suffix}"
+                    if not (cand.exists() or cand.is_symlink()):
+                        target = cand; break
+                    n += 1
+            _files, sk = _copy_tree_skip_links(p, target)
+            skipped += sk
+            made.append(target)
+    except OSError as ex:
+        for t in reversed(made):
+            try:
+                if t.is_dir() and not t.is_symlink():
+                    shutil.rmtree(t)
+                else:
+                    t.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return {"ok": False, "error": f"Duplicate failed: {ex}. Nothing was left behind."}
+    note = f" ({skipped} symlink/special item(s) skipped)" if skipped else ""
+    return {"ok": True, "items": [str(t) for t in made],
+            "message": "Duplicated " + ", ".join(t.name for t in made) + note + "."}
+
+def make_folder(raw_dir, raw_name):
+    parent = _safe_path(raw_dir)
+    if parent is None or not parent.is_dir():
+        return {"ok": False, "error": "Open a folder inside /srv, /mnt or /home first."}
+    name = _clean_child_name(raw_name)
+    if name is None:
+        return {"ok": False, "error": "Folder name cannot be empty or contain / or \\."}
+    target = parent / name
+    if target.exists() or target.is_symlink():
+        return {"ok": False, "conflict": True, "conflicts": [name],
+                "error": f"{name} already exists here. Nothing was changed."}
+    try:
+        target.mkdir()
+    except OSError as ex:
+        return {"ok": False, "error": str(ex)}
+    return {"ok": True, "path": str(target),
+            "message": f"Folder created: {name}"}
+
+def create_text_file(raw_dir, raw_name):
+    parent = _safe_path(raw_dir)
+    if parent is None or not parent.is_dir():
+        return {"ok": False, "error": "Open a folder inside /srv, /mnt or /home first."}
+    name = _clean_child_name(raw_name)
+    if name is None:
+        return {"ok": False, "error": "File name cannot be empty or contain / or \\."}
+    if "." not in name[1:]:
+        name += ".txt"
+    target = parent / name
+    try:
+        with open(target, "xb") as fh:  # never overwrite
+            fh.write(b"")
+    except FileExistsError:
+        return {"ok": False, "conflict": True, "conflicts": [name],
+                "error": f"{name} already exists here. Nothing was changed."}
+    except OSError as ex:
+        return {"ok": False, "error": str(ex)}
+    return {"ok": True, "path": str(target), "name": name,
+            "message": f"Text file created: {name}"}
+
+def rename_file(raw_path, raw_name):
+    items, err = _checked_items([raw_path])
+    if err:
+        return {"ok": False, "error": err}
+    p = items[0]
+    name = _clean_child_name(raw_name)
+    if name is None:
+        return {"ok": False, "error": "New name cannot be empty or contain / or \\."}
+    target = p.parent / name
+    if target == p:
+        return {"ok": True, "path": str(p), "message": f"Name unchanged: {name}"}
+    if target.exists() or target.is_symlink():
+        return {"ok": False, "conflict": True, "conflicts": [name],
+                "error": f"{name} already exists here — rename refused so nothing is overwritten."}
+    try:
+        p.rename(target)
+    except OSError as ex:
+        return {"ok": False, "error": str(ex)}
+    return {"ok": True, "path": str(target),
+            "message": f"Renamed to {name}"}
+
+def delete_files(raw_paths):
+    items, err = _checked_items(raw_paths)
+    if err:
+        return {"ok": False, "error": err}
+    try:
+        for p in items:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+    except OSError as ex:
+        return {"ok": False, "error": f"Delete failed: {ex}"}
+    return {"ok": True, "items": [str(p) for p in items],
+            "message": f"Deleted {len(items)} item(s)."}
+
+def file_properties(raw):
+    """Properties/details + permissions view for one file or folder."""
+    p = _safe_path(raw)
+    if p is None:
+        return {"ok": False, "error": "Path is outside the file manager roots (/srv, /mnt, /home)"}
+    if not (p.exists() or p.is_symlink()):
+        return {"ok": False, "error": f"Not found: {p.name}"}
+    try:
+        st = p.stat()
+    except OSError as ex:
+        return {"ok": False, "error": str(ex)}
+    is_dir = p.is_dir()
+    size, files, folders, truncated = st.st_size, 0, 0, False
+    if is_dir:
+        size = 0
+        for dirpath, dirnames, filenames in os.walk(p):
+            folders += len(dirnames)
+            for f in filenames:
+                files += 1
+                try:
+                    size += (Path(dirpath) / f).stat().st_size
+                except OSError:
+                    pass
+            if files > 200000:  # keep Properties responsive on huge trees
+                truncated = True
+                break
+    mode = stat.S_IMODE(st.st_mode)
+    def rwx(bits):
+        return {"read": bool(bits & 4), "write": bool(bits & 2),
+                "execute": bool(bits & 1),
+                "text": "".join(c if bits & b else "-"
+                                for c, b in (("r", 4), ("w", 2), ("x", 1)))}
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except (KeyError, OverflowError):
+        owner = str(st.st_uid)
+    try:
+        group = grp.getgrgid(st.st_gid).gr_name
+    except (KeyError, OverflowError):
+        group = str(st.st_gid)
+    import mimetypes as _mt
+    fmt_t = lambda ts: time.strftime("%Y-%m-%d %H:%M:%S",
+                                     time.localtime(ts))
+    props = {
+        "name": p.name or str(p), "path": str(p), "dir": is_dir,
+        "type": _file_type_label(p.name, is_dir),
+        "ext": p.suffix.lower().lstrip("."),
+        "mime": None if is_dir else _mt.guess_type(p.name)[0],
+        "hidden": _is_hidden_name(p.name),
+        "size": size, "size_text": fmt_bytes(size),
+        "files": files if is_dir else None,
+        "folders": folders if is_dir else None,
+        "truncated": truncated,
+        "created": fmt_t(st.st_ctime), "modified": fmt_t(st.st_mtime),
+        "accessed": fmt_t(st.st_atime),
+        "owner": owner, "group": group,
+        "permissions": {
+            "mode_octal": format(mode, "03o"),
+            "mode_text": ("d" if is_dir else "-")
+                         + rwx(mode >> 6)["text"] + rwx(mode >> 3)["text"]
+                         + rwx(mode)["text"],
+            "owner": rwx(mode >> 6), "group": rwx(mode >> 3),
+            "other": rwx(mode)}}
+    return {"ok": True, "properties": props,
+            "message": f"Properties: {props['name']}"}
+
+# --- share links: one file, expiring, revocable, token hashed ---
+SHARE_HOURS = (1, 24, 168)
+
+def _share_records(cfg):
+    recs = cfg.get("file_shares")
+    return recs if isinstance(recs, list) else []
+
+def _prune_shares(cfg):
+    now = time.time()
+    recs = [r for r in _share_records(cfg)
+            if isinstance(r, dict) and r.get("expires", 0) > now]
+    changed = len(recs) != len(_share_records(cfg))
+    cfg["file_shares"] = recs
+    return recs, changed
+
+def create_share_link(raw_path, hours=24, user=""):
+    if DEMO:
+        return {"ok": False, "error": "Share links are disabled in the demo."}
+    items, err = _checked_items([raw_path])
+    if err:
+        return {"ok": False, "error": err}
+    p = items[0]
+    if not p.is_file():
+        return {"ok": False,
+                "error": "Share links are for a single file. For a folder, "
+                         "compress it to ZIP first, or use Shares / KirraCloud."}
+    try:
+        hours = int(hours)
+    except (TypeError, ValueError):
+        hours = 24
+    if hours not in SHARE_HOURS:
+        hours = 24
+    cfg = config()
+    recs, _changed = _prune_shares(cfg)
+    if len(recs) >= 100:
+        return {"ok": False, "error": "Too many active share links (100) — revoke some first."}
+    token = secrets.token_urlsafe(32)
+    rec = {"id": secrets.token_hex(4),
+           "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+           "path": str(p), "name": p.name,
+           "created": int(time.time()),
+           "expires": int(time.time()) + hours * 3600,
+           "created_by": user or ""}
+    recs.append(rec)
+    cfg["file_shares"] = recs
+    save_json(CONFIG_PATH, cfg)
+    return {"ok": True, "id": rec["id"], "link": "/share/" + token,
+            "name": p.name, "expires": rec["expires"],
+            "expires_text": time.strftime(
+                "%Y-%m-%d %H:%M", time.localtime(rec["expires"])),
+            "message": f"Share link for {p.name} expires "
+                       f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(rec['expires']))}. "
+                       "Anyone with the link can download this one file until then."}
+
+def list_share_links():
+    cfg = config()
+    recs, changed = _prune_shares(cfg)
+    if changed and not DEMO:
+        save_json(CONFIG_PATH, cfg)
+    return {"ok": True, "links": [
+        {"id": r.get("id", ""), "name": r.get("name", ""),
+         "path": r.get("path", ""), "created_by": r.get("created_by", ""),
+         "expires_text": time.strftime(
+             "%Y-%m-%d %H:%M", time.localtime(r.get("expires", 0)))}
+        for r in recs]}
+
+def revoke_share_link(link_id):
+    cfg = config()
+    recs, _changed = _prune_shares(cfg)
+    keep = [r for r in recs if r.get("id") != (link_id or "")]
+    if len(keep) == len(recs):
+        return {"ok": False, "error": "That share link is already gone or expired."}
+    cfg["file_shares"] = keep
+    if not DEMO:
+        save_json(CONFIG_PATH, cfg)
+    return {"ok": True, "message": "Share link revoked — it no longer works."}
+
+def resolve_share_link(token):
+    """Token -> safe file Path, or None (unknown/expired/moved)."""
+    if not token or len(token) > 200:
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    cfg = config()
+    recs, changed = _prune_shares(cfg)
+    if changed and not DEMO:
+        save_json(CONFIG_PATH, cfg)
+    for r in recs:
+        if hmac.compare_digest(r.get("token_hash", ""), digest):
+            p = _safe_path(r.get("path", ""))
+            return p if p is not None and p.is_file() else None
+    return None
 
 # --- File Manager compress / extract (Rasel, 26 Dec 2026) ---
 # Stdlib zipfile/tarfile only, so it works on 32-bit NAS-only too.
@@ -6012,21 +6493,48 @@ def extract_archive(raw_path, mode="folder"):
             "message": f"📦 Extracted {files} file(s) from {archive.name} "
                        f"to {where}. Archive kept."}
 
-def file_action(form):
+def _form_paths(form):
+    try:
+        paths = json.loads(form.get("paths", ["[]"])[0])
+    except ValueError:
+        paths = []
+    if isinstance(paths, list) and paths:
+        return [str(x) for x in paths]
+    single = form.get("path", [""])[0]
+    return [single] if single else []
+
+def file_action(form, user=""):
     action = form.get("action", [""])[0]
     path = _safe_path(form.get("path", [""])[0])
-    if path is None:
+    if path is None and action not in ("share-list", "share-revoke"):
         return {"ok": False, "error": "Path is outside the file manager roots"}
     if DEMO:
+        if action == "properties":
+            return {"ok": True, "message": "Properties (demo)",
+                    "properties": {
+                        "name": path.name or "demo", "path": str(path),
+                        "dir": False, "type": "Demo file", "ext": "",
+                        "mime": None, "hidden": False, "size": 1234,
+                        "size_text": "1.2 KB", "files": None,
+                        "folders": None, "truncated": False,
+                        "created": "2026-12-23 21:00:00",
+                        "modified": "2026-12-23 21:00:00",
+                        "accessed": "2026-12-23 21:00:00",
+                        "owner": "demo", "group": "demo",
+                        "permissions": {
+                            "mode_octal": "644", "mode_text": "-rw-r--r--",
+                            "owner": {"read": True, "write": True,
+                                      "execute": False, "text": "rw-"},
+                            "group": {"read": True, "write": False,
+                                      "execute": False, "text": "r--"},
+                            "other": {"read": True, "write": False,
+                                      "execute": False, "text": "r--"}}}}
+        if action == "share-list":
+            return {"ok": True, "links": []}
         return {"ok": True, "message": f"DEMO simulated: {action} {path}"}
+    overwrite = form.get("overwrite", [""])[0] in ("1", "true", "on")
     if action == "compress":
-        try:
-            paths = json.loads(form.get("paths", ["[]"])[0])
-        except ValueError:
-            paths = []
-        if not isinstance(paths, list):
-            paths = []
-        result = compress_files([str(x) for x in paths],
+        result = compress_files(_form_paths(form),
                                 form.get("name", [""])[0],
                                 form.get("format", ["zip"])[0])
         if result.get("ok"):
@@ -6037,25 +6545,58 @@ def file_action(form):
         if result.get("ok"):
             audit("file.extract", f"{path} -> {result['dest']}")
         return result
-    try:
-        if action == "mkdir":
-            (path / form.get("name", [""])[0].strip()).mkdir()
-            return {"ok": True, "message": "Folder created"}
-        if action == "rename":
-            target = _safe_path(str(path.parent / form.get("name", [""])[0].strip()))
-            if target is None:
-                return {"ok": False, "error": "Invalid new name"}
-            path.rename(target)
-            return {"ok": True, "message": f"Renamed to {target.name}"}
-        if action == "delete":
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
-            audit("file.delete", str(path))
-            return {"ok": True, "message": f"Deleted {path}"}
-    except OSError as ex:
-        return {"ok": False, "error": str(ex)}
+    if action in ("copy", "move"):
+        result = transfer_files(_form_paths(form),
+                                form.get("dest", [""])[0],
+                                mode=action, overwrite=overwrite)
+        if result.get("ok"):
+            audit(f"file.{action}",
+                  "; ".join(_form_paths(form)) + " -> " + result["dest"]
+                  + (" (confirmed overwrite)" if overwrite else ""))
+        return result
+    if action == "duplicate":
+        result = duplicate_files(_form_paths(form))
+        if result.get("ok"):
+            audit("file.duplicate", "; ".join(result["items"]))
+        return result
+    if action == "mkdir":
+        result = make_folder(str(path), form.get("name", [""])[0])
+        if result.get("ok"):
+            audit("file.mkdir", result["path"])
+        return result
+    if action in ("new-text", "create-text"):
+        result = create_text_file(str(path), form.get("name", [""])[0])
+        if result.get("ok"):
+            audit("file.new-text", result["path"])
+        return result
+    if action == "rename":
+        result = rename_file(str(path), form.get("name", [""])[0])
+        if result.get("ok"):
+            audit("file.rename", f"{path} -> {result['path']}")
+        return result
+    if action == "delete":
+        result = delete_files(_form_paths(form))
+        if result.get("ok"):
+            for item in result["items"]:
+                audit("file.delete", item)
+        return result
+    if action == "properties":
+        return file_properties(str(path))
+    if action == "share-create":
+        result = create_share_link(str(path),
+                                   form.get("hours", ["24"])[0],
+                                   user=user)
+        if result.get("ok"):
+            audit("file.share.create",
+                  f"{path} expires {result['expires_text']} by {user}")
+        return result
+    if action == "share-list":
+        return list_share_links()
+    if action == "share-revoke":
+        result = revoke_share_link(form.get("id", [""])[0])
+        if result.get("ok"):
+            audit("file.share.revoke", form.get("id", [""])[0])
+        return result
     return {"ok": False, "error": "unknown action"}
 
 # --- KirraOffice: open documents from File Manager (Rasel, 25 Dec 2026) ---
@@ -7016,6 +7557,102 @@ def audit(action,detail=""):
     if DEMO: return
     cfg=config(); cfg.setdefault("audit",[]).append({"t":time.strftime("%Y-%m-%d %H:%M:%S"),"action":action,"detail":detail})
     cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
+
+# --- Settings > Integration: Windows agent tokens (Rasel, 30 Dec 2026) ---
+# Scoped, revocable tokens so the Windows Backup app and the KirraWatch
+# Windows app connect to KirraNAS without an admin password ever being
+# shared or stored in the Windows app. Same structure for both:
+#   kirrabackup-windows (kba_...) -> KirraBackup & Sync
+#   kirrawatch-windows  (kwa_...) -> KirraWatch
+# A token for one scope never authenticates the other. Plaintext is
+# shown once at creation; only its sha256 hash is stored (0600).
+# Concept, idea and project management — Rasel Mahmud (founder).
+# Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com
+_AGENT_TOKENS_MOD = None
+_AGENT_TOKEN_STORE = None
+def _agent_tokens_module():
+    global _AGENT_TOKENS_MOD
+    if _AGENT_TOKENS_MOD is not None:
+        return _AGENT_TOKENS_MOD
+    import importlib.util as _ilu
+    for base in (EMBEDDED_APPS_DIR, APPS_DIR):
+        f = base / "kirrabackup" / "agent_tokens.py"
+        if f.exists():
+            spec = _ilu.spec_from_file_location("kirra_agent_tokens", f)
+            mod = _ilu.module_from_spec(spec); spec.loader.exec_module(mod)
+            _AGENT_TOKENS_MOD = mod
+            return mod
+    raise FileNotFoundError("apps/kirrabackup/agent_tokens.py is missing "
+                             "from this KirraNAS install — update/reinstall KirraNAS.")
+def agent_token_store():
+    """One store per portal process (rate-limit state lives in it).
+    Tokens live with the KirraBackup app data under /srv/kirra-apps
+    (APPS_DIR/kirrabackup/data), so keep-data uninstall preserves them
+    and remove-data uninstall deletes them with the app folder."""
+    global _AGENT_TOKEN_STORE
+    if _AGENT_TOKEN_STORE is not None:
+        return _AGENT_TOKEN_STORE
+    env = os.environ.get("KIRRANAS_AGENT_TOKENS_PATH")
+    if env:
+        path = env
+    elif DEMO:
+        path = str(Path(tempfile.gettempdir()) / "kirranas-demo-agent-tokens.json")
+    else:
+        path = str(APPS_DIR / "kirrabackup" / "data" / "agent-tokens.json")
+    def _audit(event, detail):
+        audit(event, json.dumps(detail, sort_keys=True))
+    _AGENT_TOKEN_STORE = _agent_tokens_module().AgentTokenStore(path, audit=_audit)
+    return _AGENT_TOKEN_STORE
+def integration_tokens_action(form, role="user", username=""):
+    """Admin-only create/list/revoke for Settings > Integration.
+    Returns a JSON dict; "_status" carries the HTTP status for the route."""
+    if not DEMO and role != "admin":
+        return {"ok": False, "error": "Integration tokens are admin only", "_status": 403}
+    act = (form.get("action") or ["list"])[0]
+    try:
+        store = agent_token_store()
+        types = _agent_tokens_module().AGENT_TYPES
+        if act == "list":
+            return {"ok": True, "tokens": store.list(),
+                    "agent_types": [{"id": k, "label": v} for k, v in types.items()]}
+        if act == "create":
+            name = (form.get("name") or [""])[0].strip()[:80]
+            agent_type = (form.get("agent_type") or [""])[0].strip()
+            rec, token = store.create(name, agent_type,
+                                      canonical_username(username) or "admin")
+            return {"ok": True, "token": token, "record": rec,
+                    "message": "Token created. Copy it now — you will not see it again."}
+        if act == "revoke":
+            token_id = (form.get("id") or [""])[0].strip()
+            if not store.revoke(token_id, canonical_username(username) or "admin"):
+                return {"ok": False, "error": "Token not found or already revoked",
+                        "_status": 404}
+            return {"ok": True, "message": "Token revoked. That PC stops connecting immediately."}
+    except ValueError as ex:
+        return {"ok": False, "error": str(ex), "_status": 400}
+    except Exception as ex:
+        return {"ok": False, "error": f"Integration tokens unavailable: {ex}",
+                "_status": 500}
+    return {"ok": False, "error": "Unknown action", "_status": 400}
+def integration_agent_checkin(token, agent_type, source="unknown",
+                              hostname="", version=""):
+    """POST /api/integration/agent/checkin — Bearer-token check-in for
+    the Windows Backup / KirraWatch Windows agents. Generic failure:
+    no existence/scope leak. KirraNAS issues and validates both scopes
+    here; the KirraWatch app still needs its side of the hook before a
+    KirraWatch Windows agent can enrol end-to-end (flagged, not faked)."""
+    try:
+        rec = agent_token_store().authenticate(token or "", agent_type or "",
+                                               source or "unknown")
+    except Exception:
+        rec = None
+    if not rec:
+        return {"ok": False}, 401
+    audit("agent_token.checkin",
+          f"{rec['agent_type']} {rec['name']} host={str(hostname)[:80]} "
+          f"version={str(version)[:40]}")
+    return {"ok": True, "agent_type": rec["agent_type"], "name": rec["name"],
+            "id": rec["id"]}, 200
 def bundle_compose(bundle_id):
     if bundle_id=="kirraoffice":
         # KirraOffice standalone: OnlyOffice document server ONLY, for
@@ -7302,14 +7939,29 @@ def bundle_compose(bundle_id):
                "kirrawatch":(8767,"","--config /opt/kirrawatch-data/config.json --port 8767")}[bundle_id]
         _port,_pkgs,_args=_spec
         _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
+        _env='["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch" else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]'
+        # KirraBackup & Sync drop-in structure (30 Dec 2026): the app
+        # folder carries agent_tokens.py / migration.py / manifest.json
+        # beside app.py, so a finalised KirraBackup build drops in by
+        # replacing apps/kirrabackup/ without changing install wiring.
+        # Data (jobs/settings/tokens) stays in ./data under
+        # /srv/kirra-apps/kirrabackup, preserved across updates.
+        _vols=(f'"./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro",'
+               f'"./agent_tokens.py:/opt/{bundle_id}/agent_tokens.py:ro",'
+               f'"./migration.py:/opt/{bundle_id}/migration.py:ro",'
+               f'"./manifest.json:/opt/{bundle_id}/manifest.json:ro",'
+               '"/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"'
+               if bundle_id=="kirrabackup" else
+               f'"./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro","/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"')
         _install=(f"command -v {_pkgs.split()[0]} >/dev/null || "
                   f"(apt-get update -qq && apt-get install -y -qq {_pkgs}) || true; "
                   if _pkgs else "")
         return f"""services:
   {bundle_id}:
     image: python:3.12-slim
-{_extra}    environment: ["KIRRAENCODE_HOME=/opt/kirraencode-data"]
-    volumes: ["./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro","/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"]
+{_extra}    environment: {_env}
+    volumes: [{_vols}]
+
     command: ["sh","-c","{_install}exec python3 /opt/{bundle_id}/app.py {_args}"]
     restart: unless-stopped
 """
@@ -7355,7 +8007,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
-{"id":"kirrabackup","name":"KirraBackup","port":8766,"description":"Scheduled rclone backup (incremental/full/mirror) with Immich preset and restore; pools, homes and mounts visible. Docker or native (rclone included); open via gatekeeper, HTTPS on 8478. The in-portal KirraBackup & Sync module stays too."},
+{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
 {"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
@@ -7712,7 +8364,7 @@ def gate_app(app_id):
     port,scheme=app_https_endpoint(a)
     return {"id":app_id,"name":a["name"],"port":port,"scheme":scheme,
             "backend_port":a["port"],
-            "builtin":bool(a.get("builtin")),
+            "builtin":bool(a.get("builtin")),"custom":bool(a.get("custom")),
             "logo":a.get("logo_url",""),
             "icon":app_icon_name(app_id,a["name"],a.get("category","")),
             "icon_svg":app_icon_svg(app_id,a["name"],a.get("category",""),44),
@@ -7730,6 +8382,231 @@ def gate_url(app, host, go, username=""):
             from urllib.parse import quote as _q
             path="/#/sso?identifier="+_q(username+"@kirranas.local")
     return f"{app['scheme']}://{host}:{app['port']}{path}"
+
+# --- Per-installed-app access control (Rasel, 30 Dec 2026) ---
+# Admin allow/deny per KirraNAS user, per installed app, enforced at
+# the Gatekeeper (Continue with KirraNAS) and at OIDC authorize/token
+# so a denied user is never provisioned in the app. Default preserved:
+# no ACL set = every KirraNAS user allowed, exactly as before. Once an
+# admin sets entries: explicit deny wins; if any allow entries exist
+# only those users (plus admins, always allowed) may use KirraNAS SSO
+# for that app; deny-only lists leave everyone else allowed. Usernames
+# are canonical (case-insensitive, 28 Dec rule). The app's own
+# username/login (setup wizard account) is separate and managed inside
+# the app — this ACL governs KirraNAS SSO identity only.
+# Credit: concept, idea and project management — Rasel Mahmud;
+# developers Ashi + Arizrah. Contact KirraSyncAU@gmail.com only.
+APP_OWN_LOGIN={
+ "kirrawatch":("/login","First time? KirraWatch's own setup wizard (/setup) creates its own admin username/password — use that here if you do not use KirraNAS SSO."),
+ "kirraphotos-app":("/login","First time without SSO? KirraPhotos' own login/setup creates its own account."),
+ "kirraphotos":("/library/login","Use the app's own account (first login admin — change it in the app)."),
+ "photoprism":("/library/login","Use the app's own account (first login admin — change it in the app)."),
+ "kirraplay":("/","Own login/setup wizard inside the app if you do not use KirraNAS SSO."),
+ "kirramedia":("/","Own login/setup wizard inside the app if you do not use KirraNAS SSO."),
+ "kirracast":("/","Own login/setup wizard inside the app if you do not use KirraNAS SSO."),
+ "kirraplaysuite":("/","Own login/setup wizard inside the app if you do not use KirraNAS SSO."),
+ "kirranvr":("/","Own login/setup wizard inside the app if you do not use KirraNAS SSO."),
+}
+APP_LOGIN_PATHS.update({k:v[0] for k,v in APP_OWN_LOGIN.items()})
+
+def _app_access_keys(app_id):
+    """Config keys that mean this app (bundle id + OIDC alias twins)."""
+    keys={app_id}
+    alias=OIDC_CLIENT_ALIASES.get(app_id)
+    if alias: keys.add(alias)
+    keys|={b for b,k in OIDC_CLIENT_ALIASES.items() if k==app_id}
+    return keys
+
+def app_access_users(app_id, cfg=None):
+    """Merged {canonical_username: 'allow'|'deny'} for an app.
+    Case variants merge most-restrictive (deny wins)."""
+    cfg=config() if cfg is None else cfg
+    store=(cfg or {}).get("app_access") or {}
+    out={}
+    for key in _app_access_keys(app_id):
+        entry=store.get(key) or {}
+        users=entry.get("users") if isinstance(entry,dict) else None
+        for name,mode in (users or {}).items():
+            if mode not in ("allow","deny"): continue
+            canon=canonical_username(name,cfg)
+            if out.get(canon)!="deny": out[canon]=mode
+    return out
+
+def _is_app_admin(username, role="", cfg=None):
+    if role=="admin": return True
+    cfg=config() if cfg is None else cfg
+    key=_username_key(username)
+    if not key: return False
+    admin=(cfg or {}).get("admin") or {}
+    if admin.get("username") and admin["username"].casefold()==key:
+        return True
+    return any((u.get("name") or "").casefold()==key
+               and u.get("role")=="admin"
+               for u in (cfg or {}).get("users",[]))
+
+def app_access_allowed(app_id, username, role="", cfg=None):
+    """(allowed, reason) for a KirraNAS user opening an app via SSO.
+    Admins always allowed; no ACL set = default allow (unchanged)."""
+    cfg=config() if cfg is None else cfg
+    canon=canonical_username(username,cfg)
+    if _is_app_admin(canon,role,cfg):
+        return True,"admin"
+    users=app_access_users(app_id,cfg)
+    if not users:
+        return True,"default"
+    mode=None
+    for name,m in users.items():
+        if name.casefold()==canon.casefold(): mode=m; break
+    if mode=="deny":
+        return False,"denied"
+    if mode=="allow":
+        return True,"allowed"
+    if "allow" in users.values():
+        return False,"not-allowed"
+    return True,"default"
+
+def app_id_for_oidc_client(client_id):
+    if not client_id or not client_id.startswith("kirranas-"):
+        return ""
+    key=client_id[len("kirranas-"):]
+    # Prefer the bundle id the admin sees (nextcloud -> KirraCloud).
+    for bundle,alias in OIDC_CLIENT_ALIASES.items():
+        if alias==key: return bundle
+    return key
+
+def _app_access_picker_users(cfg=None):
+    """Browse/select list: host + portal users, canonical, with role."""
+    cfg=config() if cfg is None else cfg
+    seen={}
+    try:
+        for u in list_users():
+            if u["name"].casefold() in RESERVED_USERS: continue
+            seen[u["name"].casefold()]={"name":u["name"],
+                "role":u.get("role","user")}
+    except Exception: pass
+    admin=(cfg or {}).get("admin") or {}
+    if admin.get("username"):
+        seen.setdefault(admin["username"].casefold(),
+            {"name":admin["username"],"role":"admin"})
+    for u in (cfg or {}).get("users",[]):
+        if u.get("name"):
+            seen.setdefault(u["name"].casefold(),
+                {"name":u["name"],"role":u.get("role","user")})
+    return sorted(seen.values(),key=lambda u:u["name"].casefold())
+
+def app_access_data(app_id, role=""):
+    """Admin view: picker users + current allow/deny per user."""
+    if not DEMO and role!="admin":
+        return {"ok":False,"error":"App access is admin only — ask a KirraNAS admin to change who can open this app."}
+    app=gate_app(app_id)
+    if not app:
+        return {"ok":False,"error":"unknown app"}
+    users=app_access_users(app_id)
+    picker=[]
+    for u in _app_access_picker_users():
+        mode=next((m for n,m in users.items()
+                   if n.casefold()==u["name"].casefold()),"default")
+        picker.append({**u,"access":mode,
+                       "admin":_is_app_admin(u["name"],u["role"])})
+    return {"ok":True,"app_id":app_id,"app_name":app["name"],
+            "users":picker,"acl_set":bool(users),
+            "note":("No access list set — every KirraNAS user can open "
+                    "this app (default)." if not users else
+                    "Access list set. Admins always allowed. If anyone "
+                    "is set to Allow, only Allow users (plus admins) "
+                    "can use KirraNAS SSO for this app.")}
+
+def set_app_access(app_id, form, actor="", role=""):
+    """Save admin allow/deny choices. Form: access_<username>=
+    allow|deny|default per picked user; clear=1 removes the ACL
+    (back to default allow for everyone)."""
+    if not DEMO and role!="admin":
+        return {"ok":False,"error":"App access is admin only."}
+    app=gate_app(app_id)
+    if not app:
+        return {"ok":False,"error":"unknown app"}
+    if DEMO:
+        return {"ok":True,"message":"Demo mode: app access not saved."}
+    known={u["name"].casefold():u["name"]
+           for u in _app_access_picker_users()}
+    users={}
+    if form.get("clear",[""])[0]!="1":
+        for field,vals in form.items():
+            if not field.startswith("access_"): continue
+            typed=field[len("access_"):]
+            mode=(vals or ["default"])[0]
+            if mode not in ("allow","deny","default"):
+                return {"ok":False,"error":f"access for {typed} must be allow, deny or default"}
+            if mode=="default": continue
+            canon=known.get(typed.casefold())
+            if not canon:
+                return {"ok":False,"error":f"user '{typed}' not found — pick from the user list"}
+            users[canonical_username(canon)]=mode
+    cfg=config()
+    store=cfg.setdefault("app_access",{})
+    for key in _app_access_keys(app_id):
+        store.pop(key,None)
+    if users:
+        store[app_id]={"users":users}
+    if not store:
+        cfg.pop("app_access",None)
+    save_json(CONFIG_PATH,cfg)
+    summary=", ".join(f"{n}={m}" for n,m in sorted(users.items())) \
+        or "cleared (default allow)"
+    audit("app_access.update",
+          f"{canonical_username(actor)} {app_id}: {summary}")
+    return {"ok":True,"app_id":app_id,"users":users,
+            "message":(f"{app['name']} access saved: {summary}. "
+                       "Admins always allowed."
+                       if users else
+                       f"{app['name']} access cleared — every KirraNAS "
+                       "user can open it again (default).")}
+
+def app_probe(app, timeout=1.5):
+    """Is the app backend answering? GET only (HEAD 501s on some
+    Kirra apps), /health then /login then /; a redirect to the app
+    login/setup or 401/403 means UP (KirraWatch /health -> /login),
+    not down. Only proxied HTTP backends are probed; already-HTTPS
+    apps return ok=None (unknown, open top-level as before)."""
+    if app.get("builtin"):
+        return {"ok":True,"detail":"built-in"}
+    if app["id"] not in HTTPS_PROXY_PORTS and not app.get("custom"):
+        return {"ok":None,"detail":"not probed (direct HTTPS app)"}
+    import http.client as _hc
+    port=int(app.get("backend_port") or app["port"])
+    last=""
+    for path in ("/health","/login","/"):
+        try:
+            conn=_hc.HTTPConnection("127.0.0.1",port,timeout=timeout)
+            conn.request("GET",path,headers={"Host":f"127.0.0.1:{port}",
+                                            "User-Agent":"KirraNAS-probe"})
+            resp=conn.getresponse(); resp.read(512); conn.close()
+            if resp.status in (200,301,302,303,307,308,401,403):
+                loc=resp.getheader("Location") or ""
+                return {"ok":True,"status":resp.status,"path":path,
+                        "detail":f"{path} -> {resp.status}"
+                                 + (f" {loc}" if loc else "")}
+            last=f"{path} -> {resp.status}"
+        except Exception as ex:
+            last=f"{path}: {type(ex).__name__}"
+    return {"ok":False,"detail":last or "no answer"}
+
+def app_access_denied_html(app_name, username):
+    e=html.escape
+    return f"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>{e(app_name)} — access not allowed</title><link rel=icon href=/icon.webp>
+<style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;min-height:100vh;margin:0}}
+.card{{background:#241a45;padding:32px 28px;border-radius:18px;max-width:440px;width:92%;text-align:center;box-shadow:0 18px 50px #0008}}
+h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-height:1.5}}
+.btn{{display:block;margin:14px 0 4px;padding:14px;border-radius:10px;font-weight:800;font-size:16px;text-decoration:none;background:#e8b64c;color:#241a45}}</style></head><body>
+<div class=card><h1>{e(app_name)}</h1>
+<p>⛔ <b>Access not allowed.</b><br>Your KirraNAS account
+({e(username)}) is not allowed to open {e(app_name)} with KirraNAS
+sign-in. No account was created in the app. Ask a KirraNAS admin to
+allow you in Installed Apps → {e(app_name)} → Access.</p>
+<a class="btn" href="/">Back to KirraNAS desktop</a>
+</div></body></html>"""
 
 # --- PikiStudio built-in app (v0.5.0 editor, KirraNAS 0.3.3) ---
 # Concept and creation: Arib Mahmud. The editor is a static web app
@@ -8668,12 +9545,12 @@ NATIVE_SPECS={
    "exec":"/usr/bin/python3 /opt/kirraencode/app.py --port 8765 --home {home}","env":{"KIRRAENCODE_HOME":"{home}"}},
  "kirrabackup":{"port":8766,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3 rclone openssh-client",
-   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py)",
+   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
    "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{}},
  "kirrawatch":{"port":8767,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3",
    "script":"mkdir -p /opt/kirrawatch && (cp /opt/kirranas/apps/kirrawatch/app.py /opt/kirrawatch/app.py 2>/dev/null || cp apps/kirrawatch/app.py /opt/kirrawatch/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraWatch/main/app.py -o /opt/kirrawatch/app.py)",
-   "exec":"/usr/bin/python3 /opt/kirrawatch/app.py --config {home}/config.json --port 8767","env":{}},
+   "exec":"/usr/bin/python3 /opt/kirrawatch/app.py --config {home}/config.json --port 8767","env":{"KIRRAWATCH_TRUSTED_PROXIES":"127.0.0.1,::1"}},
 }
 for _bid,(_mode,_port,_https) in KIRRAPLAY_APPS.items():
     if _bid not in NATIVE_SPECS:
@@ -8973,6 +9850,13 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
             return {"ok":False,"error":f"{bundle_id} app files are missing from this KirraNAS install (apps/{bundle_id}/app.py). Update/reinstall KirraNAS, then try again."}
         if _shipped.resolve() != (folder/"app.py").resolve():
             shutil.copy2(_shipped,folder/"app.py")
+        if bundle_id=="kirrabackup":
+            # Drop-in modules mounted by the compose file; data/ (jobs,
+            # settings, agent tokens) is never touched here.
+            for _extra_file in ("agent_tokens.py","migration.py","manifest.json"):
+                _src_file=EMBEDDED_APPS_DIR/bundle_id/_extra_file
+                if _src_file.exists() and _src_file.resolve() != (folder/_extra_file).resolve():
+                    shutil.copy2(_src_file,folder/_extra_file)
     if bundle_id=="kirraphotos-app":
         # Compose mounts ./app.py (shipped inside KirraNAS); if an older
         # install folder lost it, restore from the shipped copy so the
@@ -10749,6 +11633,7 @@ def page(username="admin"):
             if _cm['native']=="available" and rec.get("mode")!="native":
                 btn += f"<button class=ghost title='Switch to native OS install (systemd, no Docker); data kept' onclick=\"act('{a['id']}','install','native')\">🖥️ Install native (OS)</button>"
             btn += f"<button class=ghost title='Uninstall (admin): keep data, or completely remove data' onclick=\"uninstallApp('{a['id']}')\">🗑️ Uninstall</button>"
+            btn += f"<button class=ghost title='Admin: allow/deny KirraNAS users for this app (SSO)' onclick=\"appAccess('{a['id']}')\">🔐 Access</button>"
         else:
             btn = f"<button onclick=\"act('{a['id']}','install','docker')\">🐳 Install Docker</button>"
             if _cm['native']=="available":
@@ -10832,7 +11717,8 @@ def page(username="admin"):
             f"<p class=desc>{b['description']}</p>"
             f"<p class=muted>{'🟢 Installed (built into KirraNAS) · opens behind your KirraNAS login — no separate account. Import media from pools/shares/home; save projects and exports back to the NAS.' if _inst else '⚠ App files missing — update/reinstall KirraNAS.'}</p>"
             f"<div class=btnrow><button onclick=\"window.open('/gate/{b['id']}','_blank')\">Open PikiStudio ↗</button>"
-            f"<button class=ghost onclick=\"bundle('{b['id']}','builtin')\">Install (zero setup)</button></div></div>")
+            f"<button class=ghost onclick=\"bundle('{b['id']}','builtin')\">Install (zero setup)</button>"
+            f"<button class=ghost title='Admin: allow/deny KirraNAS users for this app' onclick=\"appAccess('{b['id']}')\">🔐 Access</button></div></div>")
         scan=("<button class=ghost title='Run PhotoPrism index over pools + home folders' "
               "onclick=\"scanPhotos()\">🔍 Scan / Index photos</button>"
               "<p class=muted>📁 Where photos go: a pool folder (<code>/srv/&lt;pool&gt;/…</code>) "
@@ -10859,6 +11745,7 @@ def page(username="admin"):
             _run=_run and _inst
         _icon,_status,_dot=app_status_icon(_inst,_run)
         _uninstall_btn=(f"<button class=ghost title='Uninstall (admin): keep data, or completely remove data' onclick=\"uninstallApp('{b['id']}')\">🗑️ Uninstall</button>"
+                        f"<button class=ghost title='Admin: allow/deny KirraNAS users for this app (SSO)' onclick=\"appAccess('{b['id']}')\">🔐 Access</button>"
                         if _inst else "")
         return (f"<div class=appcard bundle><div class=apphead><div class=appicon style='background:#e8b64c;color:#241a45'>{app_icon_svg(b['id'],b['name'],size=24)}</div>"
         f"<div><h3>{b['name']}</h3><p class=muted>{_badge} · Zero-config bundle · Port {b['port']}</p></div>"
@@ -10963,7 +11850,7 @@ form.inline{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:12
 .desc{min-height:42px;color:#e4dcff}.appicon{position:relative;overflow:hidden}.applogo{position:absolute;inset:7px;width:32px;height:32px;object-fit:contain;background:rgba(255,255,255,.92);border-radius:8px;padding:3px}.sitelink{color:#e8b64c;font-size:13px;font-weight:650;text-decoration:none;align-self:center}canvas.graph{width:100%;height:90px;display:block}canvas.donut{width:110px;height:110px;display:block;margin:auto}.btnrow{display:flex;gap:8px;flex-wrap:wrap}
 .dot{margin-left:auto;width:11px;height:11px;border-radius:50%}.dot.on{background:#2ee66b}.dot.mid{background:#e8b64c}.dot.off{background:#6f6395}
 pre{white-space:pre-wrap;background:rgba(8,4,20,.8);padding:12px;border-radius:10px;max-height:320px;overflow:auto}
-#toast{position:fixed;right:16px;bottom:64px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
+#toast{position:fixed;right:16px;bottom:132px;z-index:900;max-width:480px;background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:14px;padding:14px;display:none;white-space:pre-wrap}
 @media(max-width:760px){
 body{--dockw:80px}body.menu-max{--dockw:80px}body.menu-hidden{--dockw:4px}
 #dock{left:6px;top:52px;bottom:58px;width:68px;max-height:calc(100dvh - 110px);border-radius:16px}
@@ -10982,6 +11869,25 @@ table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
 #toast{left:10px;right:10px;max-width:none}
 }
 @media(max-width:430px){.widgets{grid-template-columns:1fr}.widget[style]{grid-column:span 1!important}}
+/* Kirra menu/navigation SOP (Rasel, 30 Dec 2026): floating bottom-right
+   dock — Menu / Action [count] / Top — over the existing grouped menu. */
+#homeBtn{display:flex;align-items:center;gap:10px;background:none;border:0;color:#fff;padding:4px 6px;border-radius:10px;cursor:pointer}
+#kirraDock{position:fixed;right:14px;bottom:62px;z-index:640;display:flex;gap:6px;padding:6px;
+background:rgba(18,8,38,.88);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.18);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+#kirraDock button{background:rgba(255,255,255,.1);color:#f6f2ff;border:1px solid rgba(255,255,255,.16);border-radius:11px;padding:8px 12px;font-size:13.5px;min-height:42px}
+#kirraDock button:hover,#kirraDock button[aria-expanded=true]{background:rgba(232,182,76,.28)}
+#kirraDock button:focus-visible,#actionPanel button:focus-visible,.dockbtn:focus-visible,.dockgrouphead:focus-visible,#homeBtn:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+.kdBadge{display:inline-block;min-width:20px;padding:1px 6px;border-radius:99px;background:#ef476f;color:#fff;font-size:12px;font-weight:800;text-align:center}
+.kdBadge.zero{background:rgba(255,255,255,.18);color:#b9aede}
+#actionPanel{position:fixed;right:14px;bottom:122px;z-index:639;width:min(380px,calc(100dvw - 28px));max-height:min(52dvh,480px);overflow:auto;
+background:rgba(16,8,36,.97);border:1px solid #e8b64c;border-radius:16px;padding:14px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+#actionPanel[hidden]{display:none}
+#actionPanel h2{margin:0 0 8px;font-size:17px}
+.actionItem{display:block;width:100%;text-align:left;background:rgba(239,71,111,.12);color:#f6f2ff;border:1px solid rgba(239,71,111,.45);border-radius:11px;padding:10px 12px;margin:0 0 8px;cursor:pointer}
+.actionItem:hover{background:rgba(239,71,111,.22)}
+.dockbtn .kdBadge{margin-left:6px}
+body:not(.menu-max) .dockbtn .kdBadge{margin:2px auto 0}
+@media(max-width:760px){#kirraDock{right:8px;bottom:58px}#kirraDock button{padding:8px 9px;font-size:13px}#actionPanel{right:8px;bottom:116px}}
 .wizgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .diskzone{min-height:90px;border:1px dashed #6b5ca5;border-radius:12px;padding:8px}
 .dropzone.dragover{border-color:#e8b64c;background:rgba(232,182,76,.12)}
@@ -11016,8 +11922,13 @@ details.raw pre{font-size:11.5px}
 .fmgrid.list .fmitem .ic{font-size:30px;flex:0 0 44px;text-align:center}
 .fmgrid.list .fmitem .nm{flex:1;font-size:14px}.fmgrid.list .fmitem .mt{white-space:nowrap}
 .fmviewbtn.active{background:#e8b64c;color:#241a45}
+.fmitem.hiddenitem{opacity:.62}.fmitem.hiddenitem .nm{font-style:italic}
+.fmtoolbar{gap:6px}.fmtoolbar button:disabled{opacity:.4;cursor:not-allowed}
+#fmSearch{min-width:170px}.fmprops{width:100%;border-collapse:collapse}
+.fmprops td{padding:6px 8px;border-bottom:1px solid #3a2a6a;vertical-align:top}
+.fmprops td:first-child{color:#b9aede;width:150px}
 .fmitem{border:1px solid #4a3a7a;border-radius:14px;padding:14px 8px;text-align:center;cursor:pointer;background:rgba(255,255,255,.03)}
-.fmitem:hover{border-color:#e8b64c}.fmitem{position:relative}.fmitem.sel{outline:2px solid #e8b64c;background:rgba(232,182,76,.12)}.fmitem .tick{position:absolute;top:6px;left:6px;width:20px;height:20px;accent-color:#e8b64c;cursor:pointer;z-index:2}.fmitem .dots{position:absolute;top:4px;right:4px;padding:2px 8px;z-index:2}.fmmenu{position:fixed;z-index:9999;background:#1d1433;border:1px solid #7c5cff;border-radius:12px;padding:6px;min-width:210px;box-shadow:0 12px 32px rgba(0,0,0,.55)}.fmmenu button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 10px;border-radius:8px;cursor:pointer}.fmmenu button:hover{background:rgba(124,92,255,.35)}.fmbottom{position:sticky;bottom:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1d1433;border:1px solid #e8b64c;border-radius:14px;padding:10px;margin-top:12px}.fmitem .ic{font-size:38px;display:block}
+.fmitem:hover{border-color:#e8b64c}.fmitem{position:relative}.fmitem.sel{outline:2px solid #e8b64c;background:rgba(232,182,76,.12)}.fmitem .tick{position:absolute;top:6px;left:6px;width:20px;height:20px;accent-color:#e8b64c;cursor:pointer;z-index:2}.fmitem .dots{position:absolute;top:4px;right:4px;padding:2px 8px;z-index:2}.fmmenu{position:fixed;z-index:9999;max-height:calc(100vh - 16px);overflow:auto;background:#1d1433;border:1px solid #7c5cff;border-radius:12px;padding:6px;min-width:210px;box-shadow:0 12px 32px rgba(0,0,0,.55)}.fmmenu button{display:block;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 10px;border-radius:8px;cursor:pointer}.fmmenu button:hover{background:rgba(124,92,255,.35)}.fmbottom{position:sticky;bottom:0;z-index:5;display:flex;gap:8px;flex-wrap:wrap;align-items:center;background:#1d1433;border:1px solid #e8b64c;border-radius:14px;padding:10px;margin-top:12px}.fmitem .ic{font-size:38px;display:block}
 .fmitem .nm{font-size:13px;word-break:break-all}.fmitem .mt{font-size:11px;color:#cbbcff}
 .fmitem .fmthumb{width:100%;height:86px;object-fit:cover;border-radius:10px;display:block;background:#170f2e;margin-bottom:6px}
 .fmitem .fmthumbwrap{position:relative;display:block}.fmitem .fmthumbwrap .play{position:absolute;right:6px;bottom:12px;background:rgba(10,5,26,.75);color:#fff;border-radius:999px;padding:1px 8px;font-size:12px}
@@ -11039,11 +11950,12 @@ details.raw pre{font-size:11.5px}
 .li-warn{border:1px solid #e8b64c;border-radius:12px;padding:12px;margin:12px 0;background:rgba(232,182,76,.08)}
 button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:not-allowed}
 </style></head><body>
-<div id=topbar><button id=menuBtn onclick="toggleMenu()" aria-label="Show or hide menu" title="Menu">☰</button><img src=/icon.webp><b>KirraNAS</b><span class="pill host">__HOST__</span>__DEMO____NASONLY____PRIV__
+<div id=topbar><button id=menuBtn onclick="toggleMenu()" aria-label="Show or hide menu" title="Menu">☰</button><button id=homeBtn onclick="showDesktop()" aria-label="KirraNAS home — Desktop" title="Home — Desktop"><img src=/icon.webp alt=""><b>KirraNAS</b></button><span class="pill host">__HOST__</span>__DEMO____NASONLY____PRIV__
 <span class=sp></span><span id=clock></span><button class="pill profile" style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
 <nav id=dock aria-label="KirraNAS menu">
-<div class=dockhead><span class=menutitle>Menu</span><button onclick="setMenu('min')" aria-label="Minimise menu to icons" title="Minimise menu (icons only)">—</button><button onclick="setMenu('max')" aria-label="Maximise menu with labels" title="Maximise menu (labels)">▢</button><button onclick="setMenu('hidden')" aria-label="Hide menu" title="Hide menu">✕</button></div>
-<div class=dockgroup data-group=system><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Kirra System group">🛠️ Kirra System <span class=chev>▾</span></button>
+<div class=dockhead><span class=menutitle>Menu</span><button onclick="setMenu('min');kdMenuTransient=false" aria-label="Minimise menu to icons" title="Minimise menu (icons only)">—</button><button onclick="setMenu('max');kdMenuTransient=false" aria-label="Maximise menu with labels" title="Maximise menu (labels)">▢</button><button onclick="setMenu('hidden')" aria-label="Hide menu" title="Hide menu">✕</button></div>
+<button class=dockbtn data-win=action onclick="openActionPanel(this)"><span class=ic>⚠</span>Action Needed<span class="kdBadge zero" id=dockActionBadge>0</span></button>
+<div class=dockgroup data-group=system><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Kirra System group">🛠️ Kirra System <span class=chev>▾</span></button>
 <button class=dockbtn data-win=desktop onclick="showDesktop()"><span class=ic>🖥️</span>Desktop</button>
 <button class=dockbtn data-win=system onclick="openModule('system','System Tools')"><span class=ic>🛠️</span>System Tools</button>
 <button class=dockbtn data-win=network onclick="openModule('network','Network')"><span class=ic>🌐</span>Network</button>
@@ -11055,20 +11967,20 @@ button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:n
 <button class=dockbtn data-win=shell onclick="openModule('shell','Shell',980,640)"><span class=ic>⌨️</span>Shell</button>
 <button class=dockbtn data-win=settings onclick="openModule('settings','Settings')"><span class=ic>⚙️</span>Settings</button>
 </div>
-<div class=dockgroup data-group=files><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Files and Sharing group">🗂️ Files &amp; Sharing <span class=chev>▾</span></button>
+<div class=dockgroup data-group=files><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Files and Sharing group">🗂️ Files &amp; Sharing <span class=chev>▾</span></button>
 <button class=dockbtn data-win=files onclick="openModule('files','File Manager',1200,800,true)"><span class=ic>🗂️</span>Files</button>
 <button class=dockbtn data-win=shares onclick="openModule('shares','Shares')"><span class=ic>📁</span>Shares</button>
 <button class=dockbtn data-win=users onclick="openModule('users','Users')"><span class=ic>👥</span>Users</button>
 <button class=dockbtn data-win=directory onclick="openModule('directory','Directory &amp; Domain (AD)',1100,760,true)"><span class=ic>🏢</span>Directory</button>
 </div>
-<div class=dockgroup data-group=apps><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Kirra Apps group">📦 Kirra Apps <span class=chev>▾</span></button>
+<div class=dockgroup data-group=apps><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Kirra Apps group">📦 Kirra Apps <span class=chev>▾</span></button>
 __STORE_DOCK__
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 <button class=dockbtn data-win=nvr onclick="openModule('nvr','KirraNVR — Cameras',1100,760,true)"><span class=ic>📹</span>KirraNVR</button>
 __DOCKER_DOCK__
 </div>
-<div class=dockgroup data-group=help><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-label="Toggle Help group">❓ Help <span class=chev>▾</span></button>
+<div class=dockgroup data-group=help><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Help group">❓ Help <span class=chev>▾</span></button>
 <button class=dockbtn data-win=help onclick="openModule('help','Help — How-to Guide',1100,760,true)"><span class=ic>❓</span>Help</button>
 </div>
 </nav>
@@ -11104,6 +12016,13 @@ __STORE_BTN__
 <table><tr><th>Time</th><th>Task</th><th>Status</th><th>Stage</th></tr><tbody id=jobRows></tbody></table></div>
 <div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span>
 <button id=tasklog title="Task log — click to expand" onclick="toggleJobPanel()">🧾 <span id=tasklogTxt>No tasks yet</span> <span id=tasklogArrow>▲</span></button></div>
+<section id=actionPanel hidden role=region aria-label="Action Needed"><h2>⚠ Action Needed</h2>
+<div id=actionList><p class=muted>Checking…</p></div>
+<p class=muted style="font-size:12px;margin:6px 0 0">Failed tasks that need your attention. Refreshes every 30 seconds.</p></section>
+<nav id=kirraDock aria-label="Quick actions">
+<button id=kdMenu aria-haspopup=true aria-expanded=false aria-controls=dock onclick="toggleKdMenu(this)" title="Menu">☰ Menu</button>
+<button id=kdAction aria-haspopup=true aria-expanded=false aria-controls=actionPanel onclick="toggleActionPanel(this)" title="Action Needed">⚠ Action <span class="kdBadge zero" id=kdBadge>0</span></button>
+<button id=kdTop onclick="kirraTop()" title="Back to top">↑ Top</button></nav>
 <div id=toast></div>
 
 <template id=tpl-storage>
@@ -11157,15 +12076,34 @@ __STORE_BTN__
 
 <template id=tpl-files>
 <h2>File Manager <button class=ghost title='Help: how this works' onclick="openHelp('files')">❓</button></h2>
-<p class=muted>Browse pools, mounts and home folders (/srv, /mnt, /home). Drag & drop files <b>or whole folders</b> anywhere in the grid to upload — folder structure is kept. Tick items (or use ⋯) to <b>🗜️ Compress to ZIP</b>; archives get <b>📦 Extract here / to folder</b>.</p>
-<div class=btnrow>
+<p class=muted>Browse pools, mounts and home folders (/srv, /mnt, /home). Drag &amp; drop files <b>or whole folders</b> anywhere in the grid to upload — folder structure is kept, progress shows in a window. Tick items (or use ⋯ / right-click) for <b>copy, cut, duplicate, compress, properties, share link</b> and more; archives get <b>📦 Extract here / to folder</b>. Hidden files stay hidden until you turn them on. Shortcuts: Ctrl+A select all · Ctrl+C/X/V copy/cut/paste · Ctrl+D duplicate · Ctrl+F search · H hidden files · N new folder · Shift+N new text file · F2 rename · Delete · Alt+←/→ back/forward · Alt+↑ up · F5 refresh · Esc clear.</p>
+<div class="btnrow fmtoolbar">
 <button class=ghost onclick="fmGo('/srv')">💾 /srv (pools)</button>
 <button class=ghost onclick="fmGo('/mnt')">🔌 /mnt (mounts)</button>
 <button class=ghost onclick="fmGo('/home')">🏠 /home</button>
-<button class=ghost id=fmUp>⬆ Up</button>
+<button class=ghost id=fmBack title="Back (Alt+Left)">⬅ Back</button>
+<button class=ghost id=fmForward title="Forward (Alt+Right)">Forward ➡</button>
+<button class=ghost id=fmUp title="Up one folder (Alt+Up)">⬆ Up</button>
+<button class=ghost id=fmRefresh title="Refresh (F5)">↻ Refresh</button>
+</div>
+<div class="btnrow fmtoolbar">
 <button class=ghost id=fmMkdir>➕ New folder</button>
+<button class=ghost id=fmNewText>📝 New text file</button>
+<button class=ghost id=fmPaste disabled>📋 Paste</button>
+<span class=muted id=fmClip>Clipboard empty — tick items, then Copy or Cut.</span>
 <label class=ghost style="cursor:pointer">⬆ Upload files<input type=file id=fmUpload multiple style="display:none"></label>
 <label class=ghost style="cursor:pointer">📁 Upload folder<input type=file id=fmUploadDir webkitdirectory style="display:none"></label>
+</div>
+<div class="btnrow fmtoolbar">
+<input id=fmSearch type=search placeholder="🔎 Search this folder…" title="Filter this folder by name (Ctrl+F)">
+<button class=ghost id=fmSearchClear title="Clear search">✕</button>
+<label class=muted>Sort <select id=fmSort title="Sort by">
+<option value=name>Name</option><option value=size>Size</option>
+<option value=date>Date</option><option value=type>Type</option></select></label>
+<button class=ghost id=fmSortDir title="Ascending / descending">⬆ Asc</button>
+<button class="ghost fmviewbtn" id=fmHidden title="Show or hide hidden files (H)">👁 Hidden files: off</button>
+<button class=ghost id=fmSelAll title="Select all shown (Ctrl+A)">☑ Select all</button>
+<button class=ghost id=fmSelInvert title="Invert selection">⇄ Invert</button>
 <span style="margin-left:auto"></span>
 <button class="ghost fmviewbtn" id=fmViewThumb title="Thumbnail view">🖼️ Thumbnails</button>
 <button class="ghost fmviewbtn" id=fmViewList title="List view">☰ List</button>
@@ -11173,7 +12111,7 @@ __STORE_BTN__
 <button class="ghost fmviewbtn" id=fmSizeM title="Medium thumbnails">M</button>
 <button class="ghost fmviewbtn" id=fmSizeL title="Large thumbnails">L</button>
 </div>
-<p><b id=fmPath>/srv</b></p>
+<p><b id=fmPath>/srv</b> <span class=muted id=fmCount></span></p>
 <div id=fmList></div><div id=fmBottom></div>
 </template>
 
@@ -11433,6 +12371,27 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p class=muted>{host} is replaced with this NAS address automatically.</p>
 <button>Save settings</button></form>
 
+<h3>🔌 Integration — Windows agent tokens</h3>
+<p class=muted>Connect companion Windows apps to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>): <b>Windows Backup agent</b> for KirraBackup &amp; Sync, or <b>KirraWatch Windows agent</b> for KirraWatch. A token for one can never be used as the other. Tokens are shown <b>once</b> when created — only a hash is stored on the NAS.</p>
+<ol class=muted>
+<li>Install the Windows app on the PC.</li>
+<li>Here, pick the agent type, name the token after the PC (e.g. “Office-PC backup”), and create it.</li>
+<li>Copy the token shown once.</li>
+<li>In the Windows app choose “Connect to KirraNAS”, enter <code>https://&lt;this-nas&gt;:8768</code> and paste the token.</li>
+<li>Press Test connection in the Windows app — the token’s “last used” below updates.</li>
+<li>Lost PC or changed your mind? Revoke the token below; that PC stops connecting immediately. Create a fresh token to reconnect.</li>
+</ol>
+<p><label>Agent type<br><select id=integrationAgentType>
+<option value="kirrabackup-windows">Windows Backup agent (KirraBackup &amp; Sync)</option>
+<option value="kirrawatch-windows">KirraWatch Windows agent</option>
+</select></label>
+<label>Token name (PC name)<br><input id=integrationTokenName size=28 placeholder="e.g. Office-PC backup"></label>
+<button type=button onclick="integrationCreate()">Create token</button>
+<button type=button onclick="integrationLoad()">Refresh</button></p>
+<div id=integrationShownOnce></div>
+<div id=integrationBox><p class=muted>Loading tokens…</p></div>
+<div id=integrationMsg></div>
+
 <h3>🔐 SSH access</h3>
 <p class=muted>SSH gives a full terminal on this NAS — <b>admin only</b>. Keep it off unless you need it, use it on LAN/Tailscale only, and never port-forward it. Turning it off does not affect the portal, shares or apps.</p>
 <div id=sshBox><p class=muted>Loading SSH status…</p></div>
@@ -11580,6 +12539,32 @@ async function raFreeSsl(){const o=document.getElementById('raOut');o.textConten
 async function raByo(){const o=document.getElementById('raOut');o.textContent='Validating…';
  const r=await post('/api/remote-access',{action:'byo-cert',cert:document.getElementById('raCert').value,key:document.getElementById('raKey').value,domain:document.getElementById('raDomain').value});
  o.textContent=r.message||r.error||'Done';raLoad();}
+async function integrationLoad(){const b=document.getElementById('integrationBox');if(!b)return;
+ try{const r=await(await fetch('/api/integration/tokens')).json();
+  if(!r.ok){b.innerHTML='<p>🔒 '+esc(r.error||'Integration tokens are admin only.')+'</p>';return;}
+  const fmtTs=t=>t?new Date(t*1000).toLocaleString():'never';
+  const typeLabel=t=>t==='kirrawatch-windows'?'KirraWatch Windows':'Windows Backup';
+  b.innerHTML=r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th></th></tr>'
+   +r.tokens.map(t=>'<tr><td>'+esc(t.name)+'</td><td>'+esc(typeLabel(t.agent_type))+'</td><td>'+esc(fmtTs(t.created_at))+' by '+esc(t.created_by||'')+'</td><td>'+esc(fmtTs(t.last_used_at))+'</td><td>'+esc(t.use_count||0)+'</td><td>'+(t.revoked_at?'🔴 revoked '+esc(fmtTs(t.revoked_at)):'🟢 active')+'</td><td>'+(t.revoked_at?'':'<button type=button onclick="integrationRevoke(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">Revoke</button>')+'</td></tr>').join('')
+   +'</table>':'<p class=muted>No agent tokens yet. Create one above for each Windows PC.</p>';
+ }catch(e){b.innerHTML='<p class=muted>Could not load tokens: '+esc(e.message)+'</p>';}}
+async function integrationCreate(){const name=document.getElementById('integrationTokenName').value.trim();
+ const agent_type=document.getElementById('integrationAgentType').value;
+ const shown=document.getElementById('integrationShownOnce');
+ if(!name){toast('Name the token after the PC first, e.g. Office-PC backup',true);return;}
+ const r=await post('/api/integration/tokens',{action:'create',name,agent_type});
+ if(r.ok&&r.token){document.getElementById('integrationTokenName').value='';
+  shown.innerHTML='<div class=appcard><h3>🔑 Token for '+esc(name)+' — copy it now</h3>'
+   +'<p><b>You will not see this again.</b> Paste it into the Windows app’s “Connect to KirraNAS” screen with <code>https://'+esc(location.hostname)+':8768</code>.</p>'
+   +'<p><input id=integrationTokenValue size=52 readonly value="'+esc(r.token)+'"> '
+   +'<button type=button onclick="integrationCopy()">Copy token</button></p></div>';
+  const inp=document.getElementById('integrationTokenValue');inp.focus();inp.select();}
+ integrationLoad();}
+async function integrationCopy(){const inp=document.getElementById('integrationTokenValue');if(!inp)return;
+ try{await navigator.clipboard.writeText(inp.value);toast('Token copied. Paste it into the Windows app now.');}
+ catch(e){inp.focus();inp.select();toast('Copy blocked by the browser — the token is selected, press Ctrl+C.',true);}}
+async function integrationRevoke(id,name){if(!await kirraConfirm('Revoke token for '+name+'?','That PC stops connecting to KirraNAS immediately. Its backups and data on the NAS are not touched. Create a fresh token here to reconnect it.','Revoke token',true,'🔌'))return;
+ await post('/api/integration/tokens',{action:'revoke',id});integrationLoad();}
 async function passkeyRegister(){try{
  const o=await post('/api/passkey/register-options',{});
  o.challenge=b64uToBuf(o.challenge);o.user.id=b64uToBuf(o.user.id);
@@ -11647,10 +12632,70 @@ async function totpDisable(){const r=await post('/api/2fa',{action:'disable',cod
  document.getElementById('totpOut').textContent=r.message||r.error;}
 function setMenu(mode){document.body.classList.remove('menu-min','menu-max','menu-hidden');
 document.body.classList.add('menu-'+mode);try{localStorage.setItem('kirraMenu',mode);}catch(e){}}
-function toggleDockGroup(h){const g=h.parentNode;g.classList.toggle('collapsed');h.querySelector('.chev').textContent=g.classList.contains('collapsed')?'▸':'▾';try{const c=[...document.querySelectorAll('.dockgroup.collapsed')].map(x=>x.dataset.group);localStorage.setItem('kirraDockCollapsed',JSON.stringify(c));}catch(e){}}
-try{(JSON.parse(localStorage.getItem('kirraDockCollapsed')||'[]')).forEach(n=>{const g=document.querySelector('.dockgroup[data-group="'+n+'"]');if(g){g.classList.add('collapsed');const ch=g.querySelector('.chev');if(ch)ch.textContent='▸';}});}catch(e){}
+function syncDockGroups(){document.querySelectorAll('.dockgroup').forEach(g=>{const h=g.querySelector('.dockgrouphead');if(!h)return;
+const open=!g.classList.contains('collapsed');h.setAttribute('aria-expanded',open?'true':'false');
+const ch=h.querySelector('.chev');if(ch)ch.textContent=open?'▾':'▸';});
+try{const c=[...document.querySelectorAll('.dockgroup.collapsed')].map(x=>x.dataset.group);
+localStorage.setItem('kirraDockCollapsed',JSON.stringify(c));}catch(e){}}
+function toggleDockGroup(h){const g=h.parentNode,opening=g.classList.contains('collapsed');
+if(opening)document.querySelectorAll('.dockgroup').forEach(x=>x.classList.add('collapsed')); /* one submenu panel at a time */
+g.classList.toggle('collapsed',!opening);syncDockGroups();}
+try{(JSON.parse(localStorage.getItem('kirraDockCollapsed')||'[]')).forEach(n=>{const g=document.querySelector('.dockgroup[data-group="'+n+'"]');if(g)g.classList.add('collapsed');});syncDockGroups();}catch(e){}
 function toggleMenu(){setMenu(document.body.classList.contains('menu-hidden')?'max':'hidden');}
 try{setMenu(localStorage.getItem('kirraMenu')||'min');}catch(e){setMenu('min');}
+/* Kirra menu/navigation SOP (Rasel, 30 Dec 2026). One panel at a time:
+   the grouped Menu or Action Needed; Esc / outside click closes it and
+   returns focus. A menu maximised from its own header stays maximised —
+   only a Menu opened from the floating dock is transient. */
+let kdMenuTransient=false,kdOpener=null,actionItems=[];
+function kdSync(){const menuOpen=document.body.classList.contains('menu-max');
+const actOpen=!document.getElementById('actionPanel').hidden;
+document.getElementById('kdMenu').setAttribute('aria-expanded',menuOpen?'true':'false');
+document.getElementById('kdAction').setAttribute('aria-expanded',actOpen?'true':'false');}
+function kdRemember(panel){try{localStorage.setItem('kirraLastPanel',panel);}catch(e){}}
+function closeKdPanels(refocus){document.getElementById('actionPanel').hidden=true;
+if(kdMenuTransient&&document.body.classList.contains('menu-max'))setMenu('min');
+kdMenuTransient=false;kdSync();
+if(refocus&&kdOpener&&document.contains(kdOpener))kdOpener.focus();}
+function toggleKdMenu(btn){if(kdMenuTransient&&document.body.classList.contains('menu-max')){closeKdPanels(true);return;}
+document.getElementById('actionPanel').hidden=true;kdOpener=btn;setMenu('max');kdMenuTransient=true;kdRemember('menu');kdSync();}
+function openActionPanel(btn){document.getElementById('actionPanel').hidden=false;
+if(document.body.classList.contains('menu-max'))setMenu('min');kdMenuTransient=false;
+kdOpener=btn||document.getElementById('kdAction');kdRemember('action');kdSync();refreshActionNeeded();}
+function toggleActionPanel(btn){if(!document.getElementById('actionPanel').hidden){closeKdPanels(true);return;}
+openActionPanel(btn);}
+function kirraTop(){const d=document.getElementById('desktop');if(d)d.scrollTo({top:0,behavior:'smooth'});
+document.querySelectorAll('.win .winbody').forEach(b=>{if(b.offsetParent!==null)b.scrollTo({top:0,behavior:'smooth'});});}
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;
+if(document.querySelector('.dlgwin'))return; /* dialog windows own Esc */
+const actOpen=!document.getElementById('actionPanel').hidden;
+if(actOpen||(kdMenuTransient&&document.body.classList.contains('menu-max'))){e.preventDefault();closeKdPanels(true);}});
+document.addEventListener('click',e=>{const actOpen=!document.getElementById('actionPanel').hidden;
+const menuOpen=kdMenuTransient&&document.body.classList.contains('menu-max');
+if(!actOpen&&!menuOpen)return;
+if(e.target.closest('#kirraDock,#actionPanel,#dock,#menuBtn'))return;
+const hadFocus=document.getElementById('actionPanel').contains(document.activeElement)
+||document.getElementById('dock').contains(document.activeElement);
+closeKdPanels(hadFocus);});
+/* One Action Needed source: failed background jobs, refreshed every 30s.
+   The floating-dock badge and the menu badge always show the same count. */
+function actionNeededFromJobs(jobs){return (jobs||[]).filter(j=>j&&j.status==='error')
+.map(j=>({id:j.id,label:j.label||j.kind||'Task',started:j.started}));}
+function renderActionNeeded(){const n=actionItems.length;
+['kdBadge','dockActionBadge'].forEach(id=>{const b=document.getElementById(id);if(!b)return;
+b.textContent=n;b.classList.toggle('zero',n===0);});
+document.getElementById('kdAction').setAttribute('aria-label',
+n?('Action Needed, '+n+' item'+(n===1?'':'s')):'Action Needed, none');
+const list=document.getElementById('actionList');list.innerHTML='';
+if(!n){const p=document.createElement('p');p.className='muted';
+p.textContent='✅ Nothing needs your attention.';list.appendChild(p);return;}
+actionItems.forEach(it=>{const b=document.createElement('button');b.className='actionItem';
+b.textContent='❌ '+it.label+' — failed'+(it.started?' at '+new Date(it.started*1000).toLocaleTimeString():'')+'. Tap for details.';
+b.onclick=()=>{closeKdPanels(false);showJobPopup(it.id,it.label);};list.appendChild(b);});}
+async function refreshActionNeeded(){try{const jobs=await(await fetch('/api/jobs')).json();
+actionItems=actionNeededFromJobs(jobs);}catch(e){/* keep last known list */}
+renderActionNeeded();}
+refreshActionNeeded();setInterval(refreshActionNeeded,30000);
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
 function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
@@ -11671,7 +12716,8 @@ async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'X
 const j=await r.json();toast(j.message||j.error||JSON.stringify(j),!j.ok);return j;}
 function focusWin(id){const w=wins[id];if(!w)return;w.style.zIndex=++zTop;w.style.display='flex';
 document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
-document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win===id));}
+document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win===id;t.classList.toggle('active',on);
+if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});}
 function renderTasks(){const box=document.getElementById('tasks');box.innerHTML='';
 Object.entries(wins).forEach(([id,w])=>{const b=document.createElement('button');b.className='task';b.dataset.win=id;
 b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none')focusWin(id);else w.style.display='none';};box.appendChild(b);});}
@@ -11782,7 +12828,8 @@ ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);
 function installBundle(id){bundle(id);}
 function openApp(name,port,id){if(id){window.open('/gate/'+id,'_blank');return;}openLink(name,'https://{host}:'+port+'/');}
 function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
-document.querySelectorAll('.dockbtn').forEach(t=>t.classList.toggle('active',t.dataset.win==='desktop'));}
+document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win==='desktop';t.classList.toggle('active',on);
+if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});}
 function wireForms(root){const q=s=>root.querySelector(s);
 if(q('#poolForm'))initStorage(root);
 if(q('#bkRemotes')){const loadRemotes=async()=>{q('#bkRemotes').textContent='Loading remotes…';
@@ -11973,7 +13020,7 @@ if(q('#dockerInfo'))initDocker(root);
 if(q('#profileForm'))q('#profileForm').onsubmit=e=>{e.preventDefault();post('/api/profile',Object.fromEntries(new FormData(e.target)));};
 if(q('#passwordForm'))q('#passwordForm').onsubmit=e=>{e.preventDefault();post('/api/profile/password',Object.fromEntries(new FormData(e.target)));};
 if(q('#raBox'))raLoad();
-if(q('#settingsForm')){q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};sshLoad();printerLoad();}}
+if(q('#settingsForm')){q('#settingsForm').onsubmit=e=>{e.preventDefault();post('/api/settings',Object.fromEntries(new FormData(e.target)));};sshLoad();printerLoad();integrationLoad();}}
 
 const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
 
@@ -12746,8 +13793,15 @@ function pickBackup(inputId,title){
 window.pickBackup=pickBackup;
 async function initFiles(root){
  const q=s=>root.querySelector(s); let cur='/srv', parent=null, mediaList=[];
- let fmView='thumb', fmSize='m';
- try{fmView=localStorage.getItem('kirraFmView')||'thumb';fmSize=localStorage.getItem('kirraFmSize')||'m';}catch(e){}
+ let fmView='thumb', fmSize='m', fmHidden=false, fmSort='name', fmDir='asc';
+ let fmQuery='', fmClip=null, fmEntries=[], fmSel=new Set(), fmSyncSel=null, fmRename=null;
+ let fmHist=[], fmHistIdx=-1;
+ try{fmView=localStorage.getItem('kirraFmView')||'thumb';fmSize=localStorage.getItem('kirraFmSize')||'m';
+  fmHidden=localStorage.getItem('kirraFmHidden')==='1';
+  fmSort=localStorage.getItem('kirraFmSort')||'name';
+  fmDir=localStorage.getItem('kirraFmDir')||'asc';}catch(e){}
+ if(!['name','size','date','type'].includes(fmSort))fmSort='name';
+ if(!['asc','desc'].includes(fmDir))fmDir='asc';
  function fmViewUI(){const map={fmViewThumb:fmView==='thumb',fmViewList:fmView==='list',fmSizeS:fmSize==='s',fmSizeM:fmSize==='m',fmSizeL:fmSize==='l'};
   Object.entries(map).forEach(([id,on])=>{const b=q('#'+id);if(b)b.classList.toggle('active',!!on);});
   ['fmSizeS','fmSizeM','fmSizeL'].forEach(id=>{const b=q('#'+id);if(b)b.style.display=fmView==='list'?'none':'';});}
@@ -12760,10 +13814,146 @@ async function initFiles(root){
  q('#fmSizeL').onclick=()=>setFmSize('l');
  fmViewUI();
  function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;}
- async function go(path){
-  const r=await(await fetch('/api/files?path='+encodeURIComponent(path))).json();
+ async function fmPost(data){const r=await fetch('/api/files',{method:'POST',
+  headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},
+  body:new URLSearchParams(data)});return r.json();}
+ function fmFull(en){return (cur==='/'?'':cur)+'/'+en.name;}
+ function fmSelectedItems(){return [...fmSel].map(full=>{
+  const en=fmEntries.find(e=>fmFull(e)===full);
+  return {full,dir:!!(en&&en.dir)};});}
+ function fmClipUI(){const b=q('#fmPaste'),c=q('#fmClip');if(!b||!c)return;
+  b.disabled=!fmClip;
+  c.textContent=fmClip?('Clipboard: '+(fmClip.mode==='move'?'✂ Cut ':'📋 Copy ')
+   +fmClip.items.length+' item(s) — open a folder and Paste.')
+   :'Clipboard empty — tick items, then Copy or Cut.';}
+ function fmSetClip(mode,items){if(!items.length)return;
+  fmClip={mode,items:items.map(i=>i.full)};fmClipUI();
+  toast((mode==='move'?'✂ Cut ':'📋 Copied ')+items.length
+   +' item(s) — open the destination folder and press Paste (Ctrl+V).');}
+ async function fmPasteInto(destDir){if(!fmClip){toast('Clipboard is empty — Copy or Cut something first.');return;}
+  const data={action:fmClip.mode,path:destDir,dest:destDir,
+   paths:JSON.stringify(fmClip.items)};
+  let j=await fmPost(data);
+  if(!j.ok&&j.conflict){
+   if(!await kirraConfirm('Replace existing item(s)?',
+     (j.conflicts||[]).join('\n')+'\nalready exist(s) in '+destDir
+     +'. Replacing permanently removes the existing item(s) first. '
+     +'Cancel keeps everything as it is.','Replace',true,'⚠️'))return;
+   j=await fmPost({...data,overwrite:'1'});}
+  toast(j.message||j.error||'Paste finished',!j.ok);
+  if(j.ok){if(fmClip.mode==='move')fmClip=null;fmClipUI();go(cur);}}
+ async function fmDuplicate(items){if(!items.length)return;
+  const j=await fmPost({action:'duplicate',path:cur,
+   paths:JSON.stringify(items.map(i=>i.full))});
+  toast(j.message||j.error||'Duplicate finished',!j.ok);if(j.ok)go(cur);}
+ async function fmProperties(full){
+  const j=await fmPost({action:'properties',path:full});
+  if(!j.ok||!j.properties){toast(j.error||'No properties available',true);return;}
+  const p=j.properties,pm=p.permissions;
+  const win=makeWin('fm-properties','ℹ️ Properties — '+p.name,620,560);
+  const body=win.querySelector('.winbody');
+  const row=(k,v)=>'<tr><td>'+esc(k)+'</td><td>'+v+'</td></tr>';
+  const perm=(label,x)=>esc(label)+': '+(x.read?'read ✓':'read —')
+   +' · '+(x.write?'write ✓':'write —')+' · '+(x.execute?'execute ✓':'execute —')
+   +' ('+esc(x.text)+')';
+  body.innerHTML='<table class=fmprops>'
+   +row('Name','<b>'+esc(p.name)+'</b>'+(p.hidden?' <span class=muted>(hidden)</span>':''))
+   +row('Type',esc(p.type)+(p.mime?' · '+esc(p.mime):''))
+   +row('Location',esc(p.path))
+   +row('Size',esc(p.size_text)+' ('+Number(p.size).toLocaleString()+' bytes)'
+     +(p.dir?' · '+p.files+' file(s), '+p.folders+' folder(s)'
+       +(p.truncated?' (count stopped early — very large folder)':''):''))
+   +row('Created',esc(p.created))+row('Modified',esc(p.modified))
+   +row('Accessed',esc(p.accessed))
+   +row('Owner / group',esc(p.owner)+' / '+esc(p.group))
+   +row('Permissions','<code>'+esc(pm.mode_text)+' ('+esc(pm.mode_octal)+')</code><br>'
+     +perm('Owner',pm.owner)+'<br>'+perm('Group',pm.group)+'<br>'
+     +perm('Everyone else',pm.other)
+     +'<br><span class=muted>View only here — share access is managed in Shares.</span>')
+   +'</table><div id=fmPropShares style="margin-top:12px"></div>';
+  focusWin('fm-properties');
+  if(!p.dir){const sj=await fmPost({action:'share-list',path:full});
+   const mine=(sj.links||[]).filter(l=>l.path===full);
+   const box=body.querySelector('#fmPropShares');
+   box.innerHTML='<h3>🔗 Share links for this file</h3>'
+    +(mine.length?mine.map(l=>'<p>'+esc(l.name)+' — expires '
+      +esc(l.expires_text)+(l.created_by?' · created by '+esc(l.created_by):'')
+      +' <button class=ghost data-revoke="'+esc(l.id)+'">Revoke</button></p>').join('')
+      :'<p class=muted>No active share link. Use ⋯ → Share link to create one.</p>');
+   box.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=async()=>{
+    const rj=await fmPost({action:'share-revoke',path:full,id:b.dataset.revoke});
+    toast(rj.message||rj.error,!rj.ok);if(rj.ok)fmProperties(full);});}}
+ async function fmShare(full){
+  const r=await kirraDialog({title:'Share link — '+full.split('/').pop(),
+   icon:'🔗',okLabel:'Create link',
+   explain:'Anyone with the link can download this one file — no sign-in. '
+    +'It expires automatically and you can revoke it any time in Properties. '
+    +'Folders cannot be shared this way (compress to ZIP first).',
+   fields:[{name:'hours',label:'Link expires after',type:'select',value:'24',
+    options:[['1','1 hour'],['24','24 hours'],['168','7 days']]}]});
+  if(!r)return;
+  const j=await fmPost({action:'share-create',path:full,hours:r.hours});
+  if(!j.ok){toast(j.error||'Could not create share link',true);return;}
+  const url=location.origin+j.link;let copied=false;
+  try{await navigator.clipboard.writeText(url);copied=true;}catch(e){}
+  await kirraDialog({title:'Share link ready',icon:'🔗',okLabel:'Done',
+   cancelLabel:null,
+   explain:(copied?'Copied to your clipboard. ':'Copy this link: ')+url
+    +'  ·  Expires '+j.expires_text+'. Revoke it in Properties if needed.'});}
+ function fmNewFolder(){
+  const bar=document.createElement('div');bar.className='btnrow';bar.style.margin='10px 0';
+  bar.innerHTML='<input placeholder="New folder name" id=fmNewName><button>Create folder</button><button class=ghost>Cancel</button>';
+  q('#fmList').prepend(bar);const inp=bar.querySelector('#fmNewName');inp.focus();
+  bar.children[1].onclick=async()=>{if(inp.value.trim()){
+   const j=await fmPost({action:'mkdir',path:cur,name:inp.value.trim()});
+   toast(j.message||j.error,!j.ok);if(j.ok)go(cur);else inp.focus();}};
+  bar.children[2].onclick=()=>bar.remove();
+  inp.onkeydown=e=>{if(e.key==='Enter')bar.children[1].click();
+   if(e.key==='Escape')bar.remove();};}
+ async function fmNewText(){
+  const r=await kirraDialog({title:'New text file in '+cur,icon:'📝',
+   okLabel:'Create and open',
+   explain:'Created empty in this folder and opened in the editor. '
+    +'An existing file is never overwritten.',
+   fields:[{name:'name',label:'File name',value:'untitled.txt',required:true,
+    help:'No extension? .txt is added for you.'}]});
+  if(!r)return;
+  const j=await fmPost({action:'new-text',path:cur,name:r.name});
+  toast(j.message||j.error,!j.ok);
+  if(j.ok){await go(cur);openFile(j.path,mediaList);}}
+ function fmSelectAll(){fmEntries.forEach(en=>fmSel.add(fmFull(en)));
+  if(fmSyncSel)fmSyncSel();}
+ function fmInvertSel(){fmEntries.forEach(en=>{const f=fmFull(en);
+   if(fmSel.has(f))fmSel.delete(f);else fmSel.add(f);});
+  if(fmSyncSel)fmSyncSel();}
+ function fmToolbarUI(){
+  const set=(id,v)=>{const b=q(id);if(b)b.disabled=v;};
+  set('#fmBack',fmHistIdx<=0);set('#fmForward',fmHistIdx>=fmHist.length-1);
+  set('#fmUp',!parent);
+  const hb=q('#fmHidden');if(hb){hb.textContent='👁 Hidden files: '+(fmHidden?'on':'off');
+   hb.classList.toggle('active',fmHidden);}
+  const ss=q('#fmSort');if(ss)ss.value=fmSort;
+  const sd=q('#fmSortDir');if(sd)sd.textContent=fmDir==='asc'?'⬆ Asc':'⬇ Desc';
+  fmClipUI();}
+
+ async function go(path,push=true){
+  const url='/api/files?path='+encodeURIComponent(path)
+   +'&hidden='+(fmHidden?'1':'0')+'&sort='+encodeURIComponent(fmSort)
+   +'&dir='+encodeURIComponent(fmDir)+'&q='+encodeURIComponent(fmQuery);
+  const r=await(await fetch(url)).json();
   if(r.error){toast(r.error);return;}
-  cur=r.path; parent=r.parent;
+  if(r.path!==cur)fmSel.clear();
+  cur=r.path; parent=r.parent; fmEntries=r.entries||[];
+  const shownPaths=new Set(fmEntries.map(en=>fmFull(en)));
+  [...fmSel].forEach(f=>{if(!shownPaths.has(f))fmSel.delete(f);});
+  if(push&&fmHist[fmHistIdx]!==cur){
+   fmHist=fmHist.slice(0,fmHistIdx+1);fmHist.push(cur);fmHistIdx++;}
+  fmToolbarUI();
+  const cnt=q('#fmCount');
+  if(cnt)cnt.textContent='· '+r.shown+' of '+r.total+' shown'
+   +(r.hidden_total?' · '+r.hidden_total+' hidden '
+     +(fmHidden?'(shown)':'(off — press H to show)'):'')
+   +(fmQuery?' · search “'+fmQuery+'”':'');
   const parts=cur.split('/').filter(Boolean);let acc='';
   q('#fmPath').innerHTML='<span class=crumbs><a data-crumb="/">🏠 /</a> '+
    parts.map(x=>{acc+='/'+x;return `<a data-crumb="${esc(acc)}">${esc(x)}</a>`;}).join(' / ')+'</span>';
@@ -12773,7 +13963,7 @@ async function initFiles(root){
     mp3:'🎵',flac:'🎵',wav:'🎵',pdf:'📕',doc:'📘',docx:'📘',xls:'📗',xlsx:'📗',
     zip:'🗜️',tar:'🗜️',gz:'🗜️',tgz:'🗜️','7z':'📦',rar:'📦',iso:'💿',txt:'📝',md:'📝'}[e]||'📄';};
   mediaList=r.entries.filter(en=>!en.dir&&['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'].includes(en.name.split('.').pop().toLowerCase())).map(en=>(cur==='/'?'':cur)+'/'+en.name);
-  const sel=new Set();
+  const sel=fmSel;
   const OFFICE=['doc','docx','odt','rtf','xls','xlsx','ods','csv','ppt','pptx','odp','pdf'];
   const MEDIA=['jpg','jpeg','png','gif','webp','bmp','svg','avif','mp4','webm','mov','mkv'];
   const extOf=n=>n.split('.').pop().toLowerCase();
@@ -12794,11 +13984,12 @@ async function initFiles(root){
      await post('/api/files',{action:'rename',path:full,name:inp.value.trim()});
     go(cur);};
    tile.querySelectorAll('button')[1].onclick=()=>go(cur);}
+  fmRename=renameItem;
   async function deleteItems(paths){
    if(await kirraConfirm('Delete '+paths.length+' item(s)?',
      paths.join('\n')+'\nwill be permanently deleted. This cannot be undone.','Delete',true,'🗑️')){
-    for(const path of paths)await post('/api/files',{action:'delete',path});
-    go(cur);}}
+    const j=await fmPost({action:'delete',path:cur,paths:JSON.stringify(paths)});
+    toast(j.message||j.error,!j.ok);if(j.ok){fmSel.clear();go(cur);}}}
   const ARCHIVE_RE=/\.(zip|tar|tar\.gz|tgz|7z|rar|tar\.bz2|tar\.xz|tbz2|txz|bz2|xz|zst|gz)$/i;
   const isArchive=full=>ARCHIVE_RE.test(full);
   async function compressItems(items){
@@ -12840,6 +14031,11 @@ async function initFiles(root){
     +(one&&!one.dir&&isArchive(one.full)
       ?'<button class=ghost id=fmBBExtractHere>📦 Extract here</button>'
        +'<button class=ghost id=fmBBExtractFolder>📦 Extract to folder</button>':'')
+    +'<button class=ghost id=fmBBCopy>📋 Copy</button>'
+    +'<button class=ghost id=fmBBCut>✂ Cut</button>'
+    +'<button class=ghost id=fmBBDup>⧉ Duplicate</button>'
+    +(one&&!one.dir?'<button class=ghost id=fmBBShare>🔗 Share link</button>':'')
+    +(one?'<button class=ghost id=fmBBProps>ℹ️ Properties</button>':'')
     +(one?'<button class=ghost id=fmBBRen>✏️ Rename</button>':'')
     +'<button class=ghost id=fmBBDel>🗑️ Delete</button>'
     +'<button class=ghost id=fmBBClear>Clear</button></div>';
@@ -12849,13 +14045,18 @@ async function initFiles(root){
    bar.querySelector('#fmBBZip').onclick=()=>compressItems(items);
    if(bar.querySelector('#fmBBExtractHere'))bar.querySelector('#fmBBExtractHere').onclick=()=>extractItem(one.full,'here');
    if(bar.querySelector('#fmBBExtractFolder'))bar.querySelector('#fmBBExtractFolder').onclick=()=>extractItem(one.full,'folder');
+   bar.querySelector('#fmBBCopy').onclick=()=>fmSetClip('copy',items);
+   bar.querySelector('#fmBBCut').onclick=()=>fmSetClip('move',items);
+   bar.querySelector('#fmBBDup').onclick=()=>fmDuplicate(items);
+   if(bar.querySelector('#fmBBShare'))bar.querySelector('#fmBBShare').onclick=()=>fmShare(one.full);
+   if(one)bar.querySelector('#fmBBProps').onclick=()=>fmProperties(one.full);
    if(one)bar.querySelector('#fmBBRen').onclick=()=>renameItem(one.full);
    bar.querySelector('#fmBBDel').onclick=()=>deleteItems(items.map(i=>i.full));
-   bar.querySelector('#fmBBClear').onclick=()=>go(cur);}
+   bar.querySelector('#fmBBClear').onclick=()=>{sel.clear();syncSel();};}
   function menu(x,y,full,isDir){
    document.querySelectorAll('.fmmenu').forEach(m=>m.remove());
    const m=document.createElement('div');m.className='fmmenu';
-   m.style.left=Math.min(x,innerWidth-230)+'px';m.style.top=Math.min(y,innerHeight-400)+'px';
+   m.style.left=Math.max(4,Math.min(x,innerWidth-230))+'px';m.style.top=Math.max(4,Math.min(y,innerHeight-580))+'px';
    m.innerHTML='<button data-a=open>🪟 Open in KirraNAS</button>'
     +(isDir?'':'<button data-a=tab>↗ Open in new tab</button>'
       +'<button data-a=dl>⬇ Download</button>')
@@ -12866,6 +14067,11 @@ async function initFiles(root){
     +(!isDir&&isArchive(full)
       ?'<button data-a=extract-here>📦 Extract here</button>'
        +'<button data-a=extract-folder>📦 Extract to folder</button>':'')
+    +'<button data-a=copy>📋 Copy</button><button data-a=cut>✂ Cut</button>'
+    +(isDir&&fmClip?'<button data-a=paste-here>📋 Paste into this folder</button>':'')
+    +'<button data-a=dup>⧉ Duplicate</button>'
+    +(isDir?'':'<button data-a=share>🔗 Share link…</button>')
+    +'<button data-a=props>ℹ️ Properties</button>'
     +'<button data-a=ren>✏️ Rename</button><button data-a=sel>☑ Select</button>'
     +'<button data-a=del>🗑️ Delete</button>';
    document.body.appendChild(m);
@@ -12882,6 +14088,12 @@ async function initFiles(root){
     else if(a==='compress')compressItems([{full,dir:isDir}]);
     else if(a==='extract-here')extractItem(full,'here');
     else if(a==='extract-folder')extractItem(full,'folder');
+    else if(a==='copy')fmSetClip('copy',[{full,dir:isDir}]);
+    else if(a==='cut')fmSetClip('move',[{full,dir:isDir}]);
+    else if(a==='paste-here')fmPasteInto(full);
+    else if(a==='dup')fmDuplicate([{full,dir:isDir}]);
+    else if(a==='share')fmShare(full);
+    else if(a==='props')fmProperties(full);
     else if(a==='ren')renameItem(full);
     else if(a==='del')deleteItems([full]);
     else if(a==='sel'){sel.add(full);syncSel();}});}
@@ -12891,6 +14103,7 @@ async function initFiles(root){
     t.classList.toggle('sel',on);
     const tick=t.querySelector('.tick');if(tick)tick.checked=on;});
    bottomBar();}
+  fmSyncSel=syncSel;
   q('#fmList').innerHTML='<div class="fmgrid '+(fmView==='list'?'list':fmSize)+'">'+(r.entries.map(en=>{
    const full=(cur==='/'?'':cur)+'/'+en.name;
    const ext=extOf(en.name);
@@ -12898,12 +14111,19 @@ async function initFiles(root){
    const thumb=(!en.dir&&THUMB.includes(ext))
     ?`<span class=fmthumbwrap><img class=fmthumb loading=lazy alt="" src="/api/files/thumb?path=${encodeURIComponent(full)}" onerror="this.parentNode.innerHTML='<span class=ic>${icon(en.name)}</span>'">${['mp4','webm','mov','mkv','avi','m4v'].includes(ext)?'<span class=play>▶</span>':''}</span>`
     :`<span class=ic>${en.dir?'📁':icon(en.name)}</span>`;
-   return `<div class=fmitem ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}">`
+   return `<div class="fmitem${en.hidden?' hiddenitem':''}" ${en.dir?`data-go="${esc(full)}"`:`data-open="${esc(full)}"`} title="${esc(en.name)}${en.hidden?' (hidden)':''}">`
    +`<input type=checkbox class=tick data-tick="${esc(full)}" title="Select">`
    +`<button class="ghost dots" data-dots="${esc(full)}" data-dir="${en.dir?1:0}" title="More actions">⋯</button>`
    +thumb+`<div class=nm>${esc(en.name)}</div>`
    +`<div class=mt>${en.dir?'Folder':fmt(en.size)} · ${esc(en.mtime)}</div></div>`;}).join('')
-   ||'<p class=muted>Empty folder</p>')+'</div>';
+   ||('<div style="padding:18px"><p class=muted>'
+     +(fmQuery?'Nothing in this folder matches “'+esc(fmQuery)+'”.'
+       :(r.hidden_total&&!fmHidden?'Only hidden files here — press H or 👁 Hidden files to show them.'
+         :'Empty folder — upload files, or start something new:'))
+     +'</p><div class=btnrow><button class=ghost id=fmEmptyFolder>➕ New folder</button>'
+     +'<button class=ghost id=fmEmptyText>📝 New text file</button></div></div>'))+'</div>';
+  const ef=q('#fmEmptyFolder'),et=q('#fmEmptyText');
+  if(ef)ef.onclick=fmNewFolder; if(et)et.onclick=fmNewText;
   bottomBar();
   root.querySelectorAll('[data-go]').forEach(a=>a.onclick=e=>{
    if(e.target.closest('button,a,input'))return;go(a.dataset.go);});
@@ -12917,16 +14137,65 @@ async function initFiles(root){
   root.querySelectorAll('[data-tick]').forEach(c=>c.onchange=()=>{
    if(c.checked)sel.add(c.dataset.tick);else sel.delete(c.dataset.tick);syncSel();});
  }
- window.fmGo=go;
+ window.fmGo=path=>go(path);
+ q('#fmBack').onclick=()=>{if(fmHistIdx>0){fmHistIdx--;go(fmHist[fmHistIdx],false);}};
+ q('#fmForward').onclick=()=>{if(fmHistIdx<fmHist.length-1){fmHistIdx++;go(fmHist[fmHistIdx],false);}};
  q('#fmUp').onclick=()=>{if(parent)go(parent);};
- q('#fmMkdir').onclick=()=>{
-  const bar=document.createElement('div');bar.className='btnrow';bar.style.margin='10px 0';
-  bar.innerHTML='<input placeholder="New folder name" id=fmNewName><button>Create folder</button><button class=ghost>Cancel</button>';
-  q('#fmList').prepend(bar);const inp=bar.querySelector('#fmNewName');inp.focus();
-  bar.children[1].onclick=async()=>{if(inp.value.trim()){
-   await post('/api/files',{action:'mkdir',path:cur,name:inp.value.trim()});go(cur);}};
-  bar.children[2].onclick=()=>bar.remove();
-  inp.onkeydown=e=>{if(e.key==='Enter')bar.children[1].click();};};
+ q('#fmRefresh').onclick=()=>go(cur,false);
+ q('#fmMkdir').onclick=fmNewFolder;
+ q('#fmNewText').onclick=fmNewText;
+ q('#fmPaste').onclick=()=>fmPasteInto(cur);
+ q('#fmSelAll').onclick=fmSelectAll;
+ q('#fmSelInvert').onclick=fmInvertSel;
+ q('#fmHidden').onclick=()=>{fmHidden=!fmHidden;
+  try{localStorage.setItem('kirraFmHidden',fmHidden?'1':'0');}catch(e){}
+  fmToolbarUI();go(cur,false);};
+ q('#fmSort').onchange=e=>{fmSort=e.target.value;
+  try{localStorage.setItem('kirraFmSort',fmSort);}catch(err){}go(cur,false);};
+ q('#fmSortDir').onclick=()=>{fmDir=fmDir==='asc'?'desc':'asc';
+  try{localStorage.setItem('kirraFmDir',fmDir);}catch(e){}
+  fmToolbarUI();go(cur,false);};
+ let fmSearchTimer=null;
+ q('#fmSearch').addEventListener('input',e=>{
+  clearTimeout(fmSearchTimer);
+  fmSearchTimer=setTimeout(()=>{fmQuery=e.target.value.trim();go(cur,false);},250);});
+ q('#fmSearchClear').onclick=()=>{q('#fmSearch').value='';fmQuery='';go(cur,false);};
+ fmToolbarUI();
+ document.addEventListener('keydown',e=>{
+  const win=root.closest('.win');
+  if(!root.isConnected||!win||win.style.display==='none')return;
+  const winsTop=Math.max(0,...[...document.querySelectorAll('.win')]
+   .filter(w=>w.style.display!=='none').map(w=>parseInt(w.style.zIndex)||0));
+  if((parseInt(win.style.zIndex)||0)<winsTop)return;
+  const tag=(e.target.tagName||'').toLowerCase();
+  const typing=['input','textarea','select'].includes(tag)||e.target.isContentEditable;
+  const mod=e.ctrlKey||e.metaKey, key=e.key.toLowerCase();
+  const done=()=>{e.preventDefault();e.stopPropagation();};
+  if(e.key==='Escape'&&!typing){fmSel.clear();if(fmSyncSel)fmSyncSel();done();return;}
+  if(mod&&key==='f'){done();q('#fmSearch').focus();q('#fmSearch').select();return;}
+  if(typing)return;
+  if(mod&&key==='a'){done();fmSelectAll();}
+  else if(mod&&key==='c'&&fmSel.size){done();fmSetClip('copy',fmSelectedItems());}
+  else if(mod&&key==='x'&&fmSel.size){done();fmSetClip('move',fmSelectedItems());}
+  else if(mod&&key==='v'){done();fmPasteInto(cur);}
+  else if(mod&&key==='d'&&fmSel.size){done();fmDuplicate(fmSelectedItems());}
+  else if(mod&&key==='h'){done();q('#fmHidden').click();}
+  else if(e.altKey&&e.key==='ArrowLeft'){done();q('#fmBack').click();}
+  else if(e.altKey&&e.key==='ArrowRight'){done();q('#fmForward').click();}
+  else if(e.altKey&&e.key==='ArrowUp'){done();q('#fmUp').click();}
+  else if(e.key==='F5'){done();go(cur,false);}
+  else if(e.key==='F2'&&fmSel.size===1&&fmRename){done();fmRename([...fmSel][0]);}
+  else if(e.key==='Delete'&&fmSel.size){done();
+   const paths=[...fmSel];
+   kirraConfirm('Delete '+paths.length+' item(s)?',
+    paths.join('\n')+'\nwill be permanently deleted. This cannot be undone.',
+    'Delete',true,'🗑️').then(async ok=>{if(!ok)return;
+     const j=await fmPost({action:'delete',path:cur,paths:JSON.stringify(paths)});
+     toast(j.message||j.error,!j.ok);if(j.ok){fmSel.clear();go(cur);}});}
+  else if(!mod&&!e.altKey&&key==='h'){done();q('#fmHidden').click();}
+  else if(!mod&&!e.altKey&&key==='n'&&e.shiftKey){done();fmNewText();}
+  else if(!mod&&!e.altKey&&key==='n'){done();fmNewFolder();}
+ });
  function uploadOne(item,onProg){
   return new Promise(resolve=>{
    const fd=new FormData();fd.append('path',cur);fd.append('relpath',item.rel);
@@ -13480,6 +14749,24 @@ async function pollTaskLog(){
     :'<tr><td colspan=4 class=muted>No tasks yet — start an app, service, pool or backup.</td></tr>';}
  }catch(e){}}
 setInterval(pollTaskLog,2500);document.addEventListener('DOMContentLoaded',pollTaskLog);
+async function appAccess(id){
+ let d;try{d=await(await fetch('/api/apps/'+id+'/access')).json();}
+ catch(e){kirraAlert('App access','Could not load users: '+e.message,'⚠️');return;}
+ if(!d.ok){kirraAlert('App access — admin only',d.error||'Admin only.','🔐');return;}
+ const fields=d.users.map(u=>({name:'access_'+u.name,type:'select',
+  label:u.name+(u.admin?' (admin — always allowed)':' ('+u.role+')'),
+  value:u.access,
+  options:[['default','Default (no entry)'],['allow','✅ Allow'],
+           ['deny','⛔ Deny']],
+  help:u.admin?'Admins are always allowed, whatever is chosen here.':''}));
+ const vals=await kirraDialog({title:'Access — '+d.app_name,icon:'🔐',
+  explain:d.note+' Pick each KirraNAS user: Allow, Deny, or Default. '
+   +'Set everyone back to Default to clear the list (everyone allowed). '
+   +'This controls KirraNAS sign-in (SSO) only; an app\'s own '
+   +'username/login is managed inside the app.',
+  okLabel:'Save access',fields});
+ if(!vals)return;
+ await post('/api/apps/'+id+'/access',vals);}
 async function uninstallApp(id){
  const vals=await kirraDialog({title:'Uninstall '+id,icon:'🗑️',danger:true,
   explain:'Admin only. Choose what happens to '+id+' data. Keep data removes the containers/service only — reinstall later and it picks up where it left off. Completely remove data also deletes the app folder, its config/database and Docker volumes. Pools, shares, home folders and media the app only mounted are never deleted either way.',
@@ -13674,6 +14961,34 @@ async function passkeyLogin(){{const user=document.querySelector('[name=username
  }}catch(e){{kirraLoginDialog('🔑 Passkey sign-in','Passkey: '+e.message);}}}}
 </script></body></html>""".encode()
         self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Cache-Control","no-store, no-cache, must-revalidate");self.send_header("Pragma","no-cache");self.send_header("Clear-Site-Data",'"cache"');self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+    def _gate_html(self, body, status=200):
+        data=body.encode() if isinstance(body,str) else body
+        self.send_response(status)
+        self.send_header("Content-Type","text/html; charset=utf-8")
+        self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+        self.send_header("Content-Length",str(len(data))); self.end_headers()
+        self.wfile.write(data)
+    def _gate_not_answering(self, app, probe):
+        e=html.escape
+        return self._gate_html(f"""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>{e(app['name'])} — not answering yet</title><link rel=icon href=/icon.webp>
+<style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;min-height:100vh;margin:0}}
+.card{{background:#241a45;padding:32px 28px;border-radius:18px;max-width:460px;width:92%;text-align:center;box-shadow:0 18px 50px #0008}}
+h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-height:1.5}}
+.btn{{display:block;margin:14px 0 4px;padding:14px;border-radius:10px;font-weight:800;font-size:16px;text-decoration:none;background:#e8b64c;color:#241a45}}
+.small{{font-size:12.5px;color:#9d8fd0}}</style></head><body>
+<div class=card><h1>{e(app['name'])}</h1>
+<p>🟠 <b>{e(app['name'])} is installed but not answering yet</b>
+(probe: {e(str(probe.get('detail','no answer')))}).</p>
+<p class=small>Start it from KirraNAS Installed Apps (red dot = stopped),
+wait a few seconds, then open it again. If the browser warns about the
+KirraNAS self-signed certificate, that is expected on your own NAS —
+choose Advanced → Proceed, or trust the KirraNAS CA once; the app opens
+in this top-level tab, not inside a frame.</p>
+<a class="btn" href="/">Back to KirraNAS — Installed Apps</a>
+<p class=small><a href="/gate/{app['id']}" style="color:#cbbcff">Try the sign-in choice again</a></p>
+</div></body></html>""")
     def gate_page(self, app_id):
         from urllib.parse import parse_qs as _pq, quote as _q
         app = gate_app(app_id)
@@ -13724,6 +15039,21 @@ h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-heigh
         gate_oidc_heal(app, host)
         go = _pq(urlparse(self.path).query).get("go",[""])[0]
         sess = self.session()
+        if go == "sso" and sess and not app_access_allowed(
+                app_id, sess.get("username",""), sess.get("role",""))[0]:
+            audit("app_access.denied",
+                  f"{canonical_username(sess.get('username',''))} "
+                  f"{app_id} gate")
+            return self._gate_html(app_access_denied_html(
+                app["name"], canonical_username(
+                    sess.get("username",""))), 403)
+        if go in ("app","sso"):
+            # Probe first (GET /health -> /login redirect = up): never
+            # bounce the browser to a dead HTTPS proxy port.
+            probe = app_probe(app)
+            if probe.get("ok") is False:
+                audit("gate.not-answering", f"{app_id} {probe.get('detail','')}")
+                return self._gate_not_answering(app, probe)
         if go == "app":
             self.send_response(302)
             self.send_header("Location", gate_url(app,host,"app"))
@@ -13737,7 +15067,10 @@ h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-heigh
                 self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
                 self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
-            audit("gate.sso", app_id)
+            # Per-app ACL already enforced above (plain denied page,
+            # never provisioned); OIDC authorize enforces it too.
+            audit("gate.sso",
+                  f"{app_id} {canonical_username((sess or {}).get('username',''))}")
             self.send_response(302)
             self.send_header("Location", gate_url(app,host,"sso",(sess or {}).get("username","")))
             self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
@@ -13781,6 +15114,22 @@ h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-heigh
                     if app["sso_path"] else
                     "Verify your KirraNAS session first, then use this app's own login. "
                     "This app does not support KirraNAS SSO yet.")
+        _denied_note = ""
+        if sess and not app_access_allowed(
+                app_id, sess.get("username",""), sess.get("role",""))[0]:
+            _denied_note = ("<p class=small>⛔ Your KirraNAS account is not "
+                            "allowed to open this app with KirraNAS sign-in. "
+                            "Ask a KirraNAS admin to allow you (Installed "
+                            "Apps → Access). The app's own login below is "
+                            "separate, if you have an account in the app.</p>")
+        _own_note = APP_OWN_LOGIN.get(app_id, ("",
+            "Use the app's original login / first-run setup wizard if it "
+            "has one — that account is managed inside the app, separate "
+            "from KirraNAS users."))[1]
+        _trust_note = ("Opens in this top-level tab over HTTPS with the "
+                       "KirraNAS self-signed certificate — a browser "
+                       "warning is expected until you trust the KirraNAS "
+                       "CA (Advanced → Proceed on your own NAS).")
         body = f"""<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>{e(app['name'])} — KirraNAS</title><link rel=icon href=/icon.webp>
@@ -13798,10 +15147,11 @@ h1{{font-size:24px;margin:6px 0 2px}} p{{color:#cbbcff;font-size:14px;line-heigh
 <div class=brand>KirraNAS OS</div>{logo}<h1>{e(app['name'])}</h1>
 <p>How do you want to sign in?</p>
 <a class="btn kirra" href="/gate/{app_id}?go=sso">Continue with KirraNAS</a>
-<p class=small>{sso_note}</p>
+<p class=small>{sso_note}</p>{_denied_note}
 <a class="btn appbtn" href="/gate/{app_id}?go=app">Continue with {e(app['name'])} login</a>
-<p class=small>Use the app's original login. App-only account — no NAS user
+<p class=small>{_own_note} App-only account — no NAS user
 management, and NAS mounts are not visible to those users.</p>
+<p class=small>{_trust_note}</p>
 </div></body></html>""".encode()
         self.send_response(200); self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
@@ -14050,6 +15400,21 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_header("Content-Length","0");self.send_header("Connection","close")
                 self.end_headers(); return
             username = canonical_username((sess or {}).get("username", "admin"))
+            _acl_app = app_id_for_oidc_client(client_id)
+            _allowed,_why = app_access_allowed(
+                _acl_app, username, (sess or {}).get("role","admin"))
+            if _acl_app and not _allowed:
+                audit("app_access.denied",
+                      f"{username} {_acl_app} oidc-authorize {_why}")
+                _gate = gate_app(_acl_app) or {}
+                body = app_access_denied_html(
+                    _gate.get("name", _acl_app), username).encode()
+                self.send_response(403)
+                self.send_header("Content-Type","text/html; charset=utf-8")
+                self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+                self.send_header("Content-Length",str(len(body)))
+                self.send_header("Connection","close")
+                self.end_headers(); self.wfile.write(body); return
             code = secrets.token_urlsafe(24)
             OIDC_CODES[code] = {"username": username,
                                 "role": (sess or {}).get("role", "admin"),
@@ -14064,6 +15429,20 @@ management, and NAS mounts are not visible to those users.</p>
             self.end_headers(); return
         if path.startswith("/gate/"):
             return self.gate_page(path[len("/gate/"):].strip("/"))
+        if path.startswith("/share/"):
+            target = resolve_share_link(path[len("/share/"):].strip("/"))
+            if target is None:
+                return self.send_json(
+                    {"error": "This share link is invalid, expired or revoked."}, 404)
+            audit("file.share.download", str(target))
+            body = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{target.name}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         if not DEMO and path not in ("/login","/setup","/icon.webp","/manifest.json"):
             if not self.authed():
                 if path.startswith("/api/"):
@@ -14151,6 +15530,12 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             else:
                 self.send_json({"error": "no icon"}, 404)
+        elif path == "/api/integration/tokens":
+            sess=self.session() or {}
+            r=integration_tokens_action({"action":["list"]},
+                role="admin" if DEMO else sess.get("role","user"),
+                username=sess.get("username",""))
+            return self.send_json(r, r.pop("_status",200))
         elif path == "/api/overview":
             self.send_json(overview())
         elif path == "/api/system":
@@ -14279,7 +15664,13 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_json(job or {"error": "unknown job"}, 200 if job else 404)
         elif path == "/api/files":
             from urllib.parse import parse_qs as _pq
-            self.send_json(list_files(_pq(urlparse(self.path).query).get("path", ["/srv"])[0]))
+            _q = _pq(urlparse(self.path).query)
+            self.send_json(list_files(
+                _q.get("path", ["/srv"])[0],
+                show_hidden=_q.get("hidden", ["0"])[0] in ("1", "true", "on"),
+                sort=_q.get("sort", ["name"])[0],
+                direction=_q.get("dir", ["asc"])[0],
+                query=_q.get("q", [""])[0]))
         elif path == "/api/files/view":
             from urllib.parse import parse_qs as _pq
             import mimetypes as _mt
@@ -14339,6 +15730,11 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
                 self.send_header("Content-Length", str(len(body))); self.end_headers()
                 self.wfile.write(body)
+        elif path.startswith("/api/apps/") and path.endswith("/access"):
+            sess = self.session() or {}
+            return self.send_json(app_access_data(
+                path[len("/api/apps/"):-len("/access")].strip("/"),
+                "admin" if DEMO else sess.get("role","user")))
         elif path == "/api/apps":
             st = state().get("apps", {})
             self.send_json([{**{k: a.get(k) for k in ("id", "name", "port", "category", "description", "image", "builtin", "logo_url", "website")}, **st.get(a["id"], {"installed": False, "running": False})}
@@ -14448,6 +15844,13 @@ management, and NAS mounts are not visible to those users.</p>
             if not rec or rec["exp"]<time.time() or rec["client_id"]!=client_id \
                     or not expected or not hmac.compare_digest(secret or "",expected):
                 return self.send_json({"error":"invalid_grant"},400)
+            _acl_app = app_id_for_oidc_client(client_id)
+            if _acl_app and not app_access_allowed(
+                    _acl_app, rec["username"], rec.get("role","user"))[0]:
+                audit("app_access.denied",
+                      f"{canonical_username(rec['username'])} {_acl_app} oidc-token")
+                return self.send_json({"error":"access_denied",
+                    "error_description":"This KirraNAS account is not allowed to open this app. Ask a KirraNAS admin."},403)
             token=secrets.token_urlsafe(32); OIDC_TOKENS[token]={"username":rec["username"],"role":rec.get("role","user")}
             scheme="https" if (ROOT / "cert.pem").exists() and not DEMO else "http"
             base=f"{scheme}://{self.headers.get('Host','localhost')}"
@@ -14475,6 +15878,25 @@ management, and NAS mounts are not visible to those users.</p>
             body=b'{"ok":true}'
             self.send_header("Content-Length",str(len(body))); self.end_headers()
             self.wfile.write(body); return
+        if path0 == "/api/integration/agent/checkin":
+            # Windows agents authenticate with their scoped Bearer token,
+            # not a portal session — no cookie, no CSRF header. Generic
+            # 401 on any failure; rate-limited in the token store.
+            length=int(self.headers.get("Content-Length",0))
+            if length>4096:
+                return self.send_json({"ok":False},413)
+            raw=self.rfile.read(length) if length else b""
+            try:
+                payload=json.loads(raw or b"{}")
+                if not isinstance(payload,dict): payload={}
+            except Exception:
+                payload={k:v[0] for k,v in parse_qs(raw.decode(errors="ignore")).items()}
+            auth=self.headers.get("Authorization","")
+            token=auth[7:].strip() if auth.startswith("Bearer ") else ""
+            result,code=integration_agent_checkin(
+                token,payload.get("agent_type",""),self.client_address[0],
+                payload.get("hostname",""),payload.get("version",""))
+            return self.send_json(result,code)
         if not DEMO and not self.authed():
             return self.send_json({"ok":False,"error":"login required"},401)
         if path0 == "/api/files/upload":
@@ -14493,6 +15915,11 @@ management, and NAS mounts are not visible to those users.</p>
         parts = [p for p in path.split("/") if p]
         if parts[:2] == ["api", "apps"] and len(parts) == 4:
             app_id, action = parts[2], parts[3]
+            if action == "access":
+                sess=self.session() or {}
+                return self.send_json(set_app_access(
+                    app_id, form, actor=sess.get("username",""),
+                    role="admin" if DEMO else sess.get("role","user")))
             if action == "install": return self.send_json(start_catalog_install(app_id,(form.get("mode") or ["docker"])[0]))
             if action in ("start", "stop", "restart"): return self.send_json(app_action(app_id, action))
             if action == "uninstall":
@@ -14501,6 +15928,11 @@ management, and NAS mounts are not visible to those users.</p>
                     remove_data=(form.get("remove_data") or [""])[0] in ("1","true","on"),
                     confirm=(form.get("confirm") or [""])[0],
                     role="admin" if DEMO else sess.get("role","user")))
+        if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="access":
+            sess=self.session() or {}
+            return self.send_json(set_app_access(
+                parts[2], form, actor=sess.get("username",""),
+                role="admin" if DEMO else sess.get("role","user")))
         if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="install": return self.send_json(start_bundle_install(parts[2], (form.get("mode") or ["docker"])[0]))
         if parts[:2]==["api","bundles"] and len(parts)==4 and parts[3]=="uninstall":
             sess=self.session() or {}
@@ -14570,9 +16002,18 @@ management, and NAS mounts are not visible to those users.</p>
             if not DEMO and sess.get("role") != "admin":
                 return self.send_json({"ok": False, "error": "Storage changes are admin only"}, 403)
             return self.send_json(start_pool_job(form))
-        if path == "/api/files": return self.send_json(file_action(form))
+        if path == "/api/files":
+            sess = self.session() or {}
+            return self.send_json(file_action(
+                form, user=sess.get("username", "demo" if DEMO else "")))
         if path == "/api/rclone/remotes":
             return self.send_json(rclone_remotes())
+        if path == "/api/integration/tokens":
+            sess=self.session() or {}
+            r=integration_tokens_action(form,
+                role="admin" if DEMO else sess.get("role","user"),
+                username=sess.get("username",""))
+            return self.send_json(r, r.pop("_status",200))
         if path == "/api/backup/jobs":
             sess=self.session() or {}
             return self.send_json(backup_jobs_action(form, sess.get("role","admin") if not DEMO else "admin"))
