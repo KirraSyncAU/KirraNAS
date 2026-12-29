@@ -1,5 +1,30 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 💾 **KirraBackup & Sync 0.3.8 embedded in KirraNAS (Rasel approved,
+  30 Dec 2026):** the finalised 0.3.8 kit (zip SHA256 verified) now
+  ships in `apps/kirrabackup/` — kit `engine.py` / `dashboard.py` /
+  `help_images.py` / `kirrabackup_service.py` (credit header added,
+  code otherwise intact) behind a KirraNAS wrapper `app.py`
+  (`--config/--port/--demo`, data dir = config parent under
+  `/srv/kirra-apps/kirrabackup`, plain HTTP LAN-only behind the
+  Gatekeeper HTTPS gate on 8478, first-run wizard + own login,
+  `/api/status` + `/health` reporting version 0.3.8). 0.3.8
+  features: selectable rclone option flags per job/sync pair,
+  UTF-8-safe shell output (Windows charmap crash gone), edit
+  jobs/sync pairs in place (same id/history), left-panel remote
+  tree. Existing jobs/settings migrate losslessly (original kept
+  once as `config.json.pre-migration.bak`, idempotent); demo writes
+  nothing. Docker compose volumes, native install script and the
+  bundle-refresh extra-files list copy/mount the new modules;
+  Default-section user-choice install unchanged. Integration
+  tokens: KirraNAS now mints **only** for agents connecting TO
+  KirraNAS (`kirrabackup-windows`); KirraWatch generates its own
+  agent token (KirraNAS only links/status) and legacy
+  `kirrawatch-windows` tokens no longer authenticate. Manifest
+  version 0.3.8. The standalone kirrabackup repo was not pushed.
+  Concept, idea and project management — Rasel Mahmud (founder);
+  developers Ashi and Arizrah; copyright contact
+  KirraSyncAU@gmail.com.
 - 🧭 **Navigation correction (Rasel, 30 Dec 2026):** the left icon
   rail is the main menu. Removed the duplicate portal top-tab bar and
   portal submenu, the duplicate in-window top tabs, and the generic
@@ -94,17 +119,16 @@
 - 🔌 **Settings → Integration agent tokens + KirraBackup & Sync
   structure (Rasel, 30 Dec 2026):** scoped, revocable, shown-once
   tokens (hash-only storage, audit, rate-limit) so the Windows Backup
-  app (`kba_…`) and KirraWatch Windows app (`kwa_…`) connect without
-  an admin password; admin-only create/list/revoke UI with plain
+  app (`kba_…`) connects TO KirraNAS without an admin password
+  (KirraWatch generates its own agent token); admin-only
+  create/list/revoke UI with plain
   step-by-step instructions and `POST /api/integration/agent/checkin`.
   KirraBackup & Sync: Default section, not default-install (user's
   choice), Gatekeeper SSO front door + own-login first-run wizard,
   native or Docker, data `/srv/kirra-apps/kirrabackup`, HTTPS 8478,
   status/progress, uninstall keep/remove data, lossless jobs/settings
-  migration to config v2. Finalised 0.3.8 is share-only/inaccessible
-  to this worker — not embedded, nothing labelled 0.3.8; drop-in
-  contract in `apps/kirrabackup/manifest.json`. KirraWatch app-side
-  token hook still flagged. Concept, idea and project management —
+  migration to config v2 (0.3.8 embed: see entry above). Concept,
+  idea and project management —
   Rasel Mahmud (founder); developers Ashi and Arizrah; copyright
   contact KirraSyncAU@gmail.com.
 - 🌐 **ISO DHCP enablement verified, not assumed (Rasel 30 Dec 2026):**

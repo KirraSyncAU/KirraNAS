@@ -7970,14 +7970,20 @@ def bundle_compose(bundle_id):
                "kirrawatch":(8767,"","--config /opt/kirrawatch-data/config.json --port 8767")}[bundle_id]
         _port,_pkgs,_args=_spec
         _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
-        _env='["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch" else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]'
-        # KirraBackup & Sync drop-in structure (30 Dec 2026): the app
-        # folder carries agent_tokens.py / migration.py / manifest.json
-        # beside app.py, so a finalised KirraBackup build drops in by
-        # replacing apps/kirrabackup/ without changing install wiring.
-        # Data (jobs/settings/tokens) stays in ./data under
+        _env=('["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch"
+              else '["KIRRABACKUP_HOME=/opt/kirrabackup-data"]' if bundle_id=="kirrabackup"
+              else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]')
+        # KirraBackup & Sync 0.3.8 embedded (30 Dec 2026): the kit
+        # modules (engine/dashboard/help_images/kirrabackup_service)
+        # plus agent_tokens.py / migration.py / manifest.json ship
+        # beside app.py and are all bind-mounted. Data
+        # (jobs/settings/tokens) stays in ./data under
         # /srv/kirra-apps/kirrabackup, preserved across updates.
         _vols=(f'"./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro",'
+               f'"./engine.py:/opt/{bundle_id}/engine.py:ro",'
+               f'"./dashboard.py:/opt/{bundle_id}/dashboard.py:ro",'
+               f'"./help_images.py:/opt/{bundle_id}/help_images.py:ro",'
+               f'"./kirrabackup_service.py:/opt/{bundle_id}/kirrabackup_service.py:ro",'
                f'"./agent_tokens.py:/opt/{bundle_id}/agent_tokens.py:ro",'
                f'"./migration.py:/opt/{bundle_id}/migration.py:ro",'
                f'"./manifest.json:/opt/{bundle_id}/manifest.json:ro",'
@@ -8038,7 +8044,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
-{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
+{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
 {"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
@@ -9576,8 +9582,8 @@ NATIVE_SPECS={
    "exec":"/usr/bin/python3 /opt/kirraencode/app.py --port 8765 --home {home}","env":{"KIRRAENCODE_HOME":"{home}"}},
  "kirrabackup":{"port":8766,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3 rclone openssh-client",
-   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
-   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{}},
+   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || cp apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || cp apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || cp apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || cp apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
+   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{"KIRRABACKUP_HOME":"{home}"}},
  "kirrawatch":{"port":8767,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3",
    "script":"mkdir -p /opt/kirrawatch && (cp /opt/kirranas/apps/kirrawatch/app.py /opt/kirrawatch/app.py 2>/dev/null || cp apps/kirrawatch/app.py /opt/kirrawatch/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraWatch/main/app.py -o /opt/kirrawatch/app.py)",
@@ -9882,9 +9888,9 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         if _shipped.resolve() != (folder/"app.py").resolve():
             shutil.copy2(_shipped,folder/"app.py")
         if bundle_id=="kirrabackup":
-            # Drop-in modules mounted by the compose file; data/ (jobs,
+            # 0.3.8 kit modules mounted by the compose file; data/ (jobs,
             # settings, agent tokens) is never touched here.
-            for _extra_file in ("agent_tokens.py","migration.py","manifest.json"):
+            for _extra_file in ("engine.py","dashboard.py","help_images.py","kirrabackup_service.py","agent_tokens.py","migration.py","manifest.json"):
                 _src_file=EMBEDDED_APPS_DIR/bundle_id/_extra_file
                 if _src_file.exists() and _src_file.resolve() != (folder/_extra_file).resolve():
                     shutil.copy2(_src_file,folder/_extra_file)

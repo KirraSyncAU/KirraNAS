@@ -55,25 +55,29 @@ Body: `{"agent_type": "kirrabackup-windows", "hostname": "...", "version": "..."
   A `kirrawatch-windows` check-in (or create request) is rejected —
   KirraWatch mints and validates its own agent tokens.
 
-## KirraBackup & Sync replacement status (honest built vs planned)
-- Built here: token store/auth/audit/rate-limit (`agent_tokens.py`),
-  Settings → Integration UI + admin-only create/list/revoke API and
-  the Bearer check-in endpoint wired into the portal (`app.py`),
-  lossless old-config migration (`migration.py`, applied on
-  KirraBackup load with the original kept as
-  `config.json.pre-migration.bak`), first-run wizard + own login in
-  the shipped KirraBackup app, app manifest (Default section only,
-  **not** default-install, Gatekeeper SSO front door + own-login
-  first-run wizard, native/Docker/LXC, data
-  `/srv/kirra-apps/kirrabackup`, HTTPS 8478, status icon,
-  `/api/status`, job stage/progress, uninstall keep/remove data),
-  tests. Token store: `data/agent-tokens.json` under the app folder
-  (keep-data uninstall preserves it, remove-data deletes it).
-- Blocked: embedding the finalised 0.3.8 app itself. It is share-only
-  and was not accessible to this worker (30 Dec 2026), so nothing here
-  is labelled 0.3.8. Drop-in contract (manifest.json): replace
-  `app.py`/modules in `apps/kirrabackup/`, keep config format v2 and
-  the token store/check-in/Gatekeeper/HTTPS wiring, then verify and
-  only then label it 0.3.8.
-- KirraBackup repo push: NOT done and not authorised by the replacement
-  direction — still needs Rasel's explicit yes.
+## KirraBackup & Sync 0.3.8 embedded (30 Dec 2026)
+- KirraBackup & Sync **0.3.8 is embedded** in KirraNAS
+  (`apps/kirrabackup/`: wrapper `app.py` + kit `engine.py`,
+  `dashboard.py`, `help_images.py`, `kirrabackup_service.py`, plus
+  `agent_tokens.py`, `migration.py`, `manifest.json` version 0.3.8),
+  Rasel-approved. Features: selectable rclone option flags per
+  job/sync pair, UTF-8-safe shell output, edit jobs/sync pairs in
+  place, left-panel remote tree. Docker compose volumes, the native
+  install script and the bundle-refresh extra-files list all
+  copy/mount the new modules beside `app.py`.
+- Built here: token store/auth/audit/rate-limit (`agent_tokens.py`,
+  `kirrabackup-windows` scope only), Settings → Integration UI +
+  admin-only create/list/revoke API and the Bearer check-in endpoint
+  wired into the portal (`app.py`), lossless old-config migration
+  (`migration.py`, applied on KirraBackup load with the original
+  kept once as `config.json.pre-migration.bak`, idempotent),
+  first-run wizard + own login gating the 0.3.8 dashboard, app
+  manifest (Default section only, **not** default-install,
+  Gatekeeper SSO front door + own-login first-run wizard,
+  native/Docker/LXC, data `/srv/kirra-apps/kirrabackup`, HTTPS 8478,
+  status icon, `/api/status` + `/health`, job stage/progress,
+  uninstall keep/remove data), tests. Token store:
+  `data/agent-tokens.json` under the app folder (keep-data uninstall
+  preserves it, remove-data deletes it).
+- The standalone kirrabackup repo was **not** pushed as part of this
+  embed.

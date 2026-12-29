@@ -3381,10 +3381,17 @@ class KirraNasTokenScopeTests(unittest.TestCase):
                          ["kirrabackup-windows"])
 
     def test_legacy_kwa_auto_revoked_and_never_checks_in(self):
-        # simulate a pre-correction kwa_ token in the store
-        store = app.agent_token_store()
-        rec, tok = store.create("Old-PC", "kirrawatch-windows", "admin")
-        self.assertTrue(tok.startswith("kwa_"))
+        # simulate a pre-correction kwa_ token left in the store file
+        # (the store itself no longer mints kirrawatch-windows)
+        import hashlib
+        tok = "kwa_legacy-test-token"
+        rec = {"id": "legacy000001", "name": "Old-PC",
+               "agent_type": "kirrawatch-windows",
+               "hash": hashlib.sha256(tok.encode()).hexdigest(),
+               "created_at": 1, "created_by": "admin",
+               "last_used_at": None, "use_count": 0, "revoked_at": None}
+        Path(app.agent_token_store().path).write_text(
+            json.dumps({"tokens": [rec], "audit": []}))
         out, code = app.integration_agent_checkin(
             tok, "kirrawatch-windows", "10.0.0.5")
         self.assertEqual((out["ok"], code), (False, 401))
