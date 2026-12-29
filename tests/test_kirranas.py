@@ -5,6 +5,7 @@ Run from the repo root:  python3 -m unittest discover -s tests -v
 import sys, json, tempfile
 import pathlib, unittest
 from pathlib import Path
+import os, tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app  # noqa: E402
@@ -1328,10 +1329,14 @@ class RcloneRemoteTests(unittest.TestCase):
                      "_rclone_config_paths", "/home"):
             self.assertIn(need, src)
     def test_backup_browse_picker(self):
+        # Ashi 0.3.8 is the standard backup UI (browse in its dashboard);
+        # KirraNAS keeps the browse API behind it.
         src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
-        for need in ("pickBackup('bkJobSrc'","pickBackup('bkJobDst'","/api/backup/browse",
-                     "Browse source","Browse destination","Select this folder"):
-            self.assertIn(need, src)
+        dash = (Path(__file__).resolve().parent.parent /
+                "apps/kirrabackup/dashboard.py").read_text()
+        self.assertIn("/api/backup/browse", src)
+        for need in ("openBrowse('jsrc')", "openBrowse('jdst')", "Browse…"):
+            self.assertIn(need, dash)
         orig = app.DEMO; app.DEMO = True
         try:
             root = app.backup_browse("")
@@ -2936,7 +2941,7 @@ class AppStoreMaximisedTests(unittest.TestCase):
         # added 30 Dec) pass max=true.
         src = Path(app.__file__).read_text()
         self.assertEqual(
-            src.count("openModule('store','App Store',980,680,true)"), 3)
+            src.count("openModule('store','App Store',980,680,true)"), 4)  # + Backup install/refresh
         self.assertNotIn("openModule('store','App Store',980,680)\"", src)
 
 class AllAppsDockerLxcTests(unittest.TestCase):
@@ -3407,6 +3412,83 @@ class KirraNasTokenScopeTests(unittest.TestCase):
         out, code = app.integration_agent_checkin(
             r["token"], "kirrabackup-windows", "10.0.0.6")
         self.assertEqual((out["ok"], code), (True, 200))
+
+
+class IntegrationRevealSettingsTests(unittest.TestCase):
+    """Rasel 30 Dec: Show current token + Generate NEW (KirraWatch
+    style), settings details table, collapsible File tools bar,
+    share Edit/Delete card buttons."""
+
+    def setUp(self):
+        import os, tempfile
+        self._os = os
+        self._demo = app.DEMO; app.DEMO = False
+        self._store = app._AGENT_TOKEN_STORE
+        self._audit = app.audit
+        self.audits = []
+        app.audit = lambda action, detail="": self.audits.append(action)
+        self.tmp = tempfile.mkdtemp()
+        os.environ["KIRRANAS_AGENT_TOKENS_PATH"] = str(
+            Path(self.tmp) / "agent-tokens.json")
+        app._AGENT_TOKEN_STORE = None
+
+    def tearDown(self):
+        app.DEMO = self._demo
+        app._AGENT_TOKEN_STORE = self._store
+        app.audit = self._audit
+        os.environ.pop("KIRRANAS_AGENT_TOKENS_PATH", None)
+
+    def test_reveal_rotate_settings_and_reauth(self):
+        r = app.integration_tokens_action(
+            form(action="create", name="Office-PC",
+                 agent_type="kirrabackup-windows"), "admin", "rasel")
+        self.assertTrue(r["ok"], r)
+        tid = r["record"]["id"]
+        # no password -> refused (not demo)
+        bad = app.integration_tokens_action(
+            form(action="reveal", id=tid), "admin", "rasel")
+        self.assertFalse(bad["ok"]); self.assertEqual(bad["_status"], 403)
+        # demo reauth bypass reveals same token
+        orig = app.DEMO; app.DEMO = True
+        try:
+            got = app.integration_tokens_action(
+                form(action="reveal", id=tid), "admin", "rasel")
+            self.assertEqual(got["token"], r["token"])
+            rot = app.integration_tokens_action(
+                form(action="rotate", id=tid), "admin", "rasel")
+            self.assertTrue(rot["ok"]); self.assertNotEqual(rot["token"], r["token"])
+        finally:
+            app.DEMO = orig
+        lst = app.integration_tokens_action(form(action="list"), "admin", "rasel")
+        st = lst["settings"]
+        for k in ("hostname", "lan_ip", "portal_port", "portal_url",
+                  "agent_url", "checkin_url", "rows", "active_count"):
+            self.assertIn(k, st)
+        self.assertEqual(st["portal_port"], 8768)
+        self.assertIn("agent_token.revealed", self.audits)
+        self.assertIn("agent_token.rotated", self.audits)
+
+    def test_ui_strings_toolbar_and_shares(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        for need in ("Show current token", "Generate NEW token",
+                     "auto-hides", "cannot show — hashed only",
+                     "integrationSettingsHtml", "Receiver / service",
+                     "fmToolsToggle", "kirra-fm-tools", "aria-expanded",
+                     "🧰 File tools", "deleteShare", "✏️ Edit",
+                     "🗑️ Delete", "folder and its files are NOT deleted","replaces the old KirraNAS backup section entirely","/gate/kirrabackup","/kirrabackup-icon.png",
+                     "Duplicati/UrBackup, Essential Eight"):
+            self.assertIn(need, src)
+        # share test action validates path
+        orig = app.DEMO; app.DEMO = True
+        try:
+            t = app.share_action(form(action="test", path="/srv/photos"),
+                                 role="admin")
+            self.assertTrue(t["ok"], t)
+            bad = app.share_action(form(action="test", path="relative"),
+                                   role="admin")
+            self.assertFalse(bad["ok"])
+        finally:
+            app.DEMO = orig
 
 
 class AppAccessAclTests(unittest.TestCase):
@@ -3882,7 +3964,7 @@ class AppStoreMaximisedTests(unittest.TestCase):
         # entry points (dock + Installed Apps button) pass max=true.
         src = Path(app.__file__).read_text()
         self.assertEqual(
-            src.count("openModule('store','App Store',980,680,true)"), 3)
+            src.count("openModule('store','App Store',980,680,true)"), 4)  # + Backup install/refresh
         self.assertNotIn("openModule('store','App Store',980,680)\"", src)
 
 class AllAppsDockerLxcTests(unittest.TestCase):

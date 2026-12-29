@@ -12,3 +12,4 @@ apps/kirrabackup/*
 !apps/kirrabackup/migration.py
 !apps/kirrabackup/manifest.json
 __pycache__/
+!apps/kirrabackup/icon.png

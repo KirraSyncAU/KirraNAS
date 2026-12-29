@@ -49,5 +49,7 @@
     "keep_data_option": true,
     "remove_data_option": true
   },
-  "version": "0.3.8"
+  "version": "0.3.8",
+  "icon": "/kirrabackup-icon.png (embedded exact kit bytes in app.py)",
+  "icon_note": "Ashi's KirraBackup & Sync icon from the 0.3.8 kit \u2014 our icon, no redraw."
 }

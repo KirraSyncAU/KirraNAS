@@ -59,9 +59,6 @@ only its own sections (starred main settings first); the floating
 dock remains; the bottom task bar is the job bar. KirraWatch and
 KirraBackup & Sync are the reference examples other Kirra apps follow.
 
-Credit: concept, idea, product vision, founder and project management —
-Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.
-Copyright contact: KirraSyncAU@gmail.com.
 
 ## Hybrid in KirraNAS (Rasel approved, 30 Dec 2026)
 
@@ -204,8 +201,19 @@ section only. Implemented in the portal:
    agent tokens (`kwa_`) inside KirraWatch; KirraNAS shows link/status
    only and never mints or validates `kwa_`. Legacy `kwa_` tokens are
    auto-revoked on first list with a migration note and audit entry,
-   and never authenticate again. Hashed storage, shown-once, revoke
-   and audit are unchanged. See `docs/INTEGRATION-AGENT-TOKENS.md`.
+   and never authenticate again. Show current token (admin password+TOTP,
+   auto-hide 60s, audited; encrypted at rest, legacy hashed-only
+   labelled cannot-show) and Generate NEW rotate are standard, with
+   settings details (hostname/IP/port/agent URL/status). See `docs/INTEGRATION-AGENT-TOKENS.md`.
+
+
+6. **Collapsible tool bars:** dense toolbars (File Manager) use a slim
+   show/hide bar like the bottom task button — key actions/search stay
+   visible, full toolbar expands below, remembered per browser,
+   keyboard accessible (`aria-expanded`), mobile friendly. Selection
+   bars still appear when items are ticked.
+7. **Share cards:** every share has Edit, Edit permissions and Delete.
+   Delete removes share configuration only, never folder/files.
 
 Credit: concept, idea, product vision, founder and project management —
 Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.

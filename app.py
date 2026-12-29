@@ -5,7 +5,7 @@ Overview/storage/shares/users management (config-recorded, snippets for admin
 to apply) and a Docker Compose app store. We do not recreate Immich,
 Jellyfin, Nextcloud or OnlyOffice — KirraNAS installs and manages them.
 """
-import argparse, collections, ctypes, grp, hashlib, hmac, html, json, os, platform, pwd, re, secrets, shlex, shutil, socket, stat, struct, subprocess, sys, tarfile, tempfile, threading, time, zipfile
+import argparse, base64, collections, ctypes, grp, hashlib, hmac, html, json, os, platform, pwd, re, secrets, shlex, shutil, socket, stat, struct, subprocess, sys, tarfile, tempfile, threading, time, zipfile
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1099,7 +1099,17 @@ def share_action(form, role="user"):
             save_json(CONFIG_PATH, cfg)
         audit("share.delete", f"{name} ({proto})")
         return {"ok": True,
-                "message": f"Share {name} deleted (folder kept).\n" + apply_all_shares()}
+                "message": f"✅ Share {name} deleted — share configuration only, folder and files kept ({removed.get('path','')}).\n" + apply_all_shares()}
+    if action == "test":
+        path = form.get("path", [""])[0].strip()
+        if not path.startswith("/") or ".." in path.split("/"):
+            return {"ok": False, "error": "path must be an absolute folder path"}
+        exists = DEMO or Path(path).is_dir()
+        return {"ok": exists,
+                "message": (f"✅ Folder exists: {path}" if exists else
+                            f"⚠️ Folder does not exist yet: {path} — "
+                            "create it in File Manager or Browse to an existing folder."),
+                "exists": exists, "path": path}
     share, err = _share_from_form(form)
     if err:
         return {"ok": False, "error": err}
@@ -7612,6 +7622,57 @@ def agent_token_store():
         audit(event, json.dumps(detail, sort_keys=True))
     _AGENT_TOKEN_STORE = _agent_tokens_module().AgentTokenStore(path, audit=_audit)
     return _AGENT_TOKEN_STORE
+def integration_settings(tokens=None):
+    """KirraWatch main-settings style details for Integration page."""
+    tokens = tokens or []
+    port = int(config().get("portal_port", 8768) or 8768)
+    try:
+        ip = lan_ip()
+    except Exception:
+        ip = ""
+    host = socket.gethostname()
+    active = [t for t in tokens if not t.get("revoked_at")]
+    return {
+        "hostname": host, "lan_ip": ip, "portal_port": port,
+        "portal_url": f"https://{ip or host}:{port}/",
+        "hostname_url": f"https://{host}.local:{port}/",
+        "agent_url": f"https://{ip or host}:{port}",
+        "checkin_path": "/api/integration/agent/checkin",
+        "checkin_url": f"https://{ip or host}:{port}/api/integration/agent/checkin",
+        "status": "running", "lan_only": True,
+        "token_count": len(tokens), "active_count": len(active),
+        "agent_types": list(KIRRANAS_AGENT_TYPES.values()),
+        "heartbeat": "agent check-in updates last used (no fixed interval)",
+        "rows": [
+            {"service": "Portal HTTPS", "port": str(port),
+             "point": "Browser + Windows agent server address",
+             "status": f"on · {host}.local"},
+            {"service": "Agent check-in", "port": str(port),
+             "point": "POST /api/integration/agent/checkin (Bearer token)",
+             "status": "token set" if active else "no tokens yet"},
+            {"service": "Windows Backup agent", "port": "portal port",
+             "point": "Connect to KirraNAS with token below",
+             "status": f"{len(active)} active token(s)"},
+        ],
+    }
+def _integration_reauth(form, username):
+    """Admin password (+ TOTP if enabled) before reveal/rotate."""
+    if DEMO:
+        return ""
+    password = (form.get("password") or [""])[0]
+    if not password:
+        return "Enter your admin password to show the current token."
+    role, _src = authenticate(username, password)
+    if role != "admin":
+        audit("agent_token.reauth_failed", canonical_username(username))
+        return "Admin password does not match."
+    secrets_map = config().get("totp", {}) or {}
+    _legacy, rec = _casefold_lookup(secrets_map, canonical_username(username))
+    if rec and rec.get("enabled"):
+        if not totp_valid(rec.get("secret", ""), (form.get("totp") or [""])[0]):
+            audit("agent_token.reauth_failed", canonical_username(username))
+            return "Enter a current 6-digit authenticator code."
+    return ""
 def integration_tokens_action(form, role="user", username=""):
     """Admin-only create/list/revoke for Settings > Integration.
     Returns a JSON dict; "_status" carries the HTTP status for the route."""
@@ -7636,6 +7697,7 @@ def integration_tokens_action(form, role="user", username=""):
                       f"{migrated} legacy kirrawatch-windows token(s) "
                       "revoked; KirraWatch mints its own tokens")
             return {"ok": True, "tokens": tokens,
+                    "settings": integration_settings(tokens),
                     "agent_types": [{"id": k, "label": v}
                                     for k, v in KIRRANAS_AGENT_TYPES.items()],
                     "migration_note": LEGACY_TOKEN_NOTE if any(
@@ -7651,7 +7713,26 @@ def integration_tokens_action(form, role="user", username=""):
             rec, token = store.create(name, agent_type,
                                       canonical_username(username) or "admin")
             return {"ok": True, "token": token, "record": rec,
-                    "message": "Token created. Copy it now — you will not see it again."}
+                    "message": "Token created. Copy it now, or show it later here with your admin password."}
+        if act in ("reveal", "rotate"):
+            err = _integration_reauth(form, username)
+            if err:
+                return {"ok": False, "error": err, "_status": 403}
+            token_id = (form.get("id") or [""])[0].strip()
+            by = canonical_username(username) or "admin"
+            if act == "reveal":
+                token, why = store.reveal(token_id, by)
+                if not token:
+                    return {"ok": False, "error": why, "_status": 400}
+                audit("agent_token.revealed", f"{token_id} by {by}")
+                return {"ok": True, "token": token,
+                        "message": "Current token shown. It auto-hides in 60 seconds. Never share it in chat, email or screenshots."}
+            rec, token_or_why = store.rotate(token_id, by)
+            if not rec:
+                return {"ok": False, "error": token_or_why, "_status": 400}
+            audit("agent_token.rotated", f"{rec['name']} by {by}")
+            return {"ok": True, "token": token_or_why, "record": rec,
+                    "message": "New token generated — the old token has stopped working. Update that PC now."}
         if act == "revoke":
             token_id = (form.get("id") or [""])[0].strip()
             if not store.revoke(token_id, canonical_username(username) or "admin"):
@@ -8044,7 +8125,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
-{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. The in-portal KirraBackup & Sync module stays too, and existing jobs/settings are preserved on update."},
+{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. KirraBackup & Sync 0.3.8 is the standard backup app (Ashi's icon); existing jobs/settings are preserved on update."},
 {"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
@@ -8353,8 +8434,13 @@ def app_icon_name(app_id="", name="", category=""):
             return icon
     return _CATEGORY_ICONS.get(category,"box")
 
+KIRRABACKUP_ICON_B64 = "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"  # Ashi 0.3.8 kit icon, exact bytes
 def app_icon_svg(app_id="", name="", category="", size=18):
-    """Inline SVG icon for an app — relevant type icon, never a letter."""
+    """Inline SVG icon for an app — relevant type icon, never a letter.
+    KirraBackup uses Ashi's 0.3.8 kit icon (our icon, no redraw)."""
+    if app_id == "kirrabackup":
+        return (f'<img class=licon src="/kirrabackup-icon.png" '
+                f'alt="KirraBackup & Sync icon" width="{size}" height="{size}">')
     paths=_ICON_PATHS[app_icon_name(app_id,name,category)]
     return (f'<svg class=licon width="{size}" height="{size}" viewBox="0 0 24 24" '
             f'fill="none" stroke="currentColor" stroke-width="2" '
@@ -11647,8 +11733,10 @@ def page(username="admin"):
         nfs_badge = (f"<span class='badge info'>{len(sh.get('nfs_clients') or [])} NFS client"
                      f"{'s' if len(sh.get('nfs_clients') or []) != 1 else ''}</span>"
                      ) if sh.get("protocol") == "nfs" and sh.get("nfs_clients") else ""
-        edit_btn = (f"<button class=ghost onclick='editShare({json.dumps(sh['name'])},"
-                    f"{json.dumps(sh['protocol'])})'>🔐 Edit permissions</button>")
+        _n, _pr = json.dumps(sh['name']), json.dumps(sh['protocol'])
+        edit_btn = (f"<button class=ghost onclick='editShare({_n},{_pr})'>✏️ Edit</button>"
+                    f"<button class=ghost onclick='editShare({_n},{_pr})'>🔐 Edit permissions</button>"
+                    f"<button class='ghost danger' onclick='deleteShare({_n},{_pr})'>🗑️ Delete</button>")
         return (f"<div class=vcard><div class=vhead><b>📁 {e(sh['name'])}</b>"
                 f"<span class='badge info'>{e(sh['protocol'].upper())}</span>"
                 f"<span class='badge {'warn' if sh.get('readonly') else 'ok'}'>"
@@ -11971,6 +12059,20 @@ details.raw pre{font-size:11.5px}
 .fmviewbtn.active{background:#e8b64c;color:#241a45}
 .fmitem.hiddenitem{opacity:.62}.fmitem.hiddenitem .nm{font-style:italic}
 .fmtoolbar{gap:6px}.fmtoolbar button:disabled{opacity:.4;cursor:not-allowed}
+/* Collapsible File tools bar (Rasel, 30 Dec 2026): slim show/hide bar
+   like the bottom task button; full toolbar expands below it. */
+.fmbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 10px;margin:8px 0;
+background:rgba(18,8,38,.78);border:1px solid rgba(255,255,255,.16);border-radius:12px}
+.fmbar .fmbarTitle{font-weight:750}
+#fmToolsToggle{cursor:pointer;background:rgba(255,255,255,.1);color:#f6f2ff;
+border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:7px 12px;min-height:38px}
+#fmToolsToggle:hover,#fmToolsToggle[aria-expanded=true]{background:rgba(232,182,76,.28)}
+#fmToolsToggle:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+.fmbar #fmSearch{flex:1 1 160px;min-width:130px}
+#fmTools{overflow:hidden;max-height:0;opacity:0;transition:max-height .28s ease,opacity .2s ease}
+#fmTools.open{max-height:420px;opacity:1}
+@media(max-width:760px){.fmbar{gap:6px}.fmbar .fmbarTitle{display:none}
+#fmTools.open{max-height:560px}}
 #fmSearch{min-width:170px}.fmprops{width:100%;border-collapse:collapse}
 .fmprops td{padding:6px 8px;border-bottom:1px solid #3a2a6a;vertical-align:top}
 .fmprops td:first-child{color:#b9aede;width:150px}
@@ -12079,7 +12181,7 @@ body.menu-max .dockexpand{display:flex}
 </div>
 <div class=dockgroup data-group=apps><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Kirra Apps group">📦 Kirra Apps <span class=chev>▾</span></button>
 __STORE_DOCK__
-<button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic>🔄</span>KirraBackup</button>
+<button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic><img src="/kirrabackup-icon.png" alt="" width="22" height="22"></span>KirraBackup</button>
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 <button class=dockbtn data-win=nvr onclick="openModule('nvr','KirraNVR — Cameras',1100,760,true)"><span class=ic>📹</span>KirraNVR</button>
 __DOCKER_DOCK__
@@ -12181,6 +12283,14 @@ __STORE_BTN__
 <template id=tpl-files>
 <h2>File Manager <button class=ghost title='Help: how this works' onclick="openHelp('files')">❓</button></h2>
 <p class=muted>Browse pools, mounts and home folders (/srv, /mnt, /home). Drag &amp; drop files <b>or whole folders</b> anywhere in the grid to upload — folder structure is kept, progress shows in a window. Tick items (or use ⋯ / right-click) for <b>copy, cut, duplicate, compress, properties, share link</b> and more; archives get <b>📦 Extract here / to folder</b>. Hidden files stay hidden until you turn them on. Shortcuts: Ctrl+A select all · Ctrl+C/X/V copy/cut/paste · Ctrl+D duplicate · Ctrl+F search · H hidden files · N new folder · Shift+N new text file · F2 rename · Delete · Alt+←/→ back/forward · Alt+↑ up · F5 refresh · Esc clear.</p>
+<div class=fmbar role=toolbar aria-label="File tools">
+<button type=button id=fmToolsToggle aria-expanded="true" aria-controls="fmTools" title="Show or hide file tools">🧰 File tools <span id=fmToolsChevron>▴</span></button>
+<span class=fmbarTitle>File tools</span>
+<button class=ghost onclick="fmGo('/srv')">💾 /srv</button>
+<button class=ghost id=fmBarUpload>⬆ Upload</button>
+<span id=fmBarSearchSlot></span>
+</div>
+<div id=fmTools class=open>
 <div class="btnrow fmtoolbar">
 <button class=ghost onclick="fmGo('/srv')">💾 /srv (pools)</button>
 <button class=ghost onclick="fmGo('/mnt')">🔌 /mnt (mounts)</button>
@@ -12215,6 +12325,7 @@ __STORE_BTN__
 <button class="ghost fmviewbtn" id=fmSizeM title="Medium thumbnails">M</button>
 <button class="ghost fmviewbtn" id=fmSizeL title="Large thumbnails">L</button>
 </div>
+</div>
 <p><b id=fmPath>/srv</b> <span class=muted id=fmCount></span></p>
 <div id=fmList></div><div id=fmBottom></div>
 </template>
@@ -12238,51 +12349,11 @@ __STORE_BTN__
 <p class=muted>🟢 running &nbsp; 🟠 starting / degraded &nbsp; 🔴 stopped / failed &nbsp;·&nbsp; Start/Stop/Restart shows a progress window and appears in the bottom task bar.</p>
 <p><input id=svcSearch placeholder="Filter services…"> <button class=ghost id=svcRefresh>↻ Refresh</button></p>
 <table><tr><th></th><th>Service</th><th>State</th><th>PID</th><th>At boot</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
-<template id=tpl-backup><h2>🔄 KirraBackup & Sync <button class=ghost title='Help: how this works' onclick="openHelp('backup')">❓</button></h2>
-<p class=muted>Powered by <b>rclone</b> — sync to local folders, NAS shares and 70+ cloud storages (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP and more).</p>
-<h3>Cloud remotes <button class=ghost id=bkRefreshRemotes>↻ Refresh remotes</button></h3><div id=bkRemotes class=muted>Loading…</div>
-<div class=btnrow><input id=bkRemoteName placeholder="Remote name e.g. gdrive" style=flex:1>
-<select id=bkRemoteType><option>drive</option><option>onedrive</option><option>s3</option>
-<option>b2</option><option>webdav</option><option>sftp</option><option>smb</option>
-<option>dropbox</option><option>box</option><option>pcloud</option></select>
-<button class=ghost id=bkAddRemote>➕ Add remote</button></div>
-<p class=muted>Adding a remote opens rclone config in the Shell for sign-in; then press <b>↻ Refresh remotes</b> and it appears here, usable as source/destination like <code>gdrive:Backups</code>. Remotes added as your own user (SSH/terminal) and as root are both shown, with the owning account.</p>
-<h3>Connect a network share</h3>
-<p class=muted>Step by step: choose type, enter details, test, pick the share, connect — it mounts under /mnt and appears in File Manager and sync jobs.</p>
-<div class=btnrow><button class=ghost onclick="shareWizard('smb')">🪟 SMB / Windows share</button>
-<button class=ghost onclick="shareWizard('nfs')">🐧 NFS share</button>
-<button class=ghost onclick="shareWizard('sftp')">🔐 SFTP server</button>
-<button class=ghost onclick="shareWizard('webdav')">🌐 WebDAV</button></div>
-<div id=shareWiz></div>
-<h3>Unified backup jobs (rclone + Duplicati + UrBackup)</h3>
-<p class=muted>One job model, three upstream engines (credited, never forked): <b>rclone</b> cloud sync/mount, <b>Duplicati</b> encrypted deduplicated versioned backup, <b>UrBackup</b> PC file+image backup. Essential Eight: regular, versioned/encrypted, offline/immutable copy, tested restores. 3-2-1: 3 copies, 2 media, 1 off-site.</p>
-<div id=bkJobs class=muted>Loading jobs…</div><div id=bkE8 class=muted></div>
-<div class=btnrow><input id=bkJobName placeholder="Job name e.g. Family photos"></div>
-<div class=btnrow><input id=bkJobSrc placeholder="Source — browse pools, shares, home or cloud" style=flex:1><button type=button class=ghost onclick="pickBackup('bkJobSrc','Choose backup source')">📁 Browse source</button></div>
-<div class=btnrow><input id=bkJobDst placeholder="Destination — browse pools, shares, home or cloud" style=flex:1><button type=button class=ghost onclick="pickBackup('bkJobDst','Choose backup destination')">📁 Browse destination</button></div>
-<p class=muted>No path typing needed: Browse opens a window with pools, mounted shares, home folders and your cloud remotes — click through folders, then <b>Select this folder</b>. You can also name a new sub-folder there (e.g. Backups) for the destination.</p>
-<div class=btnrow><select id=bkJobEngine><option value=rclone-versioned>rclone versioned copy</option><option value=rclone-sync>rclone sync/mirror</option><option value=duplicati>Duplicati encrypted dedup</option><option value=urbackup>UrBackup PC image+file</option></select>
-<label><input type=checkbox id=bkJobEnc> Encryption (crypt remote)</label><input id=bkJobRet type=number value=30 min=1 max=3650 title="Retention days" style=width:90px><input id=bkJobSched placeholder="Schedule 0 2 * * *" style=width:130px><button id=bkJobAdd>➕ Add job</button></div>
-<div class=btnrow><button class=ghost onclick="installBundle('duplicati')">Install Duplicati bundle</button><button class=ghost onclick="installBundle('urbackup')">Install UrBackup bundle</button><span class=muted>Open via Installed Apps gate after install.</span></div>
-<h3>Windows agent (rclone)</h3><p class=muted>Download a PowerShell script: installs rclone on Windows, connects to this NAS, versioned backup + daily Scheduled Task. Optional mount as drive K: with WinFsp.</p>
-<div class=btnrow><input id=bkWinShare placeholder="Share e.g. backups" value=backups><input id=bkWinTime value=02:00 style=width:80px><a class=btnlink id=bkWinDl href="/api/backup/windows-agent.ps1" download>⬇ Download Windows agent (.ps1)</a></div>
-<h3>Sync job</h3>
-<p class=muted>Folder-to-folder and share-to-share sync with rsync. Pick source and destination, run now or schedule it. Works with local pools and mounted NAS shares (/mnt/nas3, /mnt/hub4, /mnt/hub6).</p>
-<div class=btnrow><input id=bkSrc placeholder="Source folder" style=flex:1>
-<button class=ghost onclick="pickBackup('bkSrc','Choose sync source')">📁 Browse</button></div>
-<div class=btnrow><input id=bkDst placeholder="Destination folder" style=flex:1>
-<button class=ghost onclick="pickBackup('bkDst','Choose sync destination')">📁 Browse</button></div>
-<p><label><input type=checkbox id=bkDelete> Mirror (delete files at destination that are gone from source)</label></p>
-<p><select id=bkMode><option value=sync>Sync (mirror)</option>
-<option value=copy>Copy (add/update only)</option><option value=move>Move</option>
-<option value=check>Check (verify)</option></select></p>
-<div class=btnrow><button id=bkRun>▶ Run now</button>
-<select id=bkFreq onchange="bkCron()"><option value=daily>Daily</option><option value=weekly>Weekly</option><option value=monthly>Monthly</option><option value=hourly>Hourly</option><option value=custom>Custom cron</option></select>
-<span id=bkDays><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=0> Sun</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=1> Mon</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=2> Tue</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=3> Wed</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=4> Thu</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=5> Fri</label><label class=pill style="cursor:pointer"><input type=checkbox class=bkDay value=6> Sat</label></span>
-<input id=bkTime type=time value="02:00" onchange="bkCron()">
-<input id=bkSched placeholder="0 2 * * *" style=flex:1>
-<button class=ghost id=bkAddSched>⏰ Schedule</button></div>
-<pre id=bkOut style="background:#0a0618;border:1px solid #4a3a7a;border-radius:12px;padding:12px;max-height:300px;overflow:auto;white-space:pre-wrap;font:12px monospace"></pre>
+<template id=tpl-backup><h2><img src="/kirrabackup-icon.png" alt="KirraBackup & Sync icon" width="30" height="30" style="vertical-align:-6px"> KirraBackup &amp; Sync <button class=ghost title='Help: how this works' onclick="openHelp('backup')">❓</button></h2>
+<p class=muted>Ashi's KirraBackup &amp; Sync <b>0.3.8</b> is the standard and replaces the old KirraNAS backup section entirely — Overview cards, Connected servers &amp; shares, Duplicati/UrBackup, Essential Eight, tabs and bottom job bar are all inside it. KirraNAS provides only the wrapper: Gatekeeper SSO / own login + first-run wizard, data in <code>/srv/kirra-apps/kirrabackup</code>, App Store install (user choice), Integration agent tokens.</p>
+<div class=btnrow><button onclick="window.open('/gate/kirrabackup','_blank')">Open KirraBackup &amp; Sync 0.3.8 ↗</button>
+<button class=ghost onclick="openModule('store','App Store',980,680,true)">Install / refresh in App Store</button></div>
+<iframe id=bkEmbedded title="KirraBackup & Sync 0.3.8" src="/gate/kirrabackup" style="width:100%;height:calc(100vh - 260px);min-height:640px;border:1px solid #4a3a7a;border-radius:14px;background:#170f2e;margin:10px 0"></iframe>
 </template>
 <template id=tpl-nvr><h2>📹 KirraNVR — Cameras <button class=ghost title='Help: how this works' onclick="openHelp('kirranvr')">❓</button></h2>
 <p class=muted>Auto-discover cameras, one-click add with brand suggestions, record to your pool/share. No RTSP path hunting, no YAML. Live view + recording engine: install/open the <b>KirraNVR bundle</b> (App Store) — it opens through the gate with <b>Continue with KirraNAS</b>.</p><div class=btnrow><button onclick=\"window.open('/gate/kirranvr','_blank')\">📹 Open KirraNVR ↗ (new tab)</button><span class=muted>Continue with KirraNAS = auto-login; or KirraNVR login.</span></div>
@@ -12357,7 +12428,7 @@ __STORE_BTN__
 <form class=inline id=shareForm><input name=name placeholder="Share name" required><input name=path id=sharePath placeholder="/srv/photos" required><button type=button class=ghost onclick="pickFolder(document.getElementById('sharePath').value||'/srv',p=>document.getElementById('sharePath').value=p)">📁 Browse</button>
 <select name=protocol><option value=smb>SMB</option><option value=nfs>NFS</option></select>
 <label><input type=checkbox name=readonly> read-only</label><button>Add share</button></form>
-<p class=muted>Click <b>🔐 Edit permissions</b> on any share to set per-user/group read/write/deny, guest access and NFS clients. Saving writes Samba/NFS config, reloads both, and mirrors permissions into folder ACLs.</p></template>
+<p class=muted>Each share card has <b>✏️ Edit</b> (name, folder path with Browse, SMB/NFS, read-only, guest, permissions), <b>🔐 Edit permissions</b>, and <b>🗑️ Delete</b> (removes the share only — folder and files are kept). Saving writes Samba/NFS config, reloads both, and mirrors permissions into folder ACLs.</p></template>
 
 
 <template id=tpl-directory>
@@ -12476,12 +12547,12 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <button>Save settings</button></form>
 
 <h3>🔌 Integration — Windows agent tokens</h3>
-<p class=muted>Connect the <b>Windows Backup agent</b> to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>). KirraNAS mints tokens <b>only for agents connecting to KirraNAS</b>. Tokens are shown <b>once</b> when created — only a hash is stored on the NAS.</p>
+<p class=muted>Connect the <b>Windows Backup agent</b> to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>). KirraNAS mints tokens <b>only for agents connecting to KirraNAS</b>. New tokens can be shown again here with your admin password (stored encrypted on the NAS, hash used for checking). Older hashed-only tokens cannot be shown — generate a new token to enable show.</p>
 <p class=muted>👁️ <b>KirraWatch:</b> its Windows agent token is created <b>inside KirraWatch</b> (KirraWatch mints its own tokens) — KirraNAS does not mint KirraWatch tokens. <button type=button class=ghost onclick="openModule('store','App Store',980,680,true)">Open App Store — KirraWatch</button></p>
 <ol class=muted>
 <li>Install the Windows app on the PC.</li>
 <li>Here, pick the agent type, name the token after the PC (e.g. “Office-PC backup”), and create it.</li>
-<li>Copy the token shown once.</li>
+<li>Copy the token. Later, <b>Show current token</b> reveals it again after your admin password (auto-hides in 60 seconds); <b>Generate NEW token</b> replaces it and the old one stops working.</li>
 <li>In the Windows app choose “Connect to KirraNAS”, enter <code>https://&lt;this-nas&gt;:8768</code> and paste the token.</li>
 <li>Press Test connection in the Windows app — the token’s “last used” below updates.</li>
 <li>Lost PC or changed your mind? Revoke the token below; that PC stops connecting immediately. Create a fresh token to reconnect.</li>
@@ -12492,7 +12563,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <label>Token name (PC name)<br><input id=integrationTokenName size=28 placeholder="e.g. Office-PC backup"></label>
 <button type=button onclick="integrationCreate()">Create token</button>
 <button type=button onclick="integrationLoad()">Refresh</button></p>
-<div id=integrationShownOnce></div>
+<div id=integrationSettings></div><div id=integrationShownOnce></div>
 <div id=integrationBox><p class=muted>Loading tokens…</p></div>
 <div id=integrationMsg></div>
 
@@ -12643,26 +12714,75 @@ async function raFreeSsl(){const o=document.getElementById('raOut');o.textConten
 async function raByo(){const o=document.getElementById('raOut');o.textContent='Validating…';
  const r=await post('/api/remote-access',{action:'byo-cert',cert:document.getElementById('raCert').value,key:document.getElementById('raKey').value,domain:document.getElementById('raDomain').value});
  o.textContent=r.message||r.error||'Done';raLoad();}
+let integrationHideTimer=null;
+function integrationSettingsHtml(st){
+ if(!st)return '';
+ return '<p>Status: <b style="font-size:20px">running · LAN only</b> · hostname <b>'+esc(st.hostname)+'</b> · LAN IP <b>'+esc(st.lan_ip||'—')+'</b> · portal <code>'+esc(st.portal_url)+'</code> · agent URL <code>'+esc(st.agent_url)+'</code></p>'
+ +'<table><tr><th>Receiver / service</th><th>Port</th><th>What to point here</th><th>Status</th></tr>'
+ +(st.rows||[]).map(r=>'<tr><td>'+esc(r.service)+'</td><td>'+esc(r.port)+'</td><td>'+esc(r.point)+'</td><td>'+esc(r.status)+'</td></tr>').join('')
+ +'</table><p class=muted>LAN-only — never port-forward the portal/agent endpoint. Check-in: <code>'+esc(st.checkin_url)+'</code> · '+esc(st.heartbeat)+' · '+st.active_count+'/'+st.token_count+' token(s) active.</p>';}
 async function integrationLoad(){const b=document.getElementById('integrationBox');if(!b)return;
  try{const r=await(await fetch('/api/integration/tokens')).json();
   if(!r.ok){b.innerHTML='<p>🔒 '+esc(r.error||'Integration tokens are admin only.')+'</p>';return;}
+  const sb=document.getElementById('integrationSettings');if(sb)sb.innerHTML=integrationSettingsHtml(r.settings);
   const fmtTs=t=>t?new Date(t*1000).toLocaleString():'never';
   const typeLabel=t=>t==='kirrawatch-windows'?'KirraWatch Windows (legacy — revoked; mint in KirraWatch)':'Windows Backup';
-  b.innerHTML=(r.migration_note?'<p class=muted>ℹ️ '+esc(r.migration_note)+'</p>':'')+(r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th></th></tr>'
-   +r.tokens.map(t=>'<tr><td>'+esc(t.name)+'</td><td>'+esc(typeLabel(t.agent_type))+'</td><td>'+esc(fmtTs(t.created_at))+' by '+esc(t.created_by||'')+'</td><td>'+esc(fmtTs(t.last_used_at))+'</td><td>'+esc(t.use_count||0)+'</td><td>'+(t.revoked_at?'🔴 revoked '+esc(fmtTs(t.revoked_at)):'🟢 active')+'</td><td>'+(t.revoked_at?'':'<button type=button onclick="integrationRevoke(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">Revoke</button>')+'</td></tr>').join('')
+  b.innerHTML=(r.migration_note?'<p class=muted>ℹ️ '+esc(r.migration_note)+'</p>':'')+(r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th>Current token</th></tr>'
+   +r.tokens.map(t=>'<tr><td>'+esc(t.name)+'</td><td>'+esc(typeLabel(t.agent_type))+'</td><td>'+esc(fmtTs(t.created_at))+' by '+esc(t.created_by||'')+'</td><td>'+esc(fmtTs(t.last_used_at))+'</td><td>'+esc(t.use_count||0)+'</td><td>'+(t.revoked_at?'🔴 revoked '+esc(fmtTs(t.revoked_at)):'🟢 active')+'</td><td>'
+    +(t.revoked_at?'':'<div class=btnrow>'
+      +(t.revealable?'<button type=button onclick="integrationReveal(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">👁 Show current token</button>'
+                     :'<span class=muted>cannot show — hashed only; generate new to enable show</span>')
+      +'<button type=button onclick="integrationRotate(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">Generate NEW token</button>'
+      +'<button type=button onclick="integrationRevoke(\''+esc(t.id)+'\',\''+esc(t.name)+'\')">Revoke</button></div>')
+    +'</td></tr>').join('')
    +'</table>':'<p class=muted>No agent tokens yet. Create one above for each Windows PC.</p>');
  }catch(e){b.innerHTML='<p class=muted>Could not load tokens: '+esc(e.message)+'</p>';}}
+function integrationShowToken(title,token,note){
+ const shown=document.getElementById('integrationShownOnce');if(!shown)return;
+ clearTimeout(integrationHideTimer);
+ shown.innerHTML='<div class=appcard><h3>🔑 '+esc(title)+'</h3><p>'+esc(note)+'</p>'
+  +'<p class=muted>Admin only. Auto-hides after 60 seconds. Never share it in chat, email or screenshots.</p>'
+  +'<p><input id=integrationTokenValue size=52 readonly value="'+esc(token)+'"> '
+  +'<button type=button onclick="integrationCopy()">Copy token</button> '
+  +'<button type=button class=ghost onclick="integrationHide()">Hide</button></p></div>';
+ const inp=document.getElementById('integrationTokenValue');inp.focus();inp.select();
+ integrationHideTimer=setTimeout(integrationHide,60000);}
+function integrationHide(){clearTimeout(integrationHideTimer);
+ const shown=document.getElementById('integrationShownOnce');
+ if(shown)shown.innerHTML='<p class=muted>Token hidden. Use Show current token to reveal it again.</p>';}
+async function integrationReauthFields(actionLabel){
+ const r=await kirraDialog({title:actionLabel,icon:'🔑',okLabel:actionLabel,
+  explain:'Confirm it is you: enter your KirraNAS admin password. If authenticator 2FA is enabled, also enter the 6-digit code.',
+  fields:[{name:'password',label:'Admin password',type:'password',required:true},
+          {name:'totp',label:'6-digit code (only if 2FA enabled)'}]});
+ return r;}
+async function integrationReveal(id,name){
+ const cred=await integrationReauthFields('Show current token');
+ if(!cred)return;
+ const r=await post('/api/integration/tokens',{action:'reveal',id,password:cred.password,totp:cred.totp||''});
+ if(r.ok&&r.token)integrationShowToken('Current token for '+name,r.token,
+  'Use this existing token for another install of the same PC agent. Do not generate a new one unless you want the old one to stop working.');
+ else toast(r.error||'Could not show token',true);
+ integrationLoad();}
+async function integrationRotate(id,name){
+ if(!await kirraConfirm('Generate NEW token for '+name+'?',
+  'This replaces the current token. The existing agent will stop connecting until you update it with the new token.',
+  'Generate NEW token',true,'🔑'))return;
+ const cred=await integrationReauthFields('Generate NEW token');
+ if(!cred)return;
+ const r=await post('/api/integration/tokens',{action:'rotate',id,password:cred.password,totp:cred.totp||''});
+ if(r.ok&&r.token)integrationShowToken('New token for '+name+' — update that PC now',r.token,
+  'The old token has stopped working. Paste this into the Windows app Connect to KirraNAS screen.');
+ else toast(r.error||'Could not generate new token',true);
+ integrationLoad();}
 async function integrationCreate(){const name=document.getElementById('integrationTokenName').value.trim();
  const agent_type=document.getElementById('integrationAgentType').value;
- const shown=document.getElementById('integrationShownOnce');
  if(!name){toast('Name the token after the PC first, e.g. Office-PC backup',true);return;}
  const r=await post('/api/integration/tokens',{action:'create',name,agent_type});
  if(r.ok&&r.token){document.getElementById('integrationTokenName').value='';
-  shown.innerHTML='<div class=appcard><h3>🔑 Token for '+esc(name)+' — copy it now</h3>'
-   +'<p><b>You will not see this again.</b> Paste it into the Windows app’s “Connect to KirraNAS” screen with <code>https://'+esc(location.hostname)+':8768</code>.</p>'
-   +'<p><input id=integrationTokenValue size=52 readonly value="'+esc(r.token)+'"> '
-   +'<button type=button onclick="integrationCopy()">Copy token</button></p></div>';
-  const inp=document.getElementById('integrationTokenValue');inp.focus();inp.select();}
+  integrationShowToken('Token for '+name,r.token,
+   'Paste it into the Windows app Connect to KirraNAS screen with https://'+location.hostname+':8768. You can show it again later with your admin password.');}
+ else toast(r.error||'Could not create token',true);
  integrationLoad();}
 async function integrationCopy(){const inp=document.getElementById('integrationTokenValue');if(!inp)return;
  try{await navigator.clipboard.writeText(inp.value);toast('Token copied. Paste it into the Windows app now.');}
@@ -13001,14 +13121,9 @@ profile:{icon:'👤',name:'My Profile',subtitle:'Your profile, password, 2FA and
  ['⭐ My Profile — main settings','',1],['👤 Profile','#profileForm'],
  ['🔑 Change password','h:Change password'],
  ['📱 Two-factor authentication','h:Two-factor'],['🔐 Passkey','h:Passkey']]},
-backup:{icon:'🔄',name:'KirraBackup & Sync',subtitle:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
+backup:{icon:'<img src="/kirrabackup-icon.png" alt="" width="26" height="26">',name:'KirraBackup & Sync',subtitle:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
  tabs:[['Overview','backup'],['Backup','backup'],['Sync','backup'],['Cloud & Shares','backup'],['KirraNAS Servers','backup'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
- sections:[
- ['⭐ KirraBackup & Sync — main settings','',1],
- ['☁️ Cloud remotes','h:Cloud remotes'],
- ['🔗 Connect a network share','h:Connect a network share'],
- ['🔄 Backup jobs','h:Unified backup jobs'],
- ['🪟 Windows agent','h:Windows agent'],['🔁 Sync job','h:Sync job']]}};
+ sections:[['⭐ KirraBackup & Sync — main settings','',1]]}};
 function moduleShellFor(id,title){return MODULE_SHELLS[id]||{icon:'🧩',name:title,
  subtitle:'Part of KirraNAS — same menu, same home feeling in every Kirra app',
  sections:[['⭐ '+title.split(' — ')[0]+' — main settings','',1]]};}
@@ -13044,7 +13159,7 @@ function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.s
  while(body.firstChild)content.appendChild(body.firstChild);
  const head=document.createElement('div');head.className='app-head';
  head.innerHTML='<span class=ah-icon></span><div><h2></h2><p class=ah-sub></p></div><span class=sp></span>';
- head.querySelector('.ah-icon').textContent=sh.icon;
+ head.querySelector('.ah-icon').innerHTML=sh.icon;
  head.querySelector('h2').textContent=sh.name;
  head.querySelector('.ah-sub').textContent=sh.subtitle;
  body.appendChild(head);
@@ -13112,7 +13227,18 @@ document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win==='desk
 if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});}
 function wireForms(root){const q=s=>root.querySelector(s);
 if(q('#poolForm'))initStorage(root);
-if(q('#bkRemotes')){const loadRemotes=async()=>{q('#bkRemotes').textContent='Loading remotes…';
+if(q('#bkRemotes')){const bkOverview=async()=>{try{
+  const j=await(await fetch('/api/backup/jobs')).json();const jobs=j.jobs||[];
+  let shares=[];try{shares=(await(await fetch('/api/shares')).json()).shares||[];}catch(e){}
+  const running=jobs.filter(x=>x.running||x.status==='running').length;
+  const action=jobs.filter(x=>x.error||x.status==='error'||x.status==='failed').length;
+  const cards=[['Backup jobs',jobs.length],['Sync pairs',jobs.filter(x=>String(x.engine||'').includes('sync')).length],
+   ['KirraNAS connected','this NAS'],['Running now',running],['⚠ Action Needed',action]];
+  const oc=q('#bkOverviewCards');if(oc)oc.innerHTML=cards.map(c=>'<div class=appcard><p class=muted>'+escHtml(c[0])+'</p><h3 style="font-size:28px">'+escHtml(String(c[1]))+'</h3></div>').join('');
+  const cc=q('#bkConnected');if(cc)cc.innerHTML=shares.length?shares.map(sh=>'<div class=vcard><b>📁 '+escHtml(sh.name)+'</b> <span class=badge>'+escHtml(String(sh.protocol||'').toUpperCase())+'</span> <code>'+escHtml(sh.path)+'</code> <span class=muted>connected share — Configure backup in the 0.3.8 app above</span></div>').join('')
+   :'<p class=muted>No KirraNAS shares yet — add one in Shares, or connect a network share below; connected remotes/servers appear in the 0.3.8 left-panel tree above.</p>';
+ }catch(e){}};bkOverview();
+ const loadRemotes=async()=>{q('#bkRemotes').textContent='Loading remotes…';
    try{const j=await(await fetch('/api/rclone/remotes?ts='+Date.now(),{cache:'no-store'})).json();
     const ds=j.details&&j.details.length?j.details:(j.remotes||[]).map(r=>({name:String(r).replace(/:$/,''),type:'',owner:''}));
     q('#bkRemotes').innerHTML=ds.length?ds.map(d=>'<span class=badge title="'+escHtml(d.config||'')+'">☁️ '+escHtml(d.name)+':'+(d.type?' <span class=muted>'+escHtml(d.type)+'</span>':'')+(d.owner?' <span class=muted>('+escHtml(d.owner)+')</span>':'')+'</span>').join(' '):
@@ -13304,8 +13430,16 @@ if(q('#settingsForm')){q('#settingsForm').onsubmit=e=>{e.preventDefault();post('
 
 const escHtml=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML;};
 
+async function deleteShare(name,protocol){
+ if(!await kirraConfirm('Delete share '+name+'?',
+  'The share stops being available over the network. This removes the share configuration only — the folder and its files are NOT deleted.',
+  'Delete share',true,'📁'))return;
+ toast('Deleting share '+name+'…');
+ const r=await post('/api/shares',{action:'delete',original_name:name,original_protocol:protocol});
+ toast(r.message||r.error||'',!r.ok);
+ if(r.ok)setTimeout(()=>location.reload(),900);}
 async function editShare(name,protocol){
- const win=makeWin('share-edit','🔐 Share permissions — '+name,760,680);focusWin('share-edit');
+ const win=makeWin('share-edit','✏️ Edit share — '+name,760,680);focusWin('share-edit');
  const body=win.querySelector('.winbody');body.classList.remove('iframewrap');
  body.innerHTML='<p class=muted>Loading users, groups and current permissions…</p>';
  let data;
@@ -13359,9 +13493,11 @@ async function editShare(name,protocol){
  body.querySelector('#seCancel').onclick=()=>{win.remove();delete wins['share-edit'];renderTasks();};
  body.querySelector('#seDelete').onclick=async()=>{
   if(!await kirraConfirm('Delete share '+name+'?',
-   'The share stops being available over the network. The folder and its files are kept.',
+   'The share stops being available over the network. This removes the share configuration only — the folder and its files are NOT deleted.',
    'Delete share',true,'📁'))return;
+  toast('Deleting share '+name+'…');
   const r=await post('/api/shares',{action:'delete',original_name:name,original_protocol:protocol});
+  toast(r.message||r.error||'',!r.ok);
   if(r.ok)setTimeout(()=>location.reload(),900);};
  body.querySelector('#seSave').onclick=async()=>{
   const permissions={users:{},groups:{}};
@@ -14206,6 +14342,25 @@ async function initFiles(root){
  function fmInvertSel(){fmEntries.forEach(en=>{const f=fmFull(en);
    if(fmSel.has(f))fmSel.delete(f);else fmSel.add(f);});
   if(fmSyncSel)fmSyncSel();}
+ // Collapsible File tools bar: remembered per browser, search stays
+ // visible in the slim bar, selection bar (fmBottom) unaffected.
+ (function fmToolsBar(){
+  const tools=q('#fmTools'),tog=q('#fmToolsToggle'),chev=q('#fmToolsChevron');
+  const slot=q('#fmBarSearchSlot'),search=q('#fmSearch');
+  if(slot&&search)slot.appendChild(search);
+  const up=q('#fmBarUpload'),realUp=q('#fmUpload');
+  if(up&&realUp)up.onclick=()=>realUp.click();
+  if(!tools||!tog)return;
+  let open=true;
+  try{open=localStorage.getItem('kirra-fm-tools')!=='0';}catch(e){}
+  const apply=()=>{tools.classList.toggle('open',open);
+   tog.setAttribute('aria-expanded',open?'true':'false');
+   if(chev)chev.textContent=open?'▴':'▾';
+   tog.title=open?'Hide file tools':'Show file tools';};
+  tog.onclick=()=>{open=!open;apply();
+   try{localStorage.setItem('kirra-fm-tools',open?'1':'0');}catch(e){}};
+  tog.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();tog.click();}};
+  apply();})();
  function fmToolbarUI(){
   const set=(id,v)=>{const b=q(id);if(b)b.disabled=v;};
   set('#fmBack',fmHistIdx<=0);set('#fmForward',fmHistIdx>=fmHist.length-1);
@@ -15740,7 +15895,7 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
-        if not DEMO and path not in ("/login","/setup","/icon.webp","/manifest.json"):
+        if not DEMO and path not in ("/login","/setup","/icon.webp","/kirrabackup-icon.png","/manifest.json"):
             if not self.authed():
                 if path.startswith("/api/"):
                     return self.send_json({"ok":False,"error":"login required"},401)
@@ -15819,7 +15974,16 @@ management, and NAS mounts are not visible to those users.</p>
                         self.send_header("Content-Length",str(len(body))); self.end_headers()
                         self.wfile.write(body); return
             return self.send_json({"error":"not found"},404)
-        if path == "/icon.webp":
+        if path == "/kirrabackup-icon.png":
+            # Ashi's KirraBackup & Sync icon from the 0.3.8 kit — our icon.
+            body = base64.b64decode(KIRRABACKUP_ICON_B64)
+            if body:
+                self.send_response(200); self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            else:
+                self.send_json({"error": "no icon"}, 404)
+        elif path == "/icon.webp":
             icon = ROOT / "assets" / "icon.webp"
             if icon.exists():
                 body = icon.read_bytes()

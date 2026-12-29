@@ -66,6 +66,43 @@ class Tokens(unittest.TestCase):
         with self.assertRaises(ValueError): self.store.create("x", "nope", "a")
         with self.assertRaises(ValueError): self.store.create(" ", "kirrabackup-windows", "a")
 
+    def test_reveal_current_and_rotate(self):
+        rec, tok = self.store.create("PC1", "kirrabackup-windows", "admin")
+        self.assertTrue(rec["revealable"])
+        self.assertNotIn("enc", self.store.list()[0])
+        got, why = self.store.reveal(rec["id"], "admin")
+        self.assertEqual(got, tok)
+        rec2, tok2 = self.store.rotate(rec["id"], "admin")
+        self.assertNotEqual(tok2, tok)
+        self.assertIsNone(self.store.authenticate(tok, "kirrabackup-windows"))
+        self.assertIsNotNone(self.store.authenticate(tok2, "kirrabackup-windows"))
+        got2, _ = self.store.reveal(rec["id"], "admin")
+        self.assertEqual(got2, tok2)
+        events = [e["event"] for e in self.store.audit_log()]
+        self.assertIn("agent_token_revealed", events)
+        self.assertIn("agent_token_rotated", events)
+        raw = open(self.path).read()
+        self.assertNotIn(tok2, raw)
+        self.assertEqual(os.stat(self.path + ".key").st_mode & 0o777, 0o600)
+
+    def test_legacy_hashed_cannot_reveal(self):
+        import hashlib
+        legacy = "kba_legacy-hashed-only"
+        json.dump({"tokens": [{"id": "old1", "name": "Old PC",
+                               "agent_type": "kirrabackup-windows",
+                               "hash": hashlib.sha256(legacy.encode()).hexdigest(),
+                               "created_at": 1, "created_by": "admin",
+                               "last_used_at": None, "use_count": 0,
+                               "revoked_at": None}], "audit": []},
+                  open(self.path, "w"))
+        self.assertFalse(self.store.list()[0]["revealable"])
+        got, why = self.store.reveal("old1", "admin")
+        self.assertIsNone(got); self.assertIn("cannot show", why)
+        # rotate enables reveal
+        rec, tok = self.store.rotate("old1", "admin")
+        self.assertTrue(rec["revealable"])
+        self.assertEqual(self.store.reveal("old1", "admin")[0], tok)
+
     def test_rate_limit_lockout(self):
         _, tok = self.store.create("PC1", "kirrabackup-windows", "admin")
         for _ in range(10):

@@ -1,5 +1,23 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🔄 **One Backup app (Rasel/Ashi, 30 Dec 2026):** KirraBackup &
+  Sync 0.3.8 Overview (cards, Connected servers & shares,
+  Essential Eight, embedded Gatekeeper app) is the main Backup
+  window; Ashi already covered Duplicati/UrBackup in 0.3.8;
+  old KirraNAS backup page removed, Ashi's kit icon used everywhere.
+- 🔑 **Integration tokens, File tools bar, Shares edit/delete (Rasel,
+  30 Dec 2026):** Settings → Integration now KirraWatch-style —
+  settings details (hostname, LAN IP, portal/agent URL, port 8768,
+  check-in endpoint, status/last used, LAN-only), **Show current
+  token** per PC (admin password + TOTP if enabled, copy/hide,
+  auto-hide 60s, audited; new tokens encrypted at rest with separate
+  0600 key, legacy hashed-only labelled cannot-show), **Generate
+  NEW token** rotate with old-stops warning. File Manager toolbar is
+  a collapsible **🧰 File tools** show/hide bar like the bottom task
+  button (search/upload stay in slim bar, remembered, keyboard/mobile,
+  selection bar unchanged). Share cards gain **✏️ Edit** and
+  **🗑️ Delete** beside Edit permissions; delete removes share config
+  only, never folder/files, with confirmation/audit/progress.
 - 💾 **KirraBackup & Sync 0.3.8 embedded in KirraNAS (Rasel approved,
   30 Dec 2026):** the finalised 0.3.8 kit (zip SHA256 verified) now
   ships in `apps/kirrabackup/` — kit `engine.py` / `dashboard.py` /

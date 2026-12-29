@@ -22,23 +22,35 @@ Migration: legacy `kwa_` tokens minted by KirraNAS before this rule are
 auto-revoked the first time an admin lists tokens (audited as
 `agent_token.legacy_revoked`, migration note shown in the UI) and never
 authenticate at KirraNAS again. Create the replacement inside
-KirraWatch. Hashed storage, shown-once, revoke and audit are unchanged.
+KirraWatch. Revoke/audit unchanged; see reveal/rotate below.
 
 ## Portal behaviour (wired into app.py, 30 Dec 2026)
-- Admin-only: create (name + agent type), list, revoke. Non-admins get 403.
-- Plaintext token is shown **once** at creation with a copy button and
-  "you will not see this again" wording; only its sha256 hash is stored
-  (file mode 0600, under `/srv/kirra-apps/kirrabackup/` or portal data dir).
-- List shows name, agent type, created by/at, last used, use count, revoked.
+- Admin-only: create (name + agent type), list, reveal, rotate, revoke.
+  Non-admins get 403.
+- Settings details panel (KirraWatch main-settings style): running ·
+  LAN only, hostname, LAN IP, portal HTTPS URL/port (8768), agent URL,
+  check-in endpoint, receiver/service table, active token count.
+- **Show current token** per PC: admin re-enters password (+ TOTP code
+  if 2FA enabled), token shown with Copy/Hide, auto-hides after 60
+  seconds, reveal audited. New/rotated tokens are stored encrypted at
+  rest (encrypt-then-MAC; key in separate 0600 file beside the store,
+  never in GitHub/logs) plus sha256 hash for authentication. Legacy
+  hashed-only tokens are labelled "cannot show — generate new to
+  enable show"; no fake reveal.
+- **Generate NEW token** rotates in place: old token stops working
+  immediately, plain warning shown, update that PC with the new token.
+- List shows name, agent type, created by/at, last used, use count,
+  revoked, revealable or cannot-show.
 - Audit log entries: `agent_token_created`, `agent_token_used`,
-  `agent_token_auth_failed`, `agent_token_revoked` (no token values logged).
+  `agent_token_auth_failed`, `agent_token_revoked`,
+  `agent_token_revealed`, `agent_token_rotated` (no values logged).
 - Failed auth is generic (no existence/scope leak), rate-limited:
   10 failures from one source in 5 minutes locks that source out.
 - Step-by-step in-portal instructions (show beside the create form):
   1. Install the Windows app on the PC.
   2. In KirraNAS: Settings → Integration → Create token, pick the agent
      type, name it after the PC (e.g. "Office-PC backup").
-  3. Copy the token shown once.
+  3. Copy the token (show it again later with your admin password).
   4. In the Windows app choose "Connect to KirraNAS", enter
      `https://<kirranas-host>:8768` and paste the token.
   5. Press Test connection — the token's "last used" here updates.
