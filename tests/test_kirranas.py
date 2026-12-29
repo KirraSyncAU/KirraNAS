@@ -3225,6 +3225,21 @@ class MenuNavigationSopTests(unittest.TestCase):
                      "e.target.closest('#subMenu,#mainTabs,#kirraDock,#dock,#menuBtn')"):
             self.assertIn(need, self.src)
 
+    def test_hybrid_in_window_app_shell(self):
+        # Rasel approved hybrid 30 Dec: rail/windows stay, full Kirra
+        # structure inside each app window; Backup whole structure.
+        for need in ('const APP_SHELLS={', 'function wrapAppShell(id,title,body)',
+                     "wrapAppShell(id,title,body);wireForms(body)",
+                     "'Cloud & Shares'", "'KirraNAS Servers'",
+                     '⭐ KirraBackup & Sync — main settings',
+                     'className=\'app-tabs\'', 'app-jobbar',
+                     'closing this window does not stop a job',
+                     '@media(max-width:760px){\n.app-sub{flex-basis:auto;flex-direction:row'):
+            self.assertIn(need, self.src)
+        # left rail + taskbar + windows are kept, not replaced
+        for need in ('id=dock', 'id=taskbar', 'id=kirraDock', 'function makeWin'):
+            self.assertIn(need, self.src)
+
     def test_sop_doc_exists_with_credit(self):
         doc=(Path(__file__).resolve().parent.parent
              / "docs" / "MENU-NAVIGATION-SOP.md").read_text()

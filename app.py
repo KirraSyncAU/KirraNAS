@@ -11949,6 +11949,39 @@ details.raw pre{font-size:11.5px}
 .li-pw{display:flex;gap:6px}.li-pw input{flex:1}
 .li-warn{border:1px solid #e8b64c;border-radius:12px;padding:12px;margin:12px 0;background:rgba(232,182,76,.08)}
 button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:not-allowed}
+
+/* Hybrid standard (Rasel approved 30 Dec 2026): KirraNAS keeps its left
+   icon rail + windows + taskbar; inside each app window the full Kirra
+   structure — header, top tabs, left submenu (starred main settings
+   first), content — so users feel familiar/home in every Kirra app. */
+.winbody.app-shell{padding:0;display:flex;flex-direction:column;overflow:hidden}
+.app-head{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:10px 14px 4px}
+.app-head .ah-icon{font-size:26px}.app-head h2{margin:0;font-size:20px}
+.app-head .ah-sub{color:#b9aede;font-size:12.5px;margin:0}
+.app-head .sp{flex:1}
+.app-tabs{flex:0 0 auto;display:flex;gap:6px;padding:6px 12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;-webkit-overflow-scrolling:touch;border-bottom:1px solid rgba(232,182,76,.35)}
+.app-tab{flex:0 0 auto;background:rgba(255,255,255,.07);color:#efe9ff;border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:7px 13px;font-size:13px;font-weight:650;min-height:36px;white-space:nowrap}
+.app-tab:hover{background:rgba(232,182,76,.2)}
+.app-tab.active{background:#e8b64c;color:#241a45;border-color:#e8b64c}
+.app-tab:focus-visible,.app-subbtn:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+.app-main{flex:1;display:flex;min-height:0}
+.app-sub{flex:0 0 196px;display:flex;flex-direction:column;gap:6px;padding:12px 10px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;border-right:1px solid rgba(255,255,255,.12)}
+.app-subbtn{width:100%;text-align:left;background:rgba(255,255,255,.05);color:#efe9ff;border:1px solid rgba(255,255,255,.13);border-radius:11px;padding:9px 11px;font-size:13px;font-weight:600;min-height:40px}
+.app-subbtn:hover{background:rgba(232,182,76,.18)}
+.app-subbtn.main{background:#e8b64c;color:#241a45;border-color:#e8b64c;font-weight:800}
+.app-subbtn.active{outline:2px solid #e8b64c;outline-offset:-2px}
+.app-sub .subhead{padding:6px 4px 2px}
+.app-content{flex:1;min-width:0;overflow:auto;padding:16px;-webkit-overflow-scrolling:touch}
+.app-jobbar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 12px;border-top:1px solid rgba(255,255,255,.14);background:rgba(18,8,38,.85);font-size:12.5px}
+.app-jobbar .bar{flex:1;margin:0}
+@media(max-width:760px){
+.app-sub{flex-basis:auto;flex-direction:row;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:1px solid rgba(255,255,255,.12);padding:8px}
+.app-subbtn{width:auto;flex:0 0 auto;white-space:nowrap}
+.app-sub .subhead{display:none}
+.app-main{flex-direction:column}
+.app-content{padding:12px}
+.app-head h2{font-size:17px}.app-head .ah-sub{display:none}
+}
 /* Kirra menu/submenu standard (Rasel screenshots 30 Dec 2026, KirraWatch +
    KirraBackup & Sync reference): header, top main-menu tabs, left submenu
    with starred main settings first, floating dock, bottom job bar. */
@@ -12865,8 +12898,62 @@ async function installDefaultApps(){
  if(await kirraConfirm('Install default apps',
   'Installs KirraCloud, KirraOffice (included with KirraCloud) and KirraPhotos, the KirraNAS defaults. Downloads can take a few minutes; progress shows in the task bar. Other apps install only if you choose them.',
   'Install','', '📦'))post('/api/apps/default',{});}
+
+/* Hybrid in-window Kirra standard (Rasel approved 30 Dec 2026):
+   left rail + windows stay; each app window carries the whole
+   KirraBackup/KirraWatch structure inside. */
+const APP_SHELLS={
+backup:{icon:'🔄',name:'KirraBackup & Sync',sub:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
+ tabs:[['Overview','backup'],['Backup','backup'],['Sync','backup'],['Cloud & Shares','backup'],['KirraNAS Servers','backup'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
+ sub:[['⭐ KirraBackup & Sync — main settings','backup',1],['KirraNAS servers','backup'],['Cloud & shares','backup'],['🔌 Agent tokens','settings'],['⚠ Action Needed','action']]},
+settings:{icon:'⚙️',name:'Settings',sub:'KirraNAS settings, integration and security',
+ tabs:[['Overview','settings'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
+ sub:[['⭐ KirraNAS — main settings','settings',1],['🔌 Integration — agent tokens','settings'],['🌐 Network','network'],['👥 Users','users'],['👤 My Profile','profile']]},
+store:{icon:'📦',name:'App Store',sub:'Kirra apps first — install only what you choose',
+ tabs:[['Overview','store'],['Apps','store'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
+ sub:[['⭐ Apps — main settings','store',1],['📦 App Store','store'],['🔄 KirraBackup & Sync','backup'],['🐳 Docker','docker']]}};
+function appShellFor(id,title){const base=APP_SHELLS[id]||{icon:'🧩',name:title,
+ sub:'Part of KirraNAS — same menu, same home feeling in every Kirra app',
+ tabs:[['Overview',id],[title.split(' — ')[0],id],['Integrations','settings'],
+       ['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
+ sub:[['⭐ '+title.split(' — ')[0]+' — main settings',id,1],
+      ['🔌 Integrations','settings'],['⚠ Action Needed','action'],['❓ Help','help']]};
+ return base;}
+function shellGo(target,win){if(target==='action'){openActionPanel(document.getElementById('kdAction'));return;}
+ if(target==='help'){openModule('help','Help — How-to Guide',1100,760,true);return;}
+ const titles={backup:'KirraBackup & Sync',settings:'Settings',store:'App Store',network:'Network',users:'Users',profile:'My Profile',docker:'Docker'};
+ const max=['backup','store'].includes(target);
+ openModule(target,titles[target]||target,max?980:undefined,max?680:undefined,max);}
+function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.shell=1;
+ const sh=appShellFor(id,title);const content=document.createElement('div');content.className='app-content';
+ while(body.firstChild)content.appendChild(body.firstChild);
+ const head=document.createElement('div');head.className='app-head';
+ head.innerHTML='<span class=ah-icon></span><div><h2></h2><p class=ah-sub></p></div><span class=sp></span>';
+ head.querySelector('.ah-icon').textContent=sh.icon;
+ head.querySelector('h2').textContent=sh.name;
+ head.querySelector('.ah-sub').textContent=sh.sub;
+ const tabs=document.createElement('nav');tabs.className='app-tabs';tabs.setAttribute('aria-label',sh.name+' main menu');
+ sh.tabs.forEach(([label,target],i)=>{const b=document.createElement('button');b.className='app-tab'+(i===0?' active':'');
+  b.textContent=label;if(i===0)b.setAttribute('aria-current','page');
+  b.onclick=()=>{tabs.querySelectorAll('.app-tab').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
+   b.classList.add('active');b.setAttribute('aria-current','page');
+   if(target!==id)shellGo(target);else content.scrollTo({top:0,behavior:'smooth'});};
+  tabs.appendChild(b);});
+ const sub=document.createElement('nav');sub.className='app-sub';sub.setAttribute('aria-label',sh.name+' submenu');
+ const shHead=document.createElement('div');shHead.className='subhead';shHead.textContent=sh.name;sub.appendChild(shHead);
+ sh.sub.forEach(([label,target,main])=>{const b=document.createElement('button');
+  b.className='app-subbtn'+(main?' main':'');b.textContent=label;
+  b.onclick=()=>{sub.querySelectorAll('.app-subbtn').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
+   b.classList.add('active');b.setAttribute('aria-current','page');
+   if(target!==id)shellGo(target);else content.scrollTo({top:0,behavior:'smooth'});};
+  sub.appendChild(b);});
+ const main=document.createElement('div');main.className='app-main';main.append(sub,content);
+ const job=document.createElement('div');job.className='app-jobbar';
+ job.innerHTML='<span>● Ready</span><div class=bar><div style="width:0%"></div></div><span class=muted>Jobs show progress here and in the task bar — closing this window does not stop a job.</span>';
+ body.classList.add('app-shell');body.append(head,tabs,main,job);}
+
 function openModule(id,title,w,h,max){if(innerWidth<760&&document.body.classList.contains('menu-max'))setMenu('min');const win=makeWin(id,title,w,h);if(max)win.classList.add('max');const body=win.querySelector('.winbody');
-if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wireForms(body);}focusWin(id);}
+if(!body.dataset.loaded){body.innerHTML=document.getElementById('tpl-'+id).innerHTML;body.dataset.loaded=1;wrapAppShell(id,title,body);wireForms(body);}focusWin(id);}
 function showHelp(tid){document.querySelectorAll('.helpart').forEach(a=>a.style.display='none');
 const el=document.getElementById('help-'+tid);if(el){el.style.display='block';el.scrollIntoView({block:'start'});}}
 function filterHelp(){const q=(document.getElementById('helpSearch').value||'').toLowerCase().trim();let any=false;

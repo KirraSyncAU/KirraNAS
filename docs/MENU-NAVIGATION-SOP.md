@@ -56,3 +56,20 @@ the reference examples other Kirra apps follow.
 Credit: concept, idea, product vision, founder and project management —
 Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.
 Copyright contact: KirraSyncAU@gmail.com.
+
+## Hybrid in KirraNAS (Rasel approved, 30 Dec 2026)
+
+KirraNAS keeps its left icon rail, bottom taskbar and window system —
+that is the NAS desktop identity and multitasking. Inside each app
+window opened from the side panel, the app uses the whole Kirra
+structure above: header, top main-menu tabs, left submenu with starred
+main settings first, content, floating Menu/Action/Top dock, bottom
+job bar. The Backup window uses the whole KirraBackup & Sync structure
+(Overview / Backup / Sync / Cloud & Shares / KirraNAS Servers /
+Integrations / ⭐ Agent Actions / Help ? / Settings). The portal is
+not converted to a single tab app, so windows are never lost. Home/
+dashboard keeps the desktop with overview widgets and Action Needed.
+Mobile: the rail collapses to a menu, app tabs scroll sideways, and
+the submenu becomes a horizontal scrollable row — never a full-screen
+panel. Rasel: "this way user will feel familiar and home when using
+other Kirra app."

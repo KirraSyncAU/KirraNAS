@@ -1,5 +1,14 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🏠 **Hybrid menu standard (Rasel approved, 30 Dec 2026):** KirraNAS
+  keeps its left icon rail, taskbar and windows; inside each app
+  window the full KirraBackup/KirraWatch structure applies — header,
+  top main-menu tabs, left submenu with starred main settings first,
+  content, bottom job bar. Backup window carries the whole
+  KirraBackup & Sync tabs (Overview/Backup/Sync/Cloud & Shares/
+  KirraNAS Servers/Integrations/⭐ Agent Actions/Help ?/Settings);
+  other side-panel apps follow the same pattern. Mobile: rail
+  collapses, tabs scroll, submenu becomes a horizontal row.
 - 🧭 **Kirra menu/submenu standard (Rasel screenshots, 30 Dec 2026):**
   KirraNAS portal now follows the KirraWatch / KirraBackup & Sync
   reference layout — header with subtitle, clock, profile, Logout and
