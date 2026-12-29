@@ -17,7 +17,7 @@ Run after any portal change (Kirra update SOP):
     python3 tools/build_demo.py
 Writes demo/index.html and docs/demo/index.html (identical, GitHub Pages).
 """
-import json, os, re, socket, sys, threading, urllib.request, urllib.error
+import json, os, re, socket, sys, threading, time, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -158,6 +158,39 @@ def sample_overrides(data):
     data["/api/files?path=/srv/tank"] = {"path": "/srv/tank", "entries": entries([
         ("photos", True, None, ""), ("media", True, None, ""),
         ("backups", True, None, ""), ("documents", True, None, "")])}
+    # Bottom task bar standard (Rasel 30 Dec): demo shows the pill +
+    # Tasks list with a running job (progress) and done ticks.
+    now = int(time.time())
+    demo_jobs = [
+        {"id": "demo-job-encode", "kind": "bundle.install",
+         "label": "Install KirraEncode (docker)", "started": now - 240,
+         "finished": None, "pct": 72, "stage": "Downloading image",
+         "done": False, "ok": None, "status": "running",
+         "message": "", "log": ["Pulling kirrasyncau/kirraencode:latest",
+                                "Downloading layers… 72%"]},
+        {"id": "demo-job-nvr", "kind": "bundle.install",
+         "label": "Install KirraNVR (cameras) (docker)",
+         "started": now - 1800, "finished": now - 1500, "pct": 100,
+         "stage": "Done", "done": True, "ok": True, "status": "done",
+         "message": "KirraNVR installed (demo sample).",
+         "log": ["Image pulled", "Container started", "Health check passed"]},
+        {"id": "demo-job-photos", "kind": "bundle.install",
+         "label": "Install KirraPhotos (native)", "started": now - 3600,
+         "finished": now - 3300, "pct": 100, "stage": "Done",
+         "done": True, "ok": True, "status": "done",
+         "message": "KirraPhotos installed (demo sample).",
+         "log": ["Native service installed", "Started on boot"]},
+        {"id": "demo-job-backup", "kind": "bundle.install",
+         "label": "Install KirraBackup (docker)", "started": now - 3600,
+         "finished": now - 3400, "pct": 100, "stage": "Done",
+         "done": True, "ok": True, "status": "done",
+         "message": "KirraBackup installed (demo sample).",
+         "log": ["Image pulled", "Container started"]},
+    ]
+    data["/api/jobs"] = [{k: v for k, v in j.items()
+                          if k not in ("message", "log")} for j in demo_jobs]
+    for j in demo_jobs:
+        data["/api/jobs/" + j["id"]] = j
     data["/api/files?path=/"] = {"path": "/", "entries": entries([
         ("srv", True, None, ""), ("home", True, None, ""),
         ("etc", True, None, ""), ("opt", True, None, "")])}

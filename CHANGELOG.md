@@ -1,5 +1,20 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 📌 **Bottom task bar standard (Rasel, 30 Dec 2026):** "i like how you
+  have done task bar at the bottom this should be our standard as
+  well" — now documented for KirraNAS/all Kirra apps in
+  `docs/MENU-NAVIGATION-SOP.md` and gaps fixed in the portal: the
+  KirraNAS label is a real home button (bottom-left); open-window
+  tabs scroll in their own strip with honest active state and never
+  push the latest-task pill (bottom-right, ▲/▼, aria-expanded) off
+  the bar; the Tasks panel (Time/Task/Status/Stage, ✅ done) shows
+  running % + progress bar, rows expand output by click or Enter/
+  Space, and the list/output keep refreshing while a row is expanded
+  (previously frozen); concurrent jobs get separate progress windows
+  and closing a progress window plainly does not stop the job — it
+  stays in the task bar. Credit: founder, concept, idea and project
+  management — Rasel Mahmud; developers Ashi + Arizrah; copyright
+  contact KirraSyncAU@gmail.com.
 - 🏠 **Hybrid menu standard (Rasel approved, 30 Dec 2026):** KirraNAS
   keeps its left icon rail, taskbar and windows; inside each app
   window the full KirraBackup/KirraWatch structure applies — header,

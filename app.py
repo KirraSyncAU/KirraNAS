@@ -11828,12 +11828,22 @@ background:linear-gradient(90deg,rgba(124,92,255,.5),rgba(232,182,76,.28));borde
 .dlghelp{color:#b9aede;font-size:12.5px;margin:4px 0 0;line-height:1.45}
 .dlgerr{display:none;color:#ff8fa3;font-weight:650}.dlgbtns{display:flex;gap:10px;justify-content:flex-end;margin-top:6px}
 button.danger{background:#ef476f;color:#fff}
+/* Bottom task bar standard (Rasel, 30 Dec 2026): KirraNAS button left,
+   open app window tabs (scroll, never push the pill off), latest-task
+   status pill bottom-right expanding the Tasks panel. */
 #taskbar{position:fixed;left:0;right:0;bottom:0;height:52px;z-index:500;display:flex;align-items:center;gap:8px;padding:6px 12px;
-background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.12);overflow-x:auto}
-.task{background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);white-space:nowrap}
+background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-top:1px solid rgba(255,255,255,.12)}
+#kirraHomeBtn{flex:0 0 auto;cursor:pointer}
+#tasks{display:flex;gap:8px;align-items:center;flex:1 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}
+#tasks::-webkit-scrollbar{display:none}
+.task{flex:0 0 auto;max-width:220px;overflow:hidden;text-overflow:ellipsis;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);white-space:nowrap}
 .task.active{background:#e8b64c;color:#241a45}
-#tasklog{margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;background:rgba(255,255,255,.08);
-border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:6px 10px;font-size:12.5px;white-space:nowrap;color:#f6f2ff}
+#tasklog{flex:0 1 auto;margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;background:rgba(255,255,255,.08);
+border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:6px 10px;font-size:12.5px;white-space:nowrap;color:#f6f2ff;max-width:min(46vw,520px)}
+#tasklogTxt{overflow:hidden;text-overflow:ellipsis}
+#kirraHomeBtn:focus-visible,.task:focus-visible,#tasklog:focus-visible,#jobPanel tr.jobrow:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+.jobprog{display:inline-block;vertical-align:middle;width:90px;height:8px;margin-left:8px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
+.jobprog i{display:block;height:100%;background:#e8b64c;border-radius:99px}
 #tasklog:hover{background:rgba(232,182,76,.22)}
 #jobPanel{position:fixed;left:0;right:0;bottom:52px;z-index:499;max-height:42vh;overflow:auto;display:none;
 background:rgba(14,7,34,.97);border-top:2px solid #e8b64c;padding:8px 14px;font-size:13px}
@@ -12099,10 +12109,10 @@ __STORE_BTN__
 <button class=ghost onclick="openModule('system','System Tools')">🛠️ System Tools</button>
 </div>
 </main>
-<div id=jobPanel><b>Tasks</b> <span class=muted>— click a row to expand output</span>
+<div id=jobPanel role=region aria-label="Tasks"><b>Tasks</b> <span class=muted>— click a row to expand output</span>
 <table><tr><th>Time</th><th>Task</th><th>Status</th><th>Stage</th></tr><tbody id=jobRows></tbody></table></div>
-<div id=taskbar><span class=pill>KirraNAS</span><span id=tasks></span>
-<button id=tasklog title="Task log — click to expand" onclick="toggleJobPanel()">🧾 <span id=tasklogTxt>No tasks yet</span> <span id=tasklogArrow>▲</span></button></div>
+<div id=taskbar><button id=kirraHomeBtn class=pill onclick="showDesktop()" title="KirraNAS home — Desktop" aria-label="KirraNAS home — Desktop">KirraNAS</button><nav id=tasks aria-label="Open windows"></nav>
+<button id=tasklog title="Task log — click to expand" aria-expanded=false aria-controls=jobPanel onclick="toggleJobPanel()">🧾 <span id=tasklogTxt>No tasks yet</span> <span id=tasklogArrow>▲</span></button></div>
 <section id=actionPanel hidden role=region aria-label="Action Needed"><h2>⚠ Action Needed</h2>
 <div id=actionList><p class=muted>Checking…</p></div>
 <p class=muted style="font-size:12px;margin:6px 0 0">Failed tasks that need your attention. Refreshes every 30 seconds.</p></section>
@@ -12786,12 +12796,14 @@ refreshActionNeeded();setInterval(refreshActionNeeded,30000);
 function tick(){const d=new Date();document.getElementById('clock').textContent=d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short'})+' · '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});}
 tick();setInterval(tick,10000);
 function esc(t){const d=document.createElement('div');d.textContent=t??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
-function jobShell(title,logText){const win=makeWin('app-action','⏳ '+title,580,540);focusWin('app-action');
+function jobShell(title,logText){const wid='app-action-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
+const win=makeWin(wid,'⏳ '+title,580,540);focusWin(wid);
  win.querySelector('.titlebar b').textContent='⏳ '+title;win.dataset.title=title;
  const body=win.querySelector('.winbody');body.classList.remove('iframewrap');body.style.padding='';
  body.innerHTML='<h3>'+esc(title)+'…</h3><div class=bar style="height:18px"><div id=aaBar style="width:5%;height:100%"></div></div>'
  +'<p class=muted id=aaStage>Contacting KirraNAS… 5%</p><div id=aaContainers></div>'
- +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">'+esc(logText)+'</pre><div id=aaMsg></div>';
+ +'<pre id=aaLog style="max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px">'+esc(logText)+'</pre>'
+ +'<p class=muted style="font-size:12.5px">Closing this window does not stop the job — it keeps running and stays in the bottom task bar (Tasks, bottom-right).</p><div id=aaMsg></div>';
  body.scrollTop=0;return {win,body};}
 function toast(msg,sticky){const t=document.getElementById('toast');
  t.innerHTML='';const span=document.createElement('span');span.textContent=msg;t.appendChild(span);
@@ -12801,21 +12813,27 @@ function toast(msg,sticky){const t=document.getElementById('toast');
  if(!sticky)t._h=setTimeout(()=>t.style.display='none',9000);}
 async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'X-KirraNAS':'1','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});
 const j=await r.json();toast(j.message||j.error||JSON.stringify(j),!j.ok);return j;}
-function focusWin(id){const w=wins[id];if(!w)return;w.style.zIndex=++zTop;w.style.display='flex';
+let activeWin=null;
+function focusWin(id){const w=wins[id];if(!w)return;activeWin=id;w.style.zIndex=++zTop;w.style.display='flex';
 document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
 document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win===id;t.classList.toggle('active',on);
-if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});}
-function renderTasks(){const box=document.getElementById('tasks');box.innerHTML='';
+if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});renderTasks();}
+function renderTasks(){const box=document.getElementById('tasks');if(!box)return;box.innerHTML='';
 Object.entries(wins).forEach(([id,w])=>{const b=document.createElement('button');b.className='task';b.dataset.win=id;
-b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none')focusWin(id);else w.style.display='none';};box.appendChild(b);});}
+const on=id===activeWin&&w.style.display!=='none';b.classList.toggle('active',on);
+b.setAttribute('aria-pressed',on?'true':'false');b.title=w.dataset.title;
+b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none'||id!==activeWin)focusWin(id);
+else{w.style.display='none';activeWin=null;renderTasks();}};box.appendChild(b);});}
 function makeWin(id,title,w=860,h=600){if(wins[id]){focusWin(id);return wins[id];}
 const win=document.createElement('section');win.className='win';win.dataset.title=title;
 const off=(winSeq++%6)*34,mob=innerWidth<760;win.style.cssText=`left:${mob?6:120+off}px;top:${mob?52:66+off}px;width:${Math.min(w,innerWidth-(mob?12:110))}px;height:${Math.min(h,innerHeight-(mob?112:120))}px;z-index:${++zTop}`;
 win.innerHTML=`<div class=titlebar><b></b><button class=winbtn title=Minimize>—</button><button class=winbtn title=Maximize>▢</button><button class="winbtn close" title=Close>✕</button></div><div class=winbody></div><div class=resize></div>`;
 win.querySelector('b').textContent=title;document.body.appendChild(win);wins[id]=win;
 const [minB,maxB,closeB]=win.querySelectorAll('.winbtn');
-minB.onclick=()=>win.style.display='none';maxB.onclick=()=>win.classList.toggle('max');
-closeB.onclick=()=>{win.remove();delete wins[id];renderTasks();};
+minB.onclick=()=>{win.style.display='none';if(activeWin===id)activeWin=null;renderTasks();};
+maxB.onclick=()=>win.classList.toggle('max');
+closeB.onclick=()=>{if(win._jobTimer){clearInterval(win._jobTimer);win._jobTimer=null;}
+win.remove();delete wins[id];if(activeWin===id)activeWin=null;renderTasks();};
 win.addEventListener('mousedown',()=>focusWin(id));
 const bar=win.querySelector('.titlebar');bar.addEventListener('mousedown',ev=>{if(ev.target.tagName==='BUTTON'||win.classList.contains('max'))return;
 const sx=ev.clientX-win.offsetLeft,sy=ev.clientY-win.offsetTop;
@@ -13009,7 +13027,7 @@ document.addEventListener('click',e=>{if(innerWidth>=760)return;
 try{const _ts=document.getElementById('themeSel');const _th=localStorage.getItem('kirraTheme');
  if(_ts&&_th&&THEMES[_th])_ts.value=_th;}catch(e){}
 
-function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
+function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');activeWin=null;renderTasks();
 document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win==='desktop';t.classList.toggle('active',on);
 if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});}
 function wireForms(root){const q=s=>root.querySelector(s);
@@ -14907,18 +14925,25 @@ function showJobPopup(jobId,title,retry){
    body.querySelector('#aaMsg').scrollIntoView({behavior:'smooth',block:'center'});}
  };
  tickJob();win._jobTimer=setInterval(tickJob,700);}
-let jobPanelOpen=false;
+let jobPanelOpen=false;const expandedJobs=new Set(),jobDetailCache={};
 function toggleJobPanel(){jobPanelOpen=!jobPanelOpen;
  document.getElementById('jobPanel').style.display=jobPanelOpen?'block':'none';
  document.getElementById('tasklogArrow').textContent=jobPanelOpen?'▼':'▲';
+ document.getElementById('tasklog').setAttribute('aria-expanded',jobPanelOpen?'true':'false');
  if(jobPanelOpen)pollTaskLog();}
+function jobDetailHtml(j){return '<td colspan=4><div class=jobout>'+esc(((j.message||'')+'\n'+(j.log||[]).join('\n')).trim()||'Working…')+'</div>'
+ +'<button class=ghost onclick="showJobPopup(\''+j.id+'\',\''+esc(j.label||j.kind||'Task')+'\')">Open progress window</button>'
+ +' <span class=muted>Closing the progress window does not stop the job.</span></td>';}
 async function expandJob(id,row){
- const next=row.nextElementSibling;
- if(next&&next.classList.contains('jobdetail')){next.remove();return;}
- const j=await(await fetch('/api/jobs/'+id)).json();
- const tr=document.createElement('tr');tr.className='jobdetail';
- tr.innerHTML='<td colspan=4><div class=jobout>'+esc((j.message||'')+'\n'+(j.log||[]).join('\n'))+'</div>'
-  +'<button class=ghost onclick="showJobPopup(\''+id+'\',\''+esc(j.label||j.kind||'Task')+'\')">Open progress window</button></td>';
+ if(expandedJobs.has(id)){expandedJobs.delete(id);
+  const next=row.nextElementSibling;
+  if(next&&next.classList.contains('jobdetail'))next.remove();
+  row.setAttribute('aria-expanded','false');return;}
+ expandedJobs.add(id);row.setAttribute('aria-expanded','true');
+ const j=await(await fetch('/api/jobs/'+encodeURIComponent(id))).json();
+ jobDetailCache[id]=j;
+ if(!expandedJobs.has(id)||!row.isConnected)return;
+ const tr=document.createElement('tr');tr.className='jobdetail';tr.innerHTML=jobDetailHtml(j);
  row.after(tr);}
 async function pollTaskLog(){
  try{const jobs=await(await fetch('/api/jobs')).json();
@@ -14926,9 +14951,19 @@ async function pollTaskLog(){
   if(!jobs.length){txt.textContent='No tasks yet';}
   else{const j=jobs[0];txt.textContent=jobTime(j.started)+' · '+j.label+' · '+jobStatusIcon(j)+' '+j.status+(j.status==='running'?' '+(j.pct||0)+'%':'');}
   const rows=document.getElementById('jobRows');
-  if(rows&&jobPanelOpen){const open=[...rows.querySelectorAll('.jobdetail')].length;
-   if(!open)rows.innerHTML=jobs.length?jobs.map(j=>'<tr class=jobrow onclick="expandJob(\''+j.id+'\',this)"><td>'+jobTime(j.started)+'</td><td>'+esc(j.label)+'</td><td>'+jobStatusIcon(j)+' '+j.status+'</td><td class=muted>'+esc(j.stage||'')+'</td></tr>').join('')
-    :'<tr><td colspan=4 class=muted>No tasks yet — start an app, service, pool or backup.</td></tr>';}
+  if(rows&&jobPanelOpen){
+   rows.innerHTML=jobs.length?jobs.map(j=>{const run=j.status==='running',pct=Math.max(0,Math.min(100,j.pct||0));
+    return '<tr class=jobrow tabindex=0 role=button aria-expanded="'+(expandedJobs.has(j.id)?'true':'false')
+     +'" title="Click to expand output" onclick="expandJob(\''+j.id+'\',this)"'
+     +' onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();expandJob(\''+j.id+'\',this)}">'
+     +'<td>'+jobTime(j.started)+'</td><td>'+esc(j.label)+'</td>'
+     +'<td>'+jobStatusIcon(j)+' '+j.status+(run?' '+pct+'%':'')+'</td>'
+     +'<td class=muted>'+esc(j.stage||'')+(run?'<span class=jobprog role=progressbar aria-valuemin=0 aria-valuemax=100 aria-valuenow='+pct+' aria-label="Progress"><i style="width:'+pct+'%"></i></span>':'')+'</td></tr>'
+     +(expandedJobs.has(j.id)&&jobDetailCache[j.id]?'<tr class=jobdetail>'+jobDetailHtml(jobDetailCache[j.id])+'</tr>':'');}).join('')
+    :'<tr><td colspan=4 class=muted>No tasks yet — start an app, service, pool or backup.</td></tr>';
+   /* keep expanded output live too, without freezing the list */
+   for(const id of [...expandedJobs]){try{jobDetailCache[id]=await(await fetch('/api/jobs/'+encodeURIComponent(id))).json();}catch(e){}}
+  }
  }catch(e){}}
 setInterval(pollTaskLog,2500);document.addEventListener('DOMContentLoaded',pollTaskLog);
 async function appAccess(id){

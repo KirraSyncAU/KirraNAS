@@ -28,7 +28,9 @@ reference examples.
    Action Needed is first in the menu with a live badge, greyed at zero,
    refreshed from one source. Esc and outside-click close transient
    panels and return focus to the opener.
-6. **Bottom job/shell bar** — long work (backup, install, shell) shows
+6. **Bottom task/job bar** — the task bar standard below: KirraNAS
+   button left, open window tabs, latest-task pill bottom-right
+   expanding the Tasks list. Long work (backup, install, shell) shows
    progress with minimise/close; closing the window does not stop the job.
    No browser popups: confirmations and notifications are in-app.
 
@@ -73,3 +75,45 @@ Mobile: the rail collapses to a menu, app tabs scroll sideways, and
 the submenu becomes a horizontal scrollable row — never a full-screen
 panel. Rasel: "this way user will feel familiar and home when using
 other Kirra app."
+
+## Bottom task bar standard (Rasel, 30 Dec 2026)
+
+Rasel, on the KirraNAS task bar screenshot: "i like how you have done
+task bar at the bottom this should be our standard as well." Every
+Kirra app with windows or long-running jobs follows this bottom task
+bar; a single-window app keeps at least the latest-task status pill
+and its expanding Tasks list (its bottom job bar).
+
+1. **KirraNAS button, bottom-left** — always visible, never scrolled
+   away. It is a real button home to the Desktop (in another Kirra
+   app, the app's own home button in the same place).
+2. **Open app window tabs** — one tab per open window, next to the
+   KirraNAS button. The active window's tab is highlighted; clicking
+   a tab focuses/restores its window, clicking the active tab
+   minimises it. Tabs scroll sideways in their own strip when there
+   are many — they never push the status pill off the bar. Minimised
+   windows keep their tab; closed windows lose it.
+3. **Latest-task status pill, bottom-right** — always visible, shows
+   the newest task as `time · label · ✅ done` (⏳ running with %,
+   ❌ error), with a ▲/▼ expand arrow and `aria-expanded`. Long
+   labels ellipsise; the pill never leaves the bar.
+4. **Tasks panel** — clicking the pill expands the Tasks list above
+   the task bar: **Time / Task / Status / Stage** columns, newest
+   first, ✅ tick for done, ❌ for error. Clicking a row (or Enter/
+   Space on it) expands its output under the row, with an "Open
+   progress window" button; clicking again collapses it. The list
+   keeps refreshing while a row is expanded — expanded output never
+   freezes the list or itself.
+5. **Progress for running tasks** — a running task shows ⏳, its %
+   and a progress bar in its Tasks row and % in the pill, refreshed
+   by polling; stage text says what is happening now. No silent
+   long operation, ever.
+6. **Closing a window does not stop the job** — jobs run on the
+   server, not in the window. Closing/minimising a progress window
+   only closes the view; the job keeps running and stays visible in
+   the task bar pill and Tasks list, and its progress window can be
+   reopened from the expanded row. Progress windows say this in
+   plain words. Concurrent jobs each get their own progress window
+   and tab; one job never hijacks another's window.
+7. Mobile: same bar — KirraNAS button and pill stay put, window
+   tabs scroll between them, the Tasks panel scrolls above the bar.

@@ -3247,6 +3247,55 @@ class MenuNavigationSopTests(unittest.TestCase):
                      'Expand all / Collapse all', 'Rasel Mahmud',
                      'Ashi and Arizrah', 'KirraSyncAU@gmail.com'):
             self.assertIn(need, doc)
+
+    def test_bottom_task_bar_standard(self):
+        # Rasel 30 Dec 2026: bottom task bar is the Kirra standard —
+        # KirraNAS button left, open window tabs, latest-task pill
+        # bottom-right expanding Tasks (Time/Task/Status/Stage).
+        for need in ('id=kirraHomeBtn', 'onclick="showDesktop()"',
+                     'aria-label="Open windows"', 'id=tasks',
+                     'function renderTasks()', "b.classList.toggle('active',on)",
+                     'id=tasklog', 'aria-controls=jobPanel',
+                     "setAttribute('aria-expanded',jobPanelOpen?'true':'false')",
+                     '<th>Time</th><th>Task</th><th>Status</th><th>Stage</th>',
+                     'click a row to expand output',
+                     '#tasks{display:flex', 'overflow-x:auto',
+                     '#tasklog{flex:0 1 auto;margin-left:auto'):
+            self.assertIn(need, self.src)
+        # tabs scroll in their strip; the pill is never pushed off
+        self.assertNotIn('#taskbar{position:fixed;left:0;right:0;bottom:0;'
+                         'height:52px;z-index:500;display:flex;'
+                         'align-items:center;gap:8px;padding:6px 12px;\n'
+                         'background:rgba(18,8,38,.78);'
+                         'backdrop-filter:blur(14px);border-top:1px solid '
+                         'rgba(255,255,255,.12);overflow-x:auto}', self.src)
+
+    def test_task_bar_progress_and_expanded_rows_stay_live(self):
+        for need in ("jobStatusIcon(j)+' '+j.status+(run?' '+pct+'%':'')",
+                     'class=jobprog role=progressbar',
+                     'const expandedJobs=new Set()',
+                     'jobDetailCache[id]=await',
+                     "onkeydown=\"if(event.key===\\'Enter\\'",
+                     'Open progress window'):
+            self.assertIn(need, self.src)
+        # old freeze: rows stopped refreshing while a row was expanded
+        self.assertNotIn("const open=[...rows.querySelectorAll('.jobdetail')]"
+                         ".length;\n   if(!open)", self.src)
+
+    def test_closing_job_window_does_not_stop_job(self):
+        for need in ('Closing this window does not stop the job',
+                     'Closing the progress window does not stop the job',
+                     "const wid='app-action-'+title.toLowerCase()",
+                     'if(win._jobTimer){clearInterval(win._jobTimer)'):
+            self.assertIn(need, self.src)
+        doc=(Path(__file__).resolve().parent.parent
+             / "docs" / "MENU-NAVIGATION-SOP.md").read_text()
+        for need in ('Bottom task bar standard', 'KirraNAS button, bottom-left',
+                     'Open app window tabs', 'Latest-task status pill, bottom-right',
+                     'Time / Task / Status / Stage',
+                     'Closing a window does not stop the job',
+                     'Rasel Mahmud', 'KirraSyncAU@gmail.com'):
+            self.assertIn(need, doc)
 class AppAccessAclTests(unittest.TestCase):
     """Rasel 30 Dec 2026: per-installed-app ACLs — admin allow/deny
     KirraNAS users, enforced Gatekeeper + OIDC, default allow until
