@@ -419,6 +419,21 @@ for img in "live-image-$ARCH.hybrid.iso" binary.hybrid.iso; do
 done
 [ -f "$REPO_DIR/$OUT" ] || { echo "ERROR: ISO image not produced" >&2; exit 1; }
 
+# live.cfg points at /live/vmlinuz + /live/initrd.img, but live-build
+# ships versioned names only (vmlinuz-<ver>) — menu looped forever
+# (QEMU boot test 29 Dec 2026). Add unversioned copies, replay boot.
+log "Adding /live/vmlinuz + /live/initrd.img copies for isolinux"
+KWORK="$(mktemp -d)"
+xorriso -osirrox on -indev "$REPO_DIR/$OUT" -extract /live "$KWORK/live" >/dev/null 2>&1
+KERN="$(ls "$KWORK"/live/vmlinuz-* | head -1)"
+INIT="$(ls "$KWORK"/live/initrd.img-* | head -1)"
+[ -n "$KERN" ] && [ -n "$INIT" ] || { echo "ERROR: kernel/initrd not in ISO" >&2; exit 1; }
+xorriso -indev "$REPO_DIR/$OUT" -outdev "$REPO_DIR/$OUT.new" \
+  -map "$KERN" /live/vmlinuz -map "$INIT" /live/initrd.img \
+  -boot_image any replay >/dev/null 2>&1
+mv -f "$REPO_DIR/$OUT.new" "$REPO_DIR/$OUT"
+rm -rf "$KWORK"
+
 if [ "$UEFI" = 1 ] && [ "$ARCH" = amd64 ]; then
   log "Adding GRUB EFI boot (hybrid BIOS+UEFI)"
   # Host tools are required for UEFI; never silently ship BIOS-only.

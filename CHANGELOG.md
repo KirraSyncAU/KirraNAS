@@ -10,6 +10,9 @@
   Hook writes resolv.conf as a regular stub file, not a symlink
   (live-build remove stage fails through the dangling symlink).
   librsvg2-bin pre-installed too (binary syslinux stage fetch).
+  Isolinux kernel path fix: live-build ships versioned
+  vmlinuz-<ver> only, live.cfg pointed at /live/vmlinuz — menu
+  looped (QEMU 29 Dec). Build now adds unversioned copies.
 - 🛡 **KirraWatch optional, not default — 404 fix (Rasel 29 Dec):**
   KirraWatch stays optional (not in DEFAULT_INSTALLED_BUNDLES, never
   auto-installed; card says "Optional — not installed by default").
