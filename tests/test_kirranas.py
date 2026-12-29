@@ -2931,11 +2931,12 @@ class CatalogNativeTests(unittest.TestCase):
 
 class AppStoreMaximisedTests(unittest.TestCase):
     def test_store_opens_maximised(self):
-        # Rasel 27 Dec: App Store should open in maximum view — both
-        # entry points (dock + Installed Apps button) pass max=true.
+        # Rasel 27 Dec: App Store should open in maximum view — all
+        # entry points (dock, Installed Apps button, Apps top tab
+        # added 30 Dec) pass max=true.
         src = Path(app.__file__).read_text()
         self.assertEqual(
-            src.count("openModule('store','App Store',980,680,true)"), 2)
+            src.count("openModule('store','App Store',980,680,true)"), 3)
         self.assertNotIn("openModule('store','App Store',980,680)\"", src)
 
 class AllAppsDockerLxcTests(unittest.TestCase):
@@ -3183,6 +3184,54 @@ class MenuNavigationSopTests(unittest.TestCase):
                      "setMenu('max');kdMenuTransient=false",
                      '__STORE_DOCK__', "openModule('store','App Store'"):
             self.assertIn(need, self.src)
+
+    def test_top_main_menu_tabs_standard(self):
+        # Rasel screenshots 30 Dec: top tab bar, Integrations + Agent
+        # Actions + Help ? + Settings, Expand/Collapse all at right.
+        for need in ('id=mainTabs', 'data-tab=overview', 'data-tab=dashboard',
+                     'data-tab=files', 'data-tab=storage', 'data-tab=apps',
+                     'data-tab=integrations', 'data-tab=actions',
+                     '⭐ Agent Actions', 'Help ?', 'data-tab=settings',
+                     'Expand all', 'Collapse all', 'kirraExpandAll(true)',
+                     ".maintab.active{background:#e8b64c"):
+            self.assertIn(need, self.src)
+
+    def test_left_submenu_starred_main_settings_first(self):
+        for need in ('id=subMenu', 'const KIRRA_SECTIONS={',
+                     '⭐ KirraNAS — main settings',
+                     '⭐ Integrations — main settings',
+                     '⭐ Files — main settings',
+                     ".subbtn.main{background:#e8b64c",
+                     "function kirraTab(name,btn)"):
+            self.assertIn(need, self.src)
+        # starred main settings is the first item of every section
+        import re
+        sections=re.findall(r"items:\[\['([^']+)'", self.src)
+        self.assertGreaterEqual(len(sections), 9)
+        for first in sections:
+            self.assertTrue(first.startswith('⭐'), first)
+            self.assertIn('main settings', first)
+
+    def test_header_subtitle_theme_logout(self):
+        for need in ('class=brandsub', 'one login · LAN only', 'id=clock',
+                     'id=themeSel', "applyTheme(this.value)",
+                     'href=/logout>Logout'):
+            self.assertIn(need, self.src)
+
+    def test_mobile_tabs_scroll_submenu_overlay(self):
+        for need in ('#mainTabs{position:fixed;top:52px',
+                     'overflow-x:auto', 'body.sub-open #subMenu{display:flex}',
+                     "if(innerWidth<760)document.body.classList.remove('sub-open')",
+                     "e.target.closest('#subMenu,#mainTabs,#kirraDock,#dock,#menuBtn')"):
+            self.assertIn(need, self.src)
+
+    def test_sop_doc_exists_with_credit(self):
+        doc=(Path(__file__).resolve().parent.parent
+             / "docs" / "MENU-NAVIGATION-SOP.md").read_text()
+        for need in ('KirraWatch', 'KirraBackup & Sync', 'main settings',
+                     'Expand all / Collapse all', 'Rasel Mahmud',
+                     'Ashi and Arizrah', 'KirraSyncAU@gmail.com'):
+            self.assertIn(need, doc)
 class AppAccessAclTests(unittest.TestCase):
     """Rasel 30 Dec 2026: per-installed-app ACLs — admin allow/deny
     KirraNAS users, enforced Gatekeeper + OIDC, default allow until
@@ -3656,7 +3705,7 @@ class AppStoreMaximisedTests(unittest.TestCase):
         # entry points (dock + Installed Apps button) pass max=true.
         src = Path(app.__file__).read_text()
         self.assertEqual(
-            src.count("openModule('store','App Store',980,680,true)"), 2)
+            src.count("openModule('store','App Store',980,680,true)"), 3)
         self.assertNotIn("openModule('store','App Store',980,680)\"", src)
 
 class AllAppsDockerLxcTests(unittest.TestCase):

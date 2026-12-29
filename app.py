@@ -11949,9 +11949,63 @@ details.raw pre{font-size:11.5px}
 .li-pw{display:flex;gap:6px}.li-pw input{flex:1}
 .li-warn{border:1px solid #e8b64c;border-radius:12px;padding:12px;margin:12px 0;background:rgba(232,182,76,.08)}
 button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:not-allowed}
+/* Kirra menu/submenu standard (Rasel screenshots 30 Dec 2026, KirraWatch +
+   KirraBackup & Sync reference): header, top main-menu tabs, left submenu
+   with starred main settings first, floating dock, bottom job bar. */
+#topbar{height:52px}
+#homeBtn .brandtext{display:flex;flex-direction:column;align-items:flex-start;line-height:1.15}
+#homeBtn .brandsub{font-size:11px;color:#b9aede;font-weight:500;white-space:nowrap}
+#themeSel{background:rgba(255,255,255,.1);color:#f6f2ff;border:1px solid rgba(255,255,255,.2);border-radius:9px;padding:6px 8px;min-height:36px}
+#mainTabs{position:fixed;top:52px;left:0;right:0;height:46px;z-index:495;display:flex;align-items:center;gap:6px;padding:5px 12px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;-webkit-overflow-scrolling:touch;
+background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-bottom:1px solid rgba(232,182,76,.35)}
+.maintab{flex:0 0 auto;background:rgba(255,255,255,.07);color:#efe9ff;border:1px solid rgba(255,255,255,.16);border-radius:10px;padding:7px 14px;font-size:13.5px;font-weight:650;min-height:36px;white-space:nowrap}
+.maintab:hover{background:rgba(232,182,76,.2)}
+.maintab.active{background:#e8b64c;color:#241a45;border-color:#e8b64c}
+.maintab:focus-visible,.subbtn:focus-visible,#themeSel:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+#mainTabs .tabsp{flex:1;min-width:8px}
+.expandbtn{flex:0 0 auto;background:rgba(255,255,255,.1);color:#f6f2ff;border:1px solid rgba(255,255,255,.2);border-radius:10px;padding:7px 12px;font-size:12.5px;min-height:36px;white-space:nowrap}
+body{--subw:0px}body.sub-open{--subw:218px}
+#subMenu{position:fixed;left:calc(var(--dockw) + 4px);top:104px;bottom:60px;width:206px;z-index:488;display:none;flex-direction:column;gap:6px;padding:10px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin;
+background:rgba(18,8,38,.86);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.14);border-radius:18px}
+body.sub-open #subMenu{display:flex}
+.subbtn{width:100%;text-align:left;background:rgba(255,255,255,.05);color:#efe9ff;border:1px solid rgba(255,255,255,.13);border-radius:11px;padding:10px 12px;font-size:13.5px;font-weight:600;min-height:42px}
+.subbtn:hover{background:rgba(232,182,76,.18)}
+.subbtn.main{background:#e8b64c;color:#241a45;border-color:#e8b64c;font-weight:800}
+.subbtn.active{outline:2px solid #e8b64c;outline-offset:-2px}
+.subhead{font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:#b9aede;padding:8px 4px 2px}
+#dock{top:104px;max-height:calc(100dvh - 164px)}
+#desktop{inset:98px 0 52px calc(var(--dockw) + var(--subw))}
+.win.max{inset:104px 8px 58px calc(var(--dockw) + var(--subw) + 4px)!important}
+@media(max-width:760px){
+#homeBtn .brandsub{display:none}
+#themeSel{display:none}
+#mainTabs{top:52px;padding:5px 8px}
+body.sub-open{--subw:0px}
+#subMenu{left:calc(var(--dockw) + 2px);top:104px;width:min(218px,62vw);z-index:615;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+#desktop{inset:98px 0 52px var(--dockw)}
+.win.max{inset:102px 4px 56px calc(var(--dockw) + 2px)!important}
+.expandbtn{display:none}
+}
+
 </style></head><body>
-<div id=topbar><button id=menuBtn onclick="toggleMenu()" aria-label="Show or hide menu" title="Menu">☰</button><button id=homeBtn onclick="showDesktop()" aria-label="KirraNAS home — Desktop" title="Home — Desktop"><img src=/icon.webp alt=""><b>KirraNAS</b></button><span class="pill host">__HOST__</span>__DEMO____NASONLY____PRIV__
-<span class=sp></span><span id=clock></span><button class="pill profile" style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
+<div id=topbar><button id=menuBtn onclick="toggleMenu()" aria-label="Show or hide menu" title="Menu">☰</button><button id=homeBtn onclick="showDesktop()" aria-label="KirraNAS home — Desktop" title="Home — Desktop"><img src=/icon.webp alt=""><span class=brandtext><b>KirraNAS</b><span class=brandsub>Your files, photos and apps — one login · LAN only</span></span></button><span class="pill host">__HOST__</span>__DEMO____NASONLY____PRIV__
+<span class=sp></span><span id=clock></span><label class=muted style="font-size:12px">Theme <select id=themeSel aria-label="Theme" onchange="applyTheme(this.value)"><option value=kirra>🟣 Kirra Purple</option><option value=midnight>🌙 Midnight</option><option value=ocean>🌊 Ocean</option><option value=sunset>🌇 Sunset</option><option value=light>☀️ Light</option></select></label><button class="pill profile" style="cursor:pointer" onclick="openModule('profile','My Profile')" title="My profile & settings">👤 __USER__</button><a href=/logout>Logout</a></div>
+
+<nav id=mainTabs aria-label="KirraNAS main menu">
+<button class="maintab active" data-tab=overview aria-current=page onclick="kirraTab('overview',this)">Overview</button>
+<button class=maintab data-tab=dashboard onclick="kirraTab('dashboard',this)">📊 Dashboard</button>
+<button class=maintab data-tab=files onclick="kirraTab('files',this)">Files</button>
+<button class=maintab data-tab=storage onclick="kirraTab('storage',this)">Storage</button>
+<button class=maintab data-tab=apps onclick="kirraTab('apps',this)">Apps</button>
+<button class=maintab data-tab=integrations onclick="kirraTab('integrations',this)">Integrations</button>
+<button class=maintab data-tab=actions onclick="kirraTab('actions',this)">⭐ Agent Actions</button>
+<button class=maintab data-tab=help onclick="kirraTab('help',this)">Help ?</button>
+<button class=maintab data-tab=settings onclick="kirraTab('settings',this)">Settings</button>
+<span class=tabsp></span>
+<button class=expandbtn onclick="kirraExpandAll(true)">Expand all</button>
+<button class=expandbtn onclick="kirraExpandAll(false)">Collapse all</button>
+</nav>
+<nav id=subMenu aria-label="Section submenu"></nav>
 <nav id=dock aria-label="KirraNAS menu">
 <div class=dockhead><span class=menutitle>Menu</span><button onclick="setMenu('min');kdMenuTransient=false" aria-label="Minimise menu to icons" title="Minimise menu (icons only)">—</button><button onclick="setMenu('max');kdMenuTransient=false" aria-label="Maximise menu with labels" title="Maximise menu (labels)">▢</button><button onclick="setMenu('hidden')" aria-label="Hide menu" title="Hide menu">✕</button></div>
 <button class=dockbtn data-win=action onclick="openActionPanel(this)"><span class=ic>⚠</span>Action Needed<span class="kdBadge zero" id=dockActionBadge>0</span></button>
@@ -12827,6 +12881,47 @@ const bar=win.querySelector('.titlebar');const ext=document.createElement('butto
 ext.onclick=()=>window.open(url,'_blank');bar.insertBefore(ext,bar.children[1]);}focusWin(id);}
 function installBundle(id){bundle(id);}
 function openApp(name,port,id){if(id){window.open('/gate/'+id,'_blank');return;}openLink(name,'https://{host}:'+port+'/');}
+
+/* Kirra menu/submenu standard: top tabs + left submenu (starred main
+   settings first), floating dock kept. Reference: KirraWatch and
+   KirraBackup & Sync Integrations screens (Rasel, 30 Dec 2026). */
+const KIRRA_SECTIONS={
+overview:{title:'KirraNAS',open:()=>showDesktop(),items:[['⭐ KirraNAS — main settings','settings','Settings',1],['🖥️ Desktop','desktop'],['🛠️ System Tools','system','System Tools'],['🌐 Network','network','Network'],['🧩 Services','services','Services',980,680]]},
+dashboard:{title:'Dashboard',open:()=>showDesktop(),items:[['⭐ Dashboard — main settings','settings','Settings',1],['📊 Desktop widgets','desktop'],['📜 Logs','logs','Logs',980,680],['🧾 Audit Log','audit','Audit Log'],['⏰ Scheduler','tasks','Scheduler — Tasks & Cron']]},
+files:{title:'Files',open:()=>openModule('files','File Manager',1200,800,true),items:[['⭐ Files — main settings','shares','Shares',1],['🗂️ File Manager','files','File Manager',1200,800,true],['📁 Shares','shares','Shares'],['👥 Users','users','Users'],['🏢 Directory & Domain','directory','Directory & Domain (AD)',1100,760,true]]},
+storage:{title:'Storage',open:()=>openModule('storage','Storage & Disks',1200,800,true),items:[['⭐ Storage — main settings','storage','Storage & Disks',1200,800,true,1],['🗄️ Pools & Disks','storage','Storage & Disks',1200,800,true],['📁 Shares','shares','Shares'],['🔄 KirraBackup & Sync','backup','KirraBackup & Sync',980,680,true]]},
+apps:{title:'Apps',open:()=>openModule('store','App Store',980,680,true),items:[['⭐ Apps — main settings','store','App Store',980,680,true,1],['📦 App Store','store','App Store',980,680,true],['🔄 KirraBackup & Sync','backup','KirraBackup & Sync',980,680,true],['🔐 KirraVault','vault','KirraVault — KeePass',980,680,true],['📹 KirraNVR','nvr','KirraNVR — Cameras',1100,760,true],['🐳 Docker','docker','Docker']]},
+integrations:{title:'Integrations',open:()=>openModule('settings','Settings'),items:[['⭐ Integrations — main settings','settings','Settings',1],['🔌 Agent tokens','settings','Settings'],['🔄 KirraBackup & Sync','backup','KirraBackup & Sync',980,680,true],['📦 App Store','store','App Store',980,680,true]]},
+actions:{title:'Agent Actions',open:()=>openActionPanel(document.getElementById('kdAction')),items:[['⭐ Agent Actions — main settings','settings','Settings',1],['⚠ Action Needed','action'],['🧾 Audit Log','audit','Audit Log'],['📜 Logs','logs','Logs',980,680]]},
+help:{title:'Help',open:()=>openModule('help','Help — How-to Guide',1100,760,true),items:[['⭐ Help — main settings','help','Help — How-to Guide',1100,760,true,1],['❓ How-to Guide','help','Help — How-to Guide',1100,760,true]]},
+settings:{title:'Settings',open:()=>openModule('settings','Settings'),items:[['⭐ KirraNAS — main settings','settings','Settings',1],['⚙️ Settings','settings','Settings'],['🌐 Network','network','Network'],['👥 Users','users','Users'],['👤 My Profile','profile','My Profile'],['⌨️ Shell','shell','Shell',980,640]]}};
+let kirraSection='overview';
+function kirraSubItem(it){const[label,id,title,w,h,max,main]=it;
+ const b=document.createElement('button');b.className='subbtn'+(main?' main':'');b.textContent=label;
+ b.onclick=()=>{document.querySelectorAll('.subbtn').forEach(x=>{x.classList.remove('active');x.removeAttribute('aria-current')});
+  b.classList.add('active');b.setAttribute('aria-current','page');
+  if(id==='desktop')showDesktop();else if(id==='action')openActionPanel(document.getElementById('kdAction'));
+  else openModule(id,title,w,h,max);
+  if(innerWidth<760)document.body.classList.remove('sub-open');};
+ return b;}
+function kirraTab(name,btn){const sec=KIRRA_SECTIONS[name];if(!sec)return;kirraSection=name;
+ document.querySelectorAll('.maintab').forEach(t=>{const on=t.dataset.tab===name;t.classList.toggle('active',on);
+  if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current')});
+ const sub=document.getElementById('subMenu');sub.innerHTML='';
+ const head=document.createElement('div');head.className='subhead';head.textContent=sec.title;sub.appendChild(head);
+ sec.items.forEach(it=>sub.appendChild(kirraSubItem(it)));
+ document.body.classList.add('sub-open');
+ try{localStorage.setItem('kirraSection',name)}catch(e){}
+ sec.open();}
+function kirraExpandAll(open){document.querySelectorAll('.dockgroup').forEach(g=>g.classList.toggle('collapsed',!open));syncDockGroups();
+ if(open)document.body.classList.add('sub-open');}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&innerWidth<760)document.body.classList.remove('sub-open')});
+document.addEventListener('click',e=>{if(innerWidth>=760)return;
+ if(e.target.closest('#subMenu,#mainTabs,#kirraDock,#dock,#menuBtn'))return;
+ document.body.classList.remove('sub-open')});
+try{const _ts=document.getElementById('themeSel');const _th=localStorage.getItem('kirraTheme');
+ if(_ts&&_th&&THEMES[_th])_ts.value=_th;}catch(e){}
+
 function showDesktop(){Object.values(wins).forEach(w=>w.style.display='none');
 document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win==='desktop';t.classList.toggle('active',on);
 if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});}

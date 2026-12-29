@@ -1,5 +1,18 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🧭 **Kirra menu/submenu standard (Rasel screenshots, 30 Dec 2026):**
+  KirraNAS portal now follows the KirraWatch / KirraBackup & Sync
+  reference layout — header with subtitle, clock, profile, Logout and
+  Theme selector; top main-menu tabs (Overview, Dashboard, Files,
+  Storage, Apps, Integrations, ⭐ Agent Actions, Help ?, Settings)
+  with Expand all / Collapse all; left submenu per section with the
+  starred "— main settings" first; floating ☰ Menu / ⚠ Action / ↑ Top
+  dock and bottom task/job bar kept. Mobile: tabs scroll sideways,
+  submenu overlays as a scrollable column (never full-screen), closes
+  on selection/Esc/outside tap. Standard documented for all Kirra apps
+  in `docs/MENU-NAVIGATION-SOP.md`. Credit: founder, concept, idea
+  and project management — Rasel Mahmud; developers Ashi + Arizrah;
+  copyright contact KirraSyncAU@gmail.com.
 - 📁 **File Browser parity (Rasel 30 Dec):** show/hide hidden files
   (remembered, server-enforced — hidden excluded by default), sort by
   name/size/date/type asc/desc (remembered), in-folder search, copy /
