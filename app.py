@@ -12563,7 +12563,23 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <label>Token name (PC name)<br><input id=integrationTokenName size=28 placeholder="e.g. Office-PC backup"></label>
 <button type=button onclick="integrationCreate()">Create token</button>
 <button type=button onclick="integrationLoad()">Refresh</button></p>
-<div id=integrationSettings></div><div id=integrationShownOnce></div>
+<div id=integrationSettings></div>
+<div class=appcard id=integrationAgentPanel>
+<h4>▼ KirraNAS Agent — direct connection (no admin password shared)</h4>
+<p class=muted>Lightweight agent for Windows sends backup/sync evidence directly to KirraNAS. Each PC gets its own token; installing another agent for the same PC uses that PC's existing token below.</p>
+<p>Agent URL: <code id=integrationAgentUrl>https://&lt;this-nas&gt;:8768</code><br>
+<span class=muted>Check-in endpoint: <code id=integrationCheckinUrl>https://&lt;this-nas&gt;:8768/api/integration/agent/checkin</code></span></p>
+<p style="font-size:20px"><b>Installing another agent?</b> Use the <b>existing</b> token below. Do <b>not</b> generate a new one, or agents already installed will stop reporting until you update every one.</p>
+<p><label>PC / token<br><select id=integrationExistingSelect><option value="">No agent tokens yet — create the first token above</option></select></label></p>
+<p><input id=integrationRevealPassword type=password size=32 placeholder="Admin password to reveal token" autocomplete=current-password>
+<input id=integrationRevealTotp size=14 inputmode=numeric placeholder="6-digit code (2FA)">
+<button type=button id=integrationShowExisting onclick="integrationRevealPanel()">Show existing agent token</button>
+<button type=button id=integrationCopyExisting onclick="integrationCopy()">Copy token</button>
+<button type=button class=ghost onclick="integrationHide()">Hide</button></p>
+<div id=integrationShownOnce><p><input size=52 readonly value="Existing token stays hidden until an admin reveals it"></p></div>
+<p class=muted>Admin only: you must be signed in as the KirraNAS admin and re-enter the admin password (plus 6-digit code if 2FA is enabled). The token auto-hides after 60 seconds. Never share it in chat, email or screenshots.</p>
+<p><button type=button id=integrationGenerateNew onclick="integrationRotatePanel()">Generate NEW agent token (replaces existing)</button></p>
+</div>
 <div id=integrationBox><p class=muted>Loading tokens…</p></div>
 <div id=integrationMsg></div>
 
@@ -12725,6 +12741,7 @@ async function integrationLoad(){const b=document.getElementById('integrationBox
  try{const r=await(await fetch('/api/integration/tokens')).json();
   if(!r.ok){b.innerHTML='<p>🔒 '+esc(r.error||'Integration tokens are admin only.')+'</p>';return;}
   const sb=document.getElementById('integrationSettings');if(sb)sb.innerHTML=integrationSettingsHtml(r.settings);
+  integrationPanelSync(r);
   const fmtTs=t=>t?new Date(t*1000).toLocaleString():'never';
   const typeLabel=t=>t==='kirrawatch-windows'?'KirraWatch Windows (legacy — revoked; mint in KirraWatch)':'Windows Backup';
   b.innerHTML=(r.migration_note?'<p class=muted>ℹ️ '+esc(r.migration_note)+'</p>':'')+(r.tokens.length?'<table><tr><th>Name</th><th>Agent</th><th>Created</th><th>Last used</th><th>Uses</th><th>Status</th><th>Current token</th></tr>'
@@ -12737,6 +12754,50 @@ async function integrationLoad(){const b=document.getElementById('integrationBox
     +'</td></tr>').join('')
    +'</table>':'<p class=muted>No agent tokens yet. Create one above for each Windows PC.</p>');
  }catch(e){b.innerHTML='<p class=muted>Could not load tokens: '+esc(e.message)+'</p>';}}
+
+function integrationPanelSync(r){
+ const sel=document.getElementById('integrationExistingSelect');if(!sel)return;
+ const active=(r.tokens||[]).filter(t=>!t.revoked_at);
+ const prev=sel.value;
+ sel.innerHTML=active.length?active.map(t=>'<option value="'+esc(t.id)+'">'+esc(t.name)+(t.revealable?'':' (cannot show — hashed only)')+'</option>').join('')
+  :'<option value="">No agent tokens yet — create the first token above</option>';
+ if(active.some(t=>t.id===prev))sel.value=prev;
+ const dis=!active.length;
+ ['integrationShowExisting','integrationCopyExisting','integrationGenerateNew','integrationRevealPassword','integrationRevealTotp'].forEach(id=>{const e=document.getElementById(id);if(e)e.disabled=dis;});
+ const st=r.settings||{};
+ const au=document.getElementById('integrationAgentUrl');if(au&&st.agent_url)au.textContent=st.agent_url;
+ const cu=document.getElementById('integrationCheckinUrl');if(cu&&st.checkin_url)cu.textContent=st.checkin_url;}
+function integrationPanelCred(){
+ const pw=document.getElementById('integrationRevealPassword');
+ const totp=document.getElementById('integrationRevealTotp');
+ return {password:pw?pw.value:'',totp:totp?totp.value:''};}
+async function integrationRevealPanel(){
+ const sel=document.getElementById('integrationExistingSelect');
+ if(!sel||!sel.value){toast('No agent token yet — create the first token above.',true);return;}
+ const cred=integrationPanelCred();
+ if(!cred.password){toast('Enter your admin password to reveal the existing token.',true);return;}
+ const name=sel.options[sel.selectedIndex].textContent;
+ const r=await post('/api/integration/tokens',{action:'reveal',id:sel.value,password:cred.password,totp:cred.totp||''});
+ document.getElementById('integrationRevealPassword').value='';
+ if(r.ok&&r.token)integrationShowToken('Existing token for '+name,r.token,
+  'Use this existing token for another install of the same PC agent. Do not generate a new one unless you want the old one to stop working.');
+ else toast(r.error||'Could not show token',true);
+ integrationLoad();}
+async function integrationRotatePanel(){
+ const sel=document.getElementById('integrationExistingSelect');
+ if(!sel||!sel.value){toast('No agent token yet — create the first token above.',true);return;}
+ const name=sel.options[sel.selectedIndex].textContent;
+ if(!await kirraConfirm('Generate NEW agent token (replaces existing) for '+name+'?',
+  'This replaces the existing token. Agents already installed will stop reporting until you update every one with the new token.',
+  'Generate NEW agent token',true,'🔑'))return;
+ const cred=integrationPanelCred();
+ if(!cred.password){toast('Enter your admin password above to generate a new token.',true);return;}
+ const r=await post('/api/integration/tokens',{action:'rotate',id:sel.value,password:cred.password,totp:cred.totp||''});
+ document.getElementById('integrationRevealPassword').value='';
+ if(r.ok&&r.token)integrationShowToken('New token for '+name+' — update that PC now',r.token,
+  'The old token has stopped working. Paste this into the Windows app Connect to KirraNAS screen.');
+ else toast(r.error||'Could not generate new token',true);
+ integrationLoad();}
 function integrationShowToken(title,token,note){
  const shown=document.getElementById('integrationShownOnce');if(!shown)return;
  clearTimeout(integrationHideTimer);
@@ -12749,7 +12810,7 @@ function integrationShowToken(title,token,note){
  integrationHideTimer=setTimeout(integrationHide,60000);}
 function integrationHide(){clearTimeout(integrationHideTimer);
  const shown=document.getElementById('integrationShownOnce');
- if(shown)shown.innerHTML='<p class=muted>Token hidden. Use Show current token to reveal it again.</p>';}
+ if(shown)shown.innerHTML='<p><input size=52 readonly value="Existing token stays hidden until an admin reveals it"></p><p class=muted>Token hidden. Use Show existing agent token to reveal it again.</p>';}
 async function integrationReauthFields(actionLabel){
  const r=await kirraDialog({title:actionLabel,icon:'🔑',okLabel:actionLabel,
   explain:'Confirm it is you: enter your KirraNAS admin password. If authenticator 2FA is enabled, also enter the 6-digit code.',

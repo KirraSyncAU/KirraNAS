@@ -207,6 +207,24 @@ section only. Implemented in the portal:
    settings details (hostname/IP/port/agent URL/status). See `docs/INTEGRATION-AGENT-TOKENS.md`.
 
 
+5a. **Token panel standard (all Kirra apps, Rasel 30 Dec 2026):**
+   whenever an app needs an agent token, use the KirraWatch structure,
+   **always visible** (even before the first token exists — controls
+   disabled with a plain "create the first token above" message):
+   agent section heading + plain description; **Agent URL filled**
+   (plus check-in endpoint); "**Installing another agent?** Use the
+   **existing** token below. Do **not** generate a new one, or agents
+   already installed will stop reporting until you update every one.";
+   **Admin password to reveal token** field (+ 6-digit code if 2FA) with
+   **Show existing agent token**, **Copy token** and **Hide** buttons;
+   "Existing token stays hidden until an admin reveals it"; auto-hide
+   60 seconds, reveal audited, never-share warning; **Generate NEW
+   agent token (replaces existing)** with the old-stops warning;
+   settings details (hostname/IP/port/status/last used, LAN-only).
+   KirraWatch is the reference; KirraNAS Integration, KirraBackup &
+   Sync and KirraNVR Desktop Agent follow it. **Each app mints its own
+   token** — no app mints another app's token.
+
 6. **Collapsible tool bars:** dense toolbars (File Manager) use a slim
    show/hide bar like the bottom task button — key actions/search stay
    visible, full toolbar expands below, remembered per browser,

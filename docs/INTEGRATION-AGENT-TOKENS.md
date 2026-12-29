@@ -39,6 +39,17 @@ KirraWatch. Revoke/audit unchanged; see reveal/rotate below.
   enable show"; no fake reveal.
 - **Generate NEW token** rotates in place: old token stops working
   immediately, plain warning shown, update that PC with the new token.
+
+- **Token panel always visible (KirraWatch structure, Rasel 30 Dec):**
+  even with no token yet, the panel shows Agent URL + check-in
+  endpoint filled, "Installing another agent? Use the existing token
+  below. Do not generate a new one…", PC/token selector, **Admin
+  password to reveal token** field (+ 2FA code), **Show existing
+  agent token / Copy token / Hide**, hidden-token placeholder,
+  auto-hide 60s, and **Generate NEW agent token (replaces existing)**.
+  With no token, controls are disabled with "create the first token
+  above". This is the standard for every Kirra app needing a token
+  (see MENU-NAVIGATION-SOP.md §5a); each app mints its own token.
 - List shows name, agent type, created by/at, last used, use count,
   revoked, revealable or cannot-show.
 - Audit log entries: `agent_token_created`, `agent_token_used`,

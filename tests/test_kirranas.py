@@ -3476,8 +3476,20 @@ class IntegrationRevealSettingsTests(unittest.TestCase):
                      "fmToolsToggle", "kirra-fm-tools", "aria-expanded",
                      "🧰 File tools", "deleteShare", "✏️ Edit",
                      "🗑️ Delete", "folder and its files are NOT deleted","replaces the old KirraNAS backup section entirely","/gate/kirrabackup","/kirrabackup-icon.png",
-                     "Duplicati/UrBackup, Essential Eight"):
+                     "Duplicati/UrBackup, Essential Eight",
+                     "Installing another agent?",
+                     "Admin password to reveal token",
+                     "Show existing agent token", "Copy token",
+                     "Existing token stays hidden until an admin reveals it",
+                     "Generate NEW agent token (replaces existing)",
+                     "integrationAgentPanel", "integrationRevealPanel",
+                     "No agent tokens yet — create the first token above"):
             self.assertIn(need, src)
+        sop = (Path(__file__).resolve().parent.parent / "docs"
+               / "MENU-NAVIGATION-SOP.md").read_text()
+        for need in ("Token panel standard", "always visible",
+                     "Each app mints its own"):
+            self.assertIn(need, sop)
         # share test action validates path
         orig = app.DEMO; app.DEMO = True
         try:

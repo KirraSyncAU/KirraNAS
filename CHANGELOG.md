@@ -1,5 +1,14 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🔑 **Token panel standard (Rasel, 30 Dec 2026):** KirraNAS
+  Integration now uses the KirraWatch token structure **always
+  visible** — Agent URL/check-in filled, "Installing another agent?
+  Use the existing token…" warning, admin-password reveal field with
+  Show existing agent token / Copy token / Hide, hidden placeholder,
+  auto-hide 60s, Generate NEW agent token (replaces existing);
+  disabled with plain message before the first token. Documented as
+  the standard for all Kirra apps needing a token (SOP §5a); each
+  app mints its own token.
 - 🔄 **One Backup app (Rasel/Ashi, 30 Dec 2026):** KirraBackup &
   Sync 0.3.8 Overview (cards, Connected servers & shares,
   Essential Eight, embedded Gatekeeper app) is the main Backup
