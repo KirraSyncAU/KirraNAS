@@ -325,6 +325,30 @@ can install the next without relearning anything.
    with the fix and, where it helps, a screenshot of the error and
    the corrected screen.
 
+## User management & KirraNAS SSO standard (Rasel, 30 Dec 2026)
+
+Every Kirra app has **user management**: an admin-only **Users** section
+(create / edit role / disable / delete, password reset, audit trail) for
+the app's own-login users, with roles **admin** (everything),
+**operator** (day-to-day actions) and **viewer** (read-only, enforced
+server-side — not just hidden buttons). Usernames are case-insensitive
+(canonical lower-case), passwords case-sensitive. Last-admin and
+self-delete/demote are protected.
+
+When the app is installed/accessed via **KirraNAS SSO/Gatekeeper/OIDC,
+the KirraNAS user applies automatically**: identity, role (KirraNAS
+admin → app admin, operator group → operator, otherwise viewer) and
+per-app ACL (allow/deny set in KirraNAS; deny is refused — KirraNAS
+enforces it at OIDC authorize, and the app honours a deny claim too).
+SSO users are listed in the app's Users section as **KirraNAS-managed**:
+their password/role/access are changed in KirraNAS, never locally.
+Own-login users keep working when SSO is not used (Gatekeeper choice:
+Continue with KirraNAS SSO, or the app's own login / first-run wizard).
+Non-admin sessions must not receive admin-only data (tokens, audit,
+user list) from app APIs.
+
+Reference implementation: KirraNVR 0.3.1 (Settings → 👥 Users).
+
 Credit: concept, idea, product vision, founder and project management —
 Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.
 Copyright contact: KirraSyncAU@gmail.com.
