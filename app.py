@@ -12,6 +12,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
+def _kirranas_version():
+    try:
+        return (ROOT / "VERSION").read_text().strip() or "0.3.5"
+    except Exception:
+        return "0.3.5"
+KIRRANAS_VERSION = _kirranas_version()  # Help→About standard (Rasel 30 Dec 2026)
 CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 EMBEDDED_APPS_DIR = ROOT / "apps"  # shipped Kirra app code (read-only source)
@@ -11692,7 +11698,8 @@ def help_html():
             "<p><input id=helpSearch placeholder='Search help… e.g. share, pool, 2fa, backup' style='width:100%' oninput=filterHelp()></p>"
             f"<div style='display:grid;grid-template-columns:260px 1fr;gap:18px;align-items:start'>"
             f"<div id=helpNav>{nav}<p class=muted id=helpNone style=display:none>No topics match — try fewer words.</p></div>"
-            f"<div id=helpBody><p class=muted>👈 Choose a topic. New here? Start with <b>Getting started</b>.</p>{articles}</div></div>")
+            f"<div id=helpBody><p class=muted>👈 Choose a topic. New here? Start with <b>Getting started</b>.</p>{articles}</div></div>"
+            "<section id=helpAbout style='margin-top:24px;border-top:1px solid #4a3a7a;padding-top:8px'><h3>About KirraNAS OS</h3><p>Version <b>__VERSION__</b> · Build __VERSION__</p><p>Concept, idea and project management — <b>Rasel Mahmud</b> (founder). Developers: Ashi and Arizrah. MIT © Rasel Mahmud. Copyright contact: <a href=\"mailto:KirraSyncAU@gmail.com\">KirraSyncAU@gmail.com</a>.</p><p>🌐 GitHub: <a href=\"https://github.com/KirraSyncAU/KirraNAS\" target=_blank rel=noopener>github.com/KirraSyncAU/KirraNAS</a><br>🏢 KirraSyncAU: <a href=\"https://github.com/KirraSyncAU\" target=_blank rel=noopener>github.com/KirraSyncAU</a><br>📦 Releases / updates: <a href=\"https://github.com/KirraSyncAU/KirraNAS/releases\" target=_blank rel=noopener>github.com/KirraSyncAU/KirraNAS/releases</a><br>📜 Changelog: <a href=\"https://github.com/KirraSyncAU/KirraNAS/blob/main/CHANGELOG.md\" target=_blank rel=noopener>CHANGELOG.md</a><br>🐛 Report an issue: <a href=\"https://github.com/KirraSyncAU/KirraNAS/issues\" target=_blank rel=noopener>github.com/KirraSyncAU/KirraNAS/issues</a></p><p><button type=button onclick=\"kirraCopySysInfo('KirraNAS OS','__VERSION__',this)\">Copy system info</button> <span class=muted>Version, host, browser and timezone only — no passwords, tokens or secrets.</span></p><script>function kirraCopySysInfo(app,ver,btn){const info=[app+' '+ver,'Build: '+ver,'Host: '+location.host,'Browser: '+navigator.userAgent,'Platform: '+(navigator.platform||''),'Language: '+navigator.language,'Screen: '+screen.width+'x'+screen.height,'Timezone: '+(Intl.DateTimeFormat().resolvedOptions().timeZone||''),'Copied: '+new Date().toISOString(),'(no passwords, tokens or secrets included)'].join('\n');const done=()=>{if(btn){btn.textContent='Copied system info';setTimeout(()=>btn.textContent='Copy system info',2000)}};const showBox=()=>{let ta=document.getElementById('kirraSysInfoBox');if(!ta){ta=document.createElement('textarea');ta.id='kirraSysInfoBox';ta.readOnly=true;ta.rows=8;ta.style.width='100%';btn.parentNode.appendChild(ta)}ta.value=info;ta.select();try{document.execCommand('copy');done()}catch(e){}};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(info).then(done).catch(()=>showBox())}else{showBox()}}</script></section>")
 
 def app_status_icon(installed, running):
     """App Store status icon per card: (icon, label, dot class)."""
@@ -12221,6 +12228,7 @@ __STORE_BTN__
 <div id=jobPanel role=region aria-label="Tasks"><b>Tasks</b> <span class=muted>— click a row to expand output</span>
 <table><tr><th>Time</th><th>Task</th><th>Status</th><th>Stage</th></tr><tbody id=jobRows></tbody></table></div>
 <div id=taskbar><button id=kirraHomeBtn class=pill onclick="showDesktop()" title="KirraNAS home — Desktop" aria-label="KirraNAS home — Desktop">KirraNAS</button><nav id=tasks aria-label="Open windows"></nav>
+<button id=kirraVersion class=pill onclick="openAbout()" title="About KirraNAS — Help" aria-label="About KirraNAS" style="font-size:12px">v__VERSION__</button>
 <button id=tasklog title="Task log — click to expand" aria-expanded=false aria-controls=jobPanel onclick="toggleJobPanel()">🧾 <span id=tasklogTxt>No tasks yet</span> <span id=tasklogArrow>▲</span></button></div>
 <section id=actionPanel hidden role=region aria-label="Action Needed"><h2>⚠ Action Needed</h2>
 <div id=actionList><p class=muted>Checking…</p></div>
@@ -12645,13 +12653,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 <p class=muted>Forwarding exposes the portal to the whole internet. If you must: DDNS hostname → router forward <b>only</b> the portal port, real SSL above, 2FA/passkeys on for every admin, strong unique passwords, automatic updates on, and check the Audit Log weekly. Tailscale/Cloudflare above avoid all of this.</p>
 <p><button type=button class=ra-admin onclick="raAct('refresh-hosts')">Refresh hosts / LAN address</button></p>
 <pre id=raOut></pre>
-<h3>About KirraNAS OS</h3>
-<p class=muted>Open source · No limitations · No subscription · Essential Eight aligned security</p>
-<p>Version <b>0.3.0</b> · Docker __DOCKER__ · LAN-only, do not port-forward</p>
-<p>🌐 GitHub: <a href="https://github.com/KirraSyncAU/KirraNAS" target=_blank style="color:#e8b64c">github.com/KirraSyncAU/KirraNAS</a><br>
-📦 Releases: <a href="https://github.com/KirraSyncAU/KirraNAS/releases" target=_blank style="color:#e8b64c">github.com/KirraSyncAU/KirraNAS/releases</a><br>
-🏢 KirraSyncAU: <a href="https://github.com/KirraSyncAU" target=_blank style="color:#e8b64c">github.com/KirraSyncAU</a></p>
-<p class=muted>KirraNAS OS is a KirraSyncAU product, conceived and led by Rasel Mahmud (Founder — concept, vision, project direction) and developed by the KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants). Upstream apps credited in the App Store; Kirra bundles prewire, never fork.</p></template>
+<p class=muted>About KirraNAS OS lives in <b>Help → About KirraNAS</b> (version, credits, releases, changelog, issues, copy system info).</p></template>
 
 <template id=tpl-profile><h2>My Profile <button class=ghost title='Help: how this works' onclick="openHelp('security')">❓</button></h2>
 <p class=muted>Signed in as <b>__USER__</b> · session via secure cookie · __HOST__</p>
@@ -13146,7 +13148,7 @@ settings:{icon:'⚙️',name:'Settings',subtitle:'KirraNAS settings, integration
  ['⭐ KirraNAS — main settings','',1],
  ['🔌 Integration — agent tokens','h:🔌 Integration'],
  ['🔐 SSH access','h:🔐 SSH'],['🖨️ Printers','h:🖨️ Printers'],
- ['🌐 Remote Access','h:🌐 Remote Access'],['ℹ️ About KirraNAS','h:About KirraNAS']]},
+ ['🌐 Remote Access','h:🌐 Remote Access']]]},
 shares:{icon:'📁',name:'Shares',subtitle:'SMB/NFS shares and access',sections:[
  ['⭐ Shares — main settings','',1],['➕ Add a share','#shareForm']]},
 users:{icon:'👥',name:'Users',subtitle:'Users, groups and permissions',sections:[
@@ -13174,7 +13176,7 @@ system:{icon:'🛠️',name:'System Tools',subtitle:'KirraNAS built-in tools —
  ['⭐ System Tools — main settings','',1],['🛠️ All tools','.appgrid']]},
 help:{icon:'❓',name:'Help — How-to Guide',subtitle:'Plain-English how-to for everything KirraNAS does',sections:[
  ['⭐ Help — main settings','',1],['🔎 Search topics','#helpSearch'],
- ['📚 Topics','#helpNav'],['📖 Topic','#helpBody']]},
+ ['📚 Topics','#helpNav'],['📖 Topic','#helpBody'],['ℹ️ About KirraNAS','#helpAbout']]},
 docker:{icon:'🐳',name:'Docker Manager',subtitle:'Containers and images',sections:[
  ['⭐ Docker — main settings','',1],['🐳 Containers','#dockerInfo'],
  ['📜 Output','#dockerOut']]},
@@ -13267,6 +13269,7 @@ function filterHelp(){const q=(document.getElementById('helpSearch').value||'').
 document.querySelectorAll('.helpnav').forEach(p=>{const hit=!q||p.dataset.search.includes(q);p.style.display=hit?'':'none';if(hit)any=true;});
 document.getElementById('helpNone').style.display=any?'none':'block';}
 function openHelp(tid){openModule('help','Help — How-to Guide',1100,760,true);setTimeout(()=>showHelp(tid),60);}
+function openAbout(){openModule('help','Help — How-to Guide',1100,760,true);setTimeout(()=>{const el=document.getElementById('helpAbout');if(el)el.scrollIntoView({behavior:'smooth',block:'start'});},120);}
 
 function openLink(title,url){url=url.replaceAll('{host}',location.hostname);const id='ext-'+title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
 const win=makeWin(id,title,1020,700);win.classList.add('max');syncMaxBtn(win);const body=win.querySelector('.winbody');body.classList.add('iframewrap');
@@ -15372,7 +15375,7 @@ refresh();setInterval(refresh,10000);
             "__NETRX__": fmt_bytes(ov.get("net_rx")), "__NETTX__": fmt_bytes(ov.get("net_tx")),
             "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
             "__INSTALLED_APPS__": installed_html, "__BUNDLES__": bundles_html, "__DEFAULT_BUNDLES__": default_bundles_html, "__OTHER_BUNDLES__": other_bundles_html, "__KIRRA_APPS__": kirra_apps, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
-            "__HELP__": help_html(),
+            "__HELP__": help_html(), "__VERSION__": e(KIRRANAS_VERSION),
             "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),

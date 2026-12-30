@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- ℹ️ **Help → About standard (Rasel, 30 Dec 2026):** About moved out of
+  Settings into Help → About KirraNAS (no separate About section):
+  version/build from VERSION file (was stale hardcoded 0.3.0), GitHub
+  repo + KirraSyncAU org, releases/updates, changelog, credit Rasel
+  Mahmud founder/concept/project management + Ashi/Arizrah developers,
+  MIT, KirraSyncAU@gmail.com, issue link, Copy system info (no
+  passwords/tokens/secrets). Small version in the task bar clicks
+  straight to Help → About.
 - 🔑 **Token panel standard (Rasel, 30 Dec 2026):** KirraNAS
   Integration now uses the KirraWatch token structure **always
   visible** — Agent URL/check-in filled, "Installing another agent?
