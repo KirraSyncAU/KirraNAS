@@ -4183,3 +4183,24 @@ class BaseIsoOverlayTests(unittest.TestCase):
             cwd=root, capture_output=True, text=True, timeout=60).stdout
         self.assertIn("app_slug=kirranas", out)
         self.assertIn("kirranas-0.3.5.7-i386.iso", out)
+
+
+class TestHelpAboutWrappers(unittest.TestCase):
+    def test_cloud_office_card_about(self):
+        for bid, upstream in (("nextcloud-onlyoffice", "Nextcloud"),
+                              ("kirraoffice", "OnlyOffice")):
+            b = next(x for x in app.BUNDLES if x["id"] == bid)
+            for needle in ("Help → ⭐ About", upstream, "Rasel Mahmud",
+                           "Ashi and Arizrah", "KirraSyncAU@gmail.com", "MIT",
+                           "github.com/KirraSyncAU/KirraNAS/releases",
+                           "github.com/KirraSyncAU/KirraNAS/issues",
+                           "no passwords or tokens"):
+                self.assertIn(needle, b["about"])
+    def test_embedded_photos_encode_help_about(self):
+        base = pathlib.Path(app.__file__).resolve().parent / "apps"
+        photos = (base / "kirraphotos-app/app.py").read_text()
+        encode = (base / "kirraencode/app.py").read_text()
+        for src in (photos, encode):
+            for needle in ("⭐ About", "Copy system info", "Rasel Mahmud",
+                           "KirraSyncAU@gmail.com"):
+                self.assertIn(needle, src)

@@ -140,6 +140,7 @@ select,input{background:#17102b;color:#f3efff;border:1px solid #7c5cff;border-ra
 .muted{color:#cbbcff}.bar{height:10px;background:#17102b;border-radius:99px;overflow:hidden}
 .bar div{height:10px;background:#e8b64c}</style></head><body>
 <div class=card><h1>🎬 KirraEncode</h1>
+<p><a href="#help" title="Help → About" style="font-size:12px;color:#e8b64c">KirraEncode 0.1.0</a> · <a href="#help" style="color:#e8b64c">❓ Help</a></p>
 <p class=muted>Safe x265 encoding — originals untouched, encoded copies
 go to the output folder. No subscription.</p>
 <p id=health class=muted>Checking encoder…</p>
@@ -154,7 +155,20 @@ Preset <select id=preset><option>medium</option><option>fast</option>
 <option>slow</option><option>veryfast</option></select></p>
 <button onclick="start()">▶ Start encoding</button> <span id=msg></span></div>
 <div class=card><h2>Jobs</h2><div id=jobs class=muted>Loading…</div></div>
+<div class=card id=help><h2>❓ Help</h2>
+<p>Pick a source and output folder, then Start encoding. Originals are never
+modified; encoded copies land in the output folder. Stuck? Help → ⭐ About →
+Copy system info, then Report an issue (no passwords or tokens).</p>
+<h3 id=about>⭐ About KirraEncode</h3>
+<p>Version <b>0.1.0</b> · Build 0.1.0 · Open source, no limitations, no subscription.
+Embedded in KirraNAS; standalone repo below.</p>
+<p>Concept, idea and project management — <b>Rasel Mahmud</b> (founder). Developers: <b>Ashi and Arizrah</b> on his team.</p><p>🌐 Repository: <a href="https://github.com/KirraSyncAU/kirraencode" target=_blank rel=noopener>github.com/KirraSyncAU/kirraencode</a> · Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener>github.com/KirraSyncAU</a><br>⬇️ <a href="https://github.com/KirraSyncAU/kirraencode/releases" target=_blank rel=noopener>Releases / updates</a> · 📜 <a href="https://github.com/KirraSyncAU/kirraencode/blob/main/CHANGELOG.md" target=_blank rel=noopener>Changelog</a> · 🐛 <a href="https://github.com/KirraSyncAU/kirraencode/issues" target=_blank rel=noopener>Report an issue</a></p>
+<p>MIT licence. Copyright contact: KirraSyncAU@gmail.com.</p>
+<p><button onclick="copySysInfo(this)">📋 Copy system info</button>
+<span class=muted>For issue reports — version + browser only, no passwords or tokens.</span></p></div>
+<footer style="text-align:center;padding:14px"><a href="#about" title="Help → About" style="color:#e8b64c">KirraEncode 0.1.0 · KirraSyncAU</a></footer>
 <script>
+function copySysInfo(btn){const t=['App: KirraEncode','Version: '+'0.1.0','Build: '+'0.1.0','Browser: '+navigator.userAgent,'Language: '+navigator.language,'Platform: '+(navigator.platform||'')].join('\n');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>{if(btn)btn.textContent='✓ Copied — no passwords or tokens'}).catch(()=>{const p=document.createElement('pre');p.textContent=t;if(btn)btn.after(p)})}
 let picked={source:'',output:''};
 async function browse(which,path){
  const r=await fetch('/api/dirs'+(path?'?path='+encodeURIComponent(path):''));

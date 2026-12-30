@@ -1110,7 +1110,7 @@ def page(title, body):
             "<button data-kpview=large onclick=\"kpSetView('large')\" title='Large thumbnails'>▦ L</button></span>"
             "<a href='#' id=kpSelectBtn onclick='kpToggleSelect();return false' "
             "title='Select photos for bulk actions'>☑ Select</a>"
-            f"<a href='/locked'>🔒 Locked</a></nav>"
+            f"<a href='/locked'>🔒 Locked</a><a href='/help'>❓ Help</a></nav>"
             f"{profile_icon_html()}</header>"
             f"{warn}<div id=kpScan style='display:none;padding:8px 16px'>"
             f"🔍 Scanning gallery… <progress id=kpScanBar max=100 value=0 style='width:220px'></progress> "
@@ -1121,9 +1121,32 @@ def page(title, body):
             f"document.getElementById('kpScanBar').value=d.total?100*d.done/d.total:0;"
             f"document.getElementById('kpScanTxt').textContent=d.root||'';"
             f"if(!d.running){{clearInterval(t);location.reload();}}}}),800);}}}}).catch(()=>{{}});</script>"
-            f"{body}{VIEWER_HTML}<footer>KirraPhotos {VERSION} · concept, idea and project "
+            f"{body}{VIEWER_HTML}<footer><a href='/help#about' title='Help → About'>KirraPhotos {VERSION}</a> · concept, idea and project "
             f"management — Rasel Mahmud, founder · Ashi + Arizrah developers · "
             f"KirraSyncAU@gmail.com · MIT</footer>").encode()
+
+def help_page():
+    """Help, with About inside it (Kirra standard: no separate About tab)."""
+    return page("Help", f"""
+<div style='padding:20px;max-width:860px;margin:auto'>
+<h2>❓ Help</h2>
+<p>Your photos stay in plain folders on your NAS; originals are never
+modified. Archive moves photos out of the main view (nothing is deleted);
+the locked folder encrypts at rest with your locked-folder password — if
+you forget it, locked photos cannot be recovered. On 32-bit systems
+KirraPhotos runs in limited mode (viewer + archive only). Stuck?
+Help → ⭐ About → Copy system info, then Report an issue
+(no passwords or tokens).</p>
+<h3 id=about>⭐ About KirraPhotos</h3>
+<p>Version <b>{VERSION}</b> · Build {VERSION} · Open source, no limitations, no subscription.
+Embedded in KirraNAS as a default-installed app; a standalone repository is
+still to be created, so repository/releases/issues currently live with KirraNAS.</p>
+<p>Concept, idea and project management — <b>Rasel Mahmud</b> (founder). Developers: <b>Ashi and Arizrah</b> on his team.</p>
+<p>🌐 Repository: <a href="https://github.com/KirraSyncAU/KirraNAS" target=_blank rel=noopener>github.com/KirraSyncAU/KirraNAS</a> · Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener>github.com/KirraSyncAU</a><br>⬇️ <a href="https://github.com/KirraSyncAU/KirraNAS/releases" target=_blank rel=noopener>Releases / updates</a> · 📜 <a href="https://github.com/KirraSyncAU/KirraNAS/blob/main/CHANGELOG.md" target=_blank rel=noopener>Changelog</a> · 🐛 <a href="https://github.com/KirraSyncAU/KirraNAS/issues" target=_blank rel=noopener>Report an issue</a></p>
+<p>MIT licence. Copyright contact: KirraSyncAU@gmail.com.</p>
+<p><button onclick="copySysInfo(this)">📋 Copy system info</button>
+For issue reports — version + browser only, no passwords or tokens.</p>
+<script>function copySysInfo(btn){{const t=['App: KirraPhotos','Version: '+'0.2.5','Build: '+'0.2.5','Browser: '+navigator.userAgent,'Language: '+navigator.language,'Platform: '+(navigator.platform||'')].join('\n');(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(()=>{{if(btn)btn.textContent='✓ Copied — no passwords or tokens'}}).catch(()=>{{const p=document.createElement('pre');p.textContent=t;if(btn)btn.after(p)}})}}</script></div>""")
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -1204,6 +1227,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect("/login")
             if path == "/":
                 return self.photos_page(qs)
+            if path == "/help":
+                return self.send_bytes(200, help_page())
             if path == "/albums":
                 return self.albums_page()
             if path == "/album":
