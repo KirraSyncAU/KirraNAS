@@ -240,7 +240,7 @@ Browse pools (`/srv`), mounts (`/mnt`) and home folders (`/home`).
 *App Store — zero-config bundles with KirraNAS SSO*
 
 - **Default — Kirra apps** (top): only Kirra apps — KirraOffice, KirraCloud, KirraPhotos, KirraPlay, KirraMedia, KirraCast, KirraPlay Suite, KirraNVR, KirraEncode, KirraBackup, KirraWatch, KirraTeam Vault, PikiStudio (built-in, zero setup). **KirraCloud, KirraOffice and KirraPhotos are installed by default** on 64-bit systems: once, in the background, with progress in the task bar (never in live/demo or 32-bit NAS-only mode; an admin can opt out with `default_apps_install: false` in config, and a failed attempt is not retried every restart — install from the cards any time). KirraOffice comes inside KirraCloud (one shared document server); its standalone card is for office-only installs. KirraPlay Suite, KirraNVR, PikiStudio, KirraEncode, KirraBackup and KirraWatch stay in the Default section and install from their cards when you choose (KirraPlay Suite fixes ship in upcoming releases). Install self-configures everything, including KirraNAS login, and health-checks before reporting success. Normal users never hit setup pain: Continue with KirraNAS just works. Prefer your own app account instead? Kirra apps offer a setup wizard (`/setup`) after installation / from their login screen to create an app admin — SSO is always optional.
-- **Other apps:** normal upstream apps — Immich, PhotoPrism/Jellyfin alternatives, Dockhand, the catalog and custom Docker apps. Credited, never defaults, installed only if you choose. Search/filter, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
+- **Other apps:** normal upstream apps — Immich, upstream PhotoPrism/Jellyfin apps, Dockhand, the catalog and custom Docker apps. Credited, never defaults, installed only if you choose. Search/filter, Install, Open, Start/Stop. Apps marked SSO get a KirraNAS login client created automatically.
 - Installs can take a few minutes (image downloads). Green dot on the Desktop = running.
 - Upstream apps are credited and never forked/rebranded; Kirra bundles prewire them for you.
 - 32-bit NAS-only mode has no App Store/Docker (see that topic).
@@ -314,9 +314,9 @@ KirraCloud is the bundle: Nextcloud (your cloud files) + KirraOffice (the OnlyOf
 *Installed Apps on the dashboard — KirraPhotos and Jellyfin*
 
 - **KirraPhotos** (own app): install Docker or native from its App Store card, open via gate (HTTPS 8481). Continue with KirraNAS signs you straight into your gallery (SSO, no KirraPhotos setup/login; home + pool Pictures/Photos folders found automatically, scan progress shown). Timeline, Albums, Folders, Places (EXIF GPS), Search, Favourites, metadata edit, viewer, archive and encrypted locked folder; originals stay in place. Own login/setup is only for standalone use. **Photos in File Manager** open in the KirraPhotos viewer (click the photo or its 📷 button): big ‹ › prev/next arrows over the whole folder, ←/→ keyboard, touch swipe, counter, download/tab/KirraPhotos-app buttons. Inside KirraPhotos, click any card for the same full-screen viewer. **64-bit full features; ⚠️ 32-bit limited mode** — viewer + archive only with smaller pages and an in-app warning; locked folder, face recognition, AI search, video transcoding and RAW processing are 64-bit only. Your photos are not changed by the limit — move the library to a 64-bit KirraNAS to unlock them.
-- **PhotoPrism** (alternative photos, upstream credited): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other PhotoPrism users; keep private photos out of `~/Photos` or restrict PhotoPrism accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.
+- **PhotoPrism** (optional upstream photos app, credited): install bundle, open via gate → Continue with KirraNAS. It indexes photos from your pools (`/srv`, originals) and every user home folder (`/home/<username>` appears as `home/<username>` in the library — put photos in `~/Photos`). Originals stay in place. **Privacy note:** PhotoPrism has one shared library, so home photos indexed there are visible to other PhotoPrism users; keep private photos out of `~/Photos` or restrict PhotoPrism accounts. OIDC maps each KirraNAS username to its own PhotoPrism account, but the library itself is shared. First login if asked: admin / kirraphotos — change it in Settings → Account.
 - **KirraPlay Suite** (default media): KirraPlay player + KirraMedia music library + KirraCast casting to network speakers/TVs. Install Docker or native (native recommended for speaker discovery; Docker uses host networking for the same reason), open via gate (HTTPS 8482), Continue with KirraNAS SSO or its own login/setup wizard, and browse-and-select music folders from pools/homes/mounts. No subscription or cloud account; online metadata off by default; your files and open streams only. Speakers must be on the same network segment (not guest Wi-Fi).
-- **Jellyfin** (alternative media): movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).
+- **Jellyfin** (optional upstream media app, credited): movies/TV/music server. Bundle pre-creates admin, language and the KirraNAS sign-in button, and mounts `/srv`, `/mnt`, `/home` so libraries can point at pool folders (e.g. `/srv/tank/movies`).
 - **No images / how to add folders?** There is no add-folder step inside PhotoPrism — KirraNAS already mounts pools (`/srv`) and home folders as its library. Put photos in a pool folder (`/srv/<pool>/…`) or `~/Photos` (`~/Pictures` also works), PhotoPrism indexes automatically on install and every 3 hours; to index right now, click **🔍 Scan / Index photos** on the App Store PhotoPrism card (progress in a window + task bar), then open PhotoPrism and photos appear in Search/Library. Inside PhotoPrism, Library → Index does the same scan.
 - New media not showing? Jellyfin → Dashboard → Scan library; PhotoPrism indexes every 3 hours automatically; for immediate indexing use **🔍 Scan / Index photos** on the App Store PhotoPrism card (or PhotoPrism Library → Index).
 
@@ -453,18 +453,18 @@ Admin-only terminal in the browser (real shell on the NAS).
 - Container won't start? Docker logs first — usually port clash or missing volume folder.
 
 
-### Alternative panels
+### Optional upstream panels (not default)
 
-![Installed Apps — CasaOS, Webmin, Dockhand, Cosmos](screenshot-dashboard.svg)
+![Installed Apps — optional upstream panels/apps if installed](screenshot-dashboard.svg)
 
-*Installed Apps — CasaOS, Webmin, Dockhand, Cosmos*
+*Installed Apps — optional upstream panels/apps, only if you installed them*
 
-KirraNAS works beside familiar panels — open them via Installed Apps/System Tools (gate front door first):
-- **CasaOS ★ Recommended** (HTTPS port 8447 via KirraNAS proxy; CasaOS itself is HTTP 3868, kept as LAN fallback — never port-forward either): friendly app store for most users.
-- **Webmin** (10000): deep system administration.
+KirraNAS is the primary panel and its own System Tools are built in — no extra panel is needed or installed by default. If you chose an optional upstream panel/app (CasaOS/Webmin via the legacy `--with-panels` installer opt-in, or a bundle), open it via Installed Apps (gate front door first):
+- **CasaOS** (optional upstream panel, not default/recommended; HTTPS port 8447 via KirraNAS proxy if installed; CasaOS itself is HTTP 3868, kept as LAN fallback — never port-forward either).
+- **Webmin** (optional upstream panel, not default; 10000 if installed): deep system administration.
 - **Dockhand** (3000): Docker management with native **Continue with KirraNAS** login.
 - **Cosmos Cloud (advanced/optional)** (8444): reverse proxy + own identity provider; use its own login.
-Panels are upstream projects, credited, never forked. KirraNAS remains your main login and storage manager.
+These are upstream projects, credited, never forked. KirraNAS remains your main login, panel and storage manager.
 
 
 ### Remote Access (from anywhere)
@@ -483,11 +483,11 @@ Status is readable by all users; changes are admin only. Full guide: docs/REMOTE
 
 ### Settings, updates and about
 
-![Settings — portal port, panels, Remote Access, About](screenshot-settings.svg)
+![Settings — portal port, System Tools, Remote Access, About](screenshot-settings.svg)
 
-*Settings — portal port, panels, Remote Access, About*
+*Settings — portal port, System Tools, Remote Access, About*
 
-- **Settings:** portal port (default 8768; changing restarts portal), panel URLs, Remote Access wizard, About/version.
+- **Settings:** portal port (default 8768; changing restarts portal), Remote Access wizard, About/version.
 - **Updates:** System Tools checks/applies OS updates; enable automatic security updates. KirraNAS itself updates by re-running the installer or pulling the new release — settings and data stay.
 - Before big updates: ensure backup job is current. Reboot/poweroff (typed confirmation) live in System Tools.
 - About shows version, GitHub/releases links and KirraSyncAU credit.
@@ -502,7 +502,7 @@ Status is readable by all users; changes are admin only. Full guide: docs/REMOTE
 On 32-bit hardware (or `KIRRANAS_NAS_ONLY=1`), KirraNAS runs NAS-only because Docker doesn't support 32-bit:
 - **Available:** users, Directory & Domain (Active Directory — Samba AD DC runs natively on 32-bit, no Docker needed), disks/pools, shares, File Manager, network, services, scheduler, logs, shell, KirraBackup, security.
 - **Native apps available:** KirraNVR installs directly on the OS (systemd, no Docker) — App Store card shows **Install native (OS)**.
-- **Hidden:** Docker bundles and alternative panels.
+- **Hidden:** Docker bundles and optional upstream panels.
 Everything else — including SSO identity for other machines — works the same. Perfect second life for an old PC.
 
 ### Docker or Native install?

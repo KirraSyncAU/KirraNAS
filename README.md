@@ -56,13 +56,16 @@ itself, not bolted on per app:
   storages, with a step-by-step share connect wizard.
 - 🛍️ **App Store + custom Docker** (form/YAML), Docker manager, Web Shell,
   dashboard widget wizard, themes, PWA mobile install.
-- 🌐 **Choice beside it** — CasaOS (default alternative panel, recommended
-  for most users) and Webmin installed alongside by default; Dockhand and
-  Cosmos (advanced/optional) available as bundles. CasaOS only serves HTTP,
-  so KirraNAS fronts it with an HTTPS reverse proxy on port 8447 using the
-  KirraNAS certificate — the gate opens `https://<nas>:8447`, with plain
-  HTTP 3868 kept as LAN fallback (never port-forward either). All credited
-  upstream. We prewire great apps; we never fork or rebrand them.
+- 🌐 **KirraNAS is the primary panel** — its own System Tools are built in,
+  one login, no extra panel needed. Optional upstream panels/apps are
+  available only if you choose them: CasaOS and Webmin are a legacy
+  installer opt-in (`--with-panels`, not installed by default, not
+  recommended), and Dockhand and Cosmos (advanced/optional) are bundles.
+  If CasaOS is installed, it only serves HTTP, so KirraNAS fronts it with
+  an HTTPS reverse proxy on port 8447 using the KirraNAS certificate —
+  the gate opens `https://<nas>:8447`, with plain HTTP 3868 kept as LAN
+  fallback (never port-forward either). All credited upstream. We prewire
+  great apps; we never fork or rebrand them.
 
 **Install — five ways, illustrated guide: [docs/INSTALL.md](docs/INSTALL.md)**
 (graphical ISO installer · boot-menu install · existing Debian/Ubuntu/Mint ·
@@ -138,14 +141,14 @@ step and the boot-menu/console path are pictured in
 
 ## Web desktop
 
-Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, CasaOS, Cosmos links), bottom taskbar with open-window tabs and a 🧹 Clear all open tabs button (closes windows only, never running jobs), rich App Store cards.
+Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin and other installed apps), bottom taskbar with open-window tabs and a 🧹 Clear all open tabs button (closes windows only, never running jobs), rich App Store cards.
 
 
 ## Remote Access wizard
 Settings → Remote Access guides normal users step by step: **Tailscale** (recommended — private, no open ports, MagicDNS), **Cloudflare Tunnel** (your hostname, no port forwarding, token stored mode-600), **real SSL** (Let's Encrypt DNS-01 guidance or bring-your-own certificate, validated before install), and DDNS/port-forwarding warnings as last resort. Domain/IP/port changes refresh `/etc/hosts` and show the new SSO issuer to update in apps. Status is readable by all signed-in users; changes are admin only. Full user guide: [docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md).
 ## Help / How-to guide
 
-In-portal **❓ Help** (dock) covers everything step by step for normal users — getting started, users, pools, partitions, shares/ACLs, File Manager, apps/gatekeeper SSO, KirraCloud/Photos/Vault/Team Vault, backup, network, services, scheduler, logs, shell, Docker, panels, Remote Access, security, updates and troubleshooting — searchable, with ❓ links inside each module. Mirror: [docs/HELP.md](docs/HELP.md).
+In-portal **❓ Help** (dock) covers everything step by step for normal users — getting started, users, pools, partitions, shares/ACLs, File Manager, apps/gatekeeper SSO, KirraCloud/Photos/Vault/Team Vault, backup, network, services, scheduler, logs, shell, Docker, System Tools, Remote Access, security, updates and troubleshooting — searchable, with ❓ links inside each module. Mirror: [docs/HELP.md](docs/HELP.md).
 
 
 ## Screenshots
@@ -192,7 +195,7 @@ apps label them **KirraNAS SSO** and never edit them locally.
 
 ![Settings and About](docs/screenshot-settings.svg)
 
-*Settings/About: portal port, alternative panels, version and Essential Eight security positioning.*
+*Settings/About: portal port, own System Tools, version and Essential Eight security positioning.*
 
 ![Dashboard Installed Apps](docs/screenshot-dashboard.svg)
 
@@ -352,7 +355,7 @@ identity service. Verified SSO bundles: KirraCloud (Nextcloud),
 KirraTeam Vault (Vaultwarden), KirraPhotos (PhotoPrism), Jellyfin
 (SSO-Auth plugin auto-installed + "Sign in with KirraNAS" button) and
 Dockhand (KirraNAS provider seeded + authentication enabled by default).
-Alternative panels that cannot consume external OIDC (CasaOS, Cosmos)
+Optional upstream panels that cannot consume external OIDC (CasaOS, Cosmos)
 keep their own login: KirraNAS mirrors the initial admin on uninitialised
 CasaOS, but ongoing user/password sync into an already-initialised
 CasaOS/Cosmos needs that panel's admin session, so it is a documented

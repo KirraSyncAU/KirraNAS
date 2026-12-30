@@ -11,14 +11,14 @@
 <text x="100" y="296" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Writing systemd service kirranas.service</text>
 <text x="100" y="330" font-family="monospace" font-size="21" font-weight="normal" fill="#9fe8b1">  Portal answering on https://127.0.0.1:8768/ (after 3s)</text>
 <text x="100" y="364" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing PAM service (portal login = OS user)</text>
-<text x="100" y="398" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing alternative panels by default: CasaOS + Webmin (use --no-panels to skip)</text>
+<text x="100" y="398" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Optional upstream panels not installed (KirraNAS own System Tools built in)</text>
 <text x="100" y="432" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Panels summary:</text>
 <text x="100" y="466" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">==&gt; Installing login banner (portal address)</text>
 <text x="100" y="500" font-family="monospace" font-size="21" font-weight="normal" fill="#9fe8b1">  Portal answering on https://127.0.0.1:8768/ (after 1s)</text>
 <text x="100" y="568" font-family="monospace" font-size="21" font-weight="bold" fill="#f5d67b">KirraNAS installed.</text>
 <text x="100" y="602" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  Dashboard : https://192.168.1.50:8768/  (self-signed certificate - accept the browser warning once)</text>
-<text x="100" y="636" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  CasaOS    : https://192.168.1.50:8447/  (KirraNAS HTTPS proxy, same certificate)</text>
-<text x="100" y="670" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  Webmin    : https://192.168.1.50:10000/</text>
+<text x="100" y="636" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  System Tools: built into the KirraNAS portal (no extra panel needed)</text>
+<text x="100" y="670" font-family="monospace" font-size="21" font-weight="normal" fill="#fff">  Optional panels: only with --with-panels (legacy opt-in, not default)</text>
 <text x="100" y="704" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Service   : systemctl status kirranas</text>
 <text x="100" y="738" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Logs      : journalctl -u kirranas -f</text>
 <text x="100" y="772" font-family="monospace" font-size="21" font-weight="normal" fill="#cfc6ff">  Update    : re-run this installer (config/state are preserved)</text>

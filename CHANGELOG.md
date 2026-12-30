@@ -2,6 +2,17 @@
 
 ## Unreleased — 30 Dec 2026 (Rasel)
 
+- 🏠 **KirraNAS is the primary panel — product-name audit
+  (Rasel, 30 Dec 2026):** README, Help, feature checklist, install
+  guide/illustration and App Store cards no longer headline optional
+  upstream panels/apps as default/recommended or describe KirraNAS
+  features by another product's name. KirraNAS own System Tools,
+  Directory and ZFS Manager are described as KirraNAS's own design;
+  CasaOS/Webmin remain a legacy `--with-panels` opt-in only (not
+  installed by default), and PhotoPrism/Jellyfin/Nextcloud/OnlyOffice
+  and other upstream apps keep their factual names, identifiers,
+  ports and install paths, credited and never forked/rebranded.
+
 - 🔐 **KirraBackup Gatekeeper fixed — real SSO, centred, no
   duplicate tabs (Rasel CT104 screenshot, 30 Dec 2026):**
   Continue with KirraNAS is now real OIDC SSO for KirraBackup

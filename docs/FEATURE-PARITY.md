@@ -11,7 +11,7 @@
 - [x] App Store 35 apps, bundles Nextcloud+OnlyOffice/Immich/AdGuard, custom Docker, installed apps, open tab/window
 - [x] Users host pickup, create/edit/delete/lock, ACLs
 - [x] Web shell, audit log
-- [x] CasaOS (default/recommended) + Webmin default alternative panels; Cosmos advanced/optional bundle
+- [x] KirraNAS own System Tools (primary panel); CasaOS/Webmin optional upstream legacy opt-in only (`--with-panels`, not default/recommended); Cosmos advanced/optional bundle
 - [x] curl installer, ISO scaffold, boot banner
 
 ## Building now (no prompting needed)
@@ -31,6 +31,6 @@
 - [ ] Directory & Domain (Samba AD DC) — later phase
 - [ ] ISO build + test, README open-source promise, CI
 
-## Disk management (WebZFS-inspired, clean-room)
-Adopted: ZFS Manager in Storage — pool health/errors/capacity/frag/last scrub, scrub scheduling (weekly/monthly), dataset create + properties (compression/quota/recordsize/atime), snapshot create/clone/rollback/destroy (typed confirmation), snapshot scheduling with keep-count retention. Reference only; no WebZFS code/branding (MIT upstream).
+## Disk management (KirraNAS own design, clean-room)
+Adopted: ZFS Manager in Storage — pool health/errors/capacity/frag/last scrub, scrub scheduling (weekly/monthly), dataset create + properties (compression/quota/recordsize/atime), snapshot create/clone/rollback/destroy (typed confirmation), snapshot scheduling with keep-count retention. Own design; upstream ZFS tools credited, no third-party code or branding copied.
 Roadmap: replication send/receive (local + SSH remote), snapshot diff, vdev add/attach/replace wizard, ARC/IO stats, pool import/export, encryption key management, fleet view. Full storage matrix + deferred reasons: docs/STORAGE.md.

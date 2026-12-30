@@ -247,15 +247,18 @@ curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNAS/main/install.s
 *Way C shell output (illustration, sample address). What success looks
 like: each stage prints `==> …`, the installer proves the portal is
 answering (`Portal answering on https://127.0.0.1:8768/`), and it ends
-with `KirraNAS installed.` plus your Dashboard / CasaOS / Webmin
-addresses, service and log commands. If the portal does not answer,
+with `KirraNAS installed.` plus your Dashboard address, service and
+log commands. Optional upstream panel addresses appear only if you
+explicitly opted in with `--with-panels`. If the portal does not answer,
 the installer fails loudly with status/log commands instead of
 claiming success.*
 
 Then open `https://<your-nas>:8768` and sign in with your Linux account.
 Re-running the same command repairs/upgrades in place and preserves
-config and data. Add `--dry-run` to preview, `--no-panels` to skip the
-alternative panels, `--uninstall` to remove.
+config and data. Add `--dry-run` to preview or `--uninstall` to
+remove. Optional upstream panels (CasaOS/Webmin) are not installed by
+default; `--with-panels` is a legacy opt-in only and `--no-panels`
+is accepted as the default.
 
 ---
 

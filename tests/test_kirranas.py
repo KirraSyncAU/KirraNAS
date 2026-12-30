@@ -536,13 +536,13 @@ class KirraNVRTests(unittest.TestCase):
     def test_kirraphotos_own_app_bundle(self):
         # Rasel 25 Dec: KirraPhotos Phase 1 own app integrated; 64-bit
         # full, 32-bit limited viewer+archive with warning. PhotoPrism
-        # bundle kept as alternative (same id/data, renamed card).
+        # bundle kept as optional upstream app (same id/data, renamed card).
         b=next(x for x in app.BUNDLES if x["id"]=="kirraphotos-app")
         self.assertEqual((b["name"],b["port"]),("KirraPhotos",8771))
         self.assertIn("32-bit limited",b["description"])
         self.assertIn("locked folder",b["description"])
         alt=next(x for x in app.BUNDLES if x["id"]=="kirraphotos")
-        self.assertIn("PhotoPrism",alt["name"]); self.assertIn("alternative",alt["name"])
+        self.assertIn("PhotoPrism",alt["name"]); self.assertIn("upstream",alt["name"])
         gate=app.gate_app("kirraphotos-app")
         self.assertEqual((gate["port"],gate["scheme"],gate["backend_port"]),(8481,"https",8771))
         self.assertEqual(gate["icon"],"image")
@@ -585,7 +585,7 @@ class KirraNVRTests(unittest.TestCase):
             self.assertIn(needle,shipped.read_text(),needle)
     def test_kirraplaysuite_bundle_default_media(self):
         # Rasel 25 Dec: KirraPlay Suite is the default media bundle,
-        # Jellyfin kept as alternative (same id/data).
+        # Jellyfin kept as optional upstream app (same id/data).
         ids=[x["id"] for x in app.BUNDLES]
         self.assertLess(ids.index("kirraplaysuite"),ids.index("jellyfin"))
         b=next(x for x in app.BUNDLES if x["id"]=="kirraplaysuite")
@@ -594,7 +594,7 @@ class KirraNVRTests(unittest.TestCase):
         for tok in ("KirraPlay","KirraMedia","KirraCast","8482"):
             self.assertIn(tok,b["description"])
         alt=next(x for x in app.BUNDLES if x["id"]=="jellyfin")
-        self.assertIn("alternative",alt["name"])
+        self.assertIn("upstream",alt["name"])
         gate=app.gate_app("kirraplaysuite")
         self.assertEqual((gate["port"],gate["scheme"],gate["backend_port"]),(8482,"https",8772))
         self.assertEqual(gate["sso_path"],"/auth/oidc/login")
@@ -942,6 +942,22 @@ class KirraNVRTests(unittest.TestCase):
         src = open(app.__file__).read()
         self.assertIn("KirraNAS own system tools", src)
         self.assertNotIn("CasaOS ★ Recommended", src)
+        # Product-name audit (Rasel 30 Dec): KirraNAS primary/own design;
+        # upstream names only factual (installed app/panel, port, install).
+        for bad in ("Zentyal", "WebZFS", "Jellyfin-like", "Webmin-style",
+                    "PhotoPrism (alternative", "Jellyfin (alternative"):
+            self.assertNotIn(bad, src, bad)
+        base = Path(app.__file__).parent
+        for rel in ("README.md", "docs/HELP.md", "docs/FEATURE-PARITY.md",
+                    "docs/INSTALL.md", "docs/DIRECTORY.md",
+                    "docs/install-wayc-shell.svg"):
+            doc = (base / rel).read_text()
+            for bad in ("CasaOS ★ Recommended", "default alternative panel",
+                        "CasaOS (default/recommended)", "Zentyal-style",
+                        "WebZFS-inspired", "Installing alternative panels by default"):
+                self.assertNotIn(bad, doc, f"{rel}: {bad}")
+        self.assertIn("KirraNAS is the primary panel",
+                      (base / "README.md").read_text())
 
     def test_https_all_apps_gate_and_proxy(self):
         # Rasel 25 Dec 2026: everything HTTPS, especially Kirra apps.

@@ -348,12 +348,13 @@ elif [ -d /etc/pam.d ]; then
   fi
 fi
 
-# --- Alternative panels: CasaOS + Webmin are systemd services (not Docker).
-# Install them by default (upstream installers, credited — never forked),
-# enable at boot and start now. A panel failure warns but never loses the
-# KirraNAS install itself; re-running this installer retries the panels.
-PANEL_WEBMIN="skipped (--no-panels)"
-PANEL_CASAOS="skipped (--no-panels)"
+# --- Optional upstream panels: CasaOS + Webmin are systemd services
+# (not Docker), installed ONLY with the legacy --with-panels opt-in —
+# never by default and not recommended; KirraNAS own System Tools are
+# primary. Upstream installers, credited — never forked. A panel
+# failure warns but never loses the KirraNAS install itself.
+PANEL_WEBMIN="skipped (default; --with-panels to opt in)"
+PANEL_CASAOS="skipped (default; --with-panels to opt in)"
 panel_progress() { printf '  [%s/4] %s\n' "$1" "$2"; }
 unit_exists() { command -v systemctl >/dev/null 2>&1 && systemctl cat "$1" >/dev/null 2>&1; }
 
@@ -504,14 +505,14 @@ install_casaos() {
 }
 
 if [ "$WITH_PANELS" = 1 ]; then
-  log "Installing legacy alternative panels (--with-panels): CasaOS + Webmin"
+  log "Installing optional upstream panels (legacy --with-panels opt-in): CasaOS + Webmin"
   install_casaos
   install_webmin
   echo "  Panels summary:"
   echo "    CasaOS: $PANEL_CASAOS"
   echo "    Webmin: $PANEL_WEBMIN"
 else
-  log "Alternative panels not installed (KirraNAS own System Tools built in)"
+  log "Optional upstream panels not installed (KirraNAS own System Tools built in)"
 fi
 
 # --- Network repair: ISO installs before 27 Dec 2026 booted with no
