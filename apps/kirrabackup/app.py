@@ -384,6 +384,144 @@ def session_user(cookie_header):
     return sess
 
 
+# ---------- user source labelling standard ----------
+# Rasel 30 Dec 2026, all Kirra apps: every user row says where the
+# account lives — "kirranas-sso" (KirraNAS SSO via the Gatekeeper:
+# identity/password/role/ACL managed in KirraNAS, never editable
+# here), "app-only" (this app's own login: editable here) or
+# "host-pam" (host Linux/PAM account — this app has no PAM sign-in,
+# so no such rows; label/filter kept identical across apps). Same
+# username may appear once per source. The Gatekeeper identity
+# header, when present, only records the SSO user for this list —
+# it never grants access by itself (own-login gate unchanged).
+USER_SOURCES = {
+    "kirranas-sso": {"label": "KirraNAS SSO", "managed_by": "KirraNAS",
+        "editable": False, "note": "Managed in KirraNAS — password, "
+        "role and per-app access are changed in KirraNAS, not here."},
+    "app-only": {"label": "App-only",
+        "managed_by": "KirraBackup & Sync", "editable": True,
+        "note": "KirraBackup & Sync-only login — password is managed here."},
+    "host-pam": {"label": "Host-PAM", "managed_by": "Host (Linux/PAM)",
+        "editable": False, "note": "Host Linux account — this app has "
+        "no host-PAM sign-in, so no Host-PAM users appear here."}}
+
+
+def _sourced(row, source):
+    info = USER_SOURCES[source]
+    return {**row, "source": source, "source_label": info["label"],
+            "managed_by": info["managed_by"],
+            "editable": info["editable"], "source_note": info["note"]}
+
+
+def audit_log(action, detail=None):
+    entry = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "action": action}
+    if detail:
+        entry.update(detail)
+    audit = _settings().setdefault("audit", [])
+    audit.append(entry)
+    del audit[:-200]
+    return entry
+
+
+def record_sso_user(username, groups=None):
+    key = (username or "").strip().casefold()
+    if not key:
+        return False
+    gl = sorted({str(g) for g in (groups or [])})
+    rec = {"username": username.strip(),
+           "role": "admin" if {g.casefold() for g in gl} & {"admin", "admins"}
+                   else "viewer",
+           "groups": gl, "source": "kirranas-sso",
+           "last_seen": time.strftime("%Y-%m-%d %H:%M")}
+    old = (_settings().get("sso_users") or {}).get(key)
+    if old == rec:
+        return False
+    _settings().setdefault("sso_users", {})[key] = rec
+    return True
+
+
+def public_users(source_filter=None):
+    users = []
+    rec = auth_record()
+    if rec.get("username") and rec.get("password_hash"):
+        users.append(_sourced({"username": rec["username"],
+                               "role": "admin", "disabled": False},
+                              "app-only"))
+    for k, v in sorted((_settings().get("sso_users") or {}).items()):
+        users.append(_sourced({"username": v.get("username", k),
+                               "role": v.get("role", "viewer"),
+                               "disabled": False,
+                               "groups": v.get("groups", []),
+                               "last_seen": v.get("last_seen", "")},
+                              "kirranas-sso"))
+    if source_filter in USER_SOURCES:
+        users = [u for u in users if u["source"] == source_filter]
+    return users
+
+
+def user_source_counts():
+    counts = {k: 0 for k in USER_SOURCES}
+    for u in public_users():
+        counts[u["source"]] += 1
+    return counts
+
+
+def users_payload(source_filter=None):
+    return {"ok": True, "users": public_users(source_filter),
+            "source_counts": user_source_counts(),
+            "sources": {k: {"label": v["label"],
+                            "managed_by": v["managed_by"],
+                            "editable": v["editable"], "note": v["note"]}
+                        for k, v in USER_SOURCES.items()}}
+
+
+def user_action(data, session=None):
+    """Users panel actions: app-only password editable here;
+    SSO/Host-PAM never editable locally (denied + audited)."""
+    act = (data.get("action") or "").strip()
+    actor = (session or {}).get("username", "")
+    if act == "list":
+        return users_payload((data.get("source") or "").strip() or None)
+    username = str(data.get("username") or "").strip()
+    rec = auth_record()
+    is_app_only = bool(rec.get("password_hash")) and \
+        username.casefold() == str(rec.get("username", "")).casefold()
+    sso_rec = (_settings().get("sso_users") or {}).get(username.casefold())
+    if act == "change_password" and is_app_only:
+        if not check_own_login(username, data.get("current_password") or ""):
+            return {"ok": False, "error": "Current password is wrong."}
+        pw = data.get("password") or ""
+        if data.get("confirm") is not None and data.get("confirm") != pw:
+            return {"ok": False, "error": "Passwords do not match — "
+                    "type the same password twice."}
+        health = password_health(pw, rec.get("username", ""))
+        if health["blocked"]:
+            return {"ok": False, "error": " ".join(health["reasons"]),
+                    "password_health": health}
+        _settings()["auth"] = {"username": rec["username"], **_hash_pw(pw)}
+        audit_log("users.password_changed",
+                  {"username": rec["username"], "source": "app-only",
+                   "by": actor})
+        save_config()
+        warn = (" " + " ".join(health["warnings"])) if health["warnings"] else ""
+        return {"ok": True, "message": f"App-only password changed.{warn}",
+                **users_payload()}
+    if act in ("change_password", "update", "delete", "reset_password"):
+        if is_app_only:
+            return {"ok": False, "error": "This app has one app-only "
+                    "admin — change its password above; role/delete "
+                    "do not apply."}
+        src = "kirranas-sso" if sso_rec else "host-pam"
+        audit_log("users.edit_denied_source",
+                  {"username": username, "source": src,
+                   "action_tried": act, "by": actor})
+        save_config()
+        return {"ok": False, "error": f"{username} is a "
+                f"{USER_SOURCES[src]['label']} user — "
+                f"{USER_SOURCES[src]['note']}"}
+    return {"ok": False, "error": "Unknown user action."}
+
+
 def login_required(cookie_header):
     if DEMO or not auth_record().get("password_hash"):
         return False
@@ -605,8 +743,29 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _record_sso_header(self):
+        user = (self.headers.get("X-KirraNAS-User") or "").strip()
+        if user:
+            groups = [g for g in re.split(
+                r"[,; ]+", self.headers.get("X-KirraNAS-Groups") or "")
+                if g]
+            with LOCK:
+                if record_sso_user(user, groups) and not DEMO:
+                    save_config()
+
     def _do_get_gate(self, path):
         """Handle wrapper GET routes; True if fully handled."""
+        self._record_sso_header()
+        if path == "/api/users":
+            if login_required(self.headers.get("Cookie", "")):
+                self._send_json(401, {"ok": False,
+                                      "error": "login required"})
+                return True
+            from urllib.parse import parse_qs
+            src = (parse_qs(urlparse(self.path).query).get("source")
+                   or [""])[0]
+            self._send_json(200, users_payload(src or None))
+            return True
         if path in ("/api/status", "/health"):
             self._send_json(200, self._status())
             return True
@@ -623,7 +782,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _do_post_gate(self, path):
         """Handle wrapper POST routes; True if fully handled."""
-        if path not in ("/api/setup", "/api/login", "/api/logout"):
+        self._record_sso_header()
+        if path not in ("/api/setup", "/api/login", "/api/logout",
+                        "/api/users"):
             return False
         if self.headers.get("X-KirraBackup") != "1":
             self._send_json(403, {"ok": False,
@@ -654,6 +815,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True}, extra_headers={
                 "Set-Cookie": f"kirrabackup_session={tok}; HttpOnly; "
                               "Path=/; SameSite=Lax; Max-Age=43200"})
+        elif path == "/api/users":
+            if login_required(self.headers.get("Cookie", "")):
+                self._send_json(401, {"ok": False,
+                                      "error": "login required"})
+                return True
+            sess = session_user(self.headers.get("Cookie", ""))
+            with LOCK:
+                r = user_action(data, sess)
+            self._send_json(200 if r.get("ok") else 400, r)
         else:  # /api/logout
             c = SimpleCookie(self.headers.get("Cookie", ""))
             if "kirrabackup_session" in c:

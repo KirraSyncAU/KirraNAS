@@ -1,5 +1,19 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🏷️ **User source labelling (Rasel, 30 Dec 2026):** Users list now
+  badges every account by source — **Host-PAM** (host Linux/PAM
+  account) vs **App-only** (KirraNAS portal-only login) — with a
+  note under each badge, per-source counts and a Show-source filter.
+  Both are editable here: KirraNAS is the identity provider, and
+  these accounts are the KirraNAS SSO source the apps display as
+  "KirraNAS SSO" (SSO users in other apps are managed here).
+  `/api/users` returns `{users, source_counts, sources}` and accepts
+  `?source=host-pam|app-only`; user create/edit/delete audit entries
+  carry a `source` field. Embedded KirraBackup & Sync synced from
+  kirrabackup 30b9c5b (same labelling in its Users panel; embedded
+  agent-token reveal + manifest icon preserved, newer than
+  standalone). Standard in `docs/MENU-NAVIGATION-SOP.md`;
+  `tests/test_user_source.py`.
 - 🖱️ **Menu fix (Rasel, 30 Dec 2026):** after refresh no menu opened
   — an extra `]` left in the Settings module sections by the
   Help → About move made the whole main page script a SyntaxError,

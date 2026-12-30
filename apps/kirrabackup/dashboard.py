@@ -322,6 +322,26 @@ details{margin:6px 0}summary{cursor:pointer}
 <label><input type="checkbox" id="reqtotp" style="width:auto"> Require TOTP (Confirm it's you) for privileged actions — agent token view/generate</label>
 <button onclick="saveReqTotp()">Save</button><div id="secmsg" class="muted"></div>
 <p class="muted">Secret keys/tokens are stored protected in %ProgramData%\KirraBackup and never displayed in lists. Usernames case-insensitive where a login is used; passwords/TOTP codes stay exact.</p></div></section>
+<section class="panel" data-tab="settings" data-sub="👥 Users"><div class="card"><h2>👥 Settings — Users &amp; roles</h2>
+<p class="muted">Every account that can sign in here, labelled by <b>Source</b> so SSO and app-only users are never confused:
+<span class="badge" style="background:#1e3a5f;color:#fff;border-radius:999px;padding:1px 9px">KirraNAS SSO</span> managed in KirraNAS (password/role/access changed there, not here),
+<span class="badge" style="background:#1e7a46;color:#fff;border-radius:999px;padding:1px 9px">App-only</span> KirraBackup &amp; Sync-only login (editable here),
+<span class="badge" style="background:#b8860b;color:#fff;border-radius:999px;padding:1px 9px">Host-PAM</span> host Linux account (no host-PAM sign-in here, so none appear).
+The same username may appear once per source.</p>
+<p><label>Show source <select id="userSourceFilter" onchange="renderUsers()" style="width:auto">
+<option value="">All sources</option><option value="kirranas-sso">KirraNAS SSO</option>
+<option value="app-only">App-only</option><option value="host-pam">Host-PAM</option></select></label>
+<span id="userSourceCounts" class="muted"></span></p>
+<div id="userList" class="muted">Loading…</div>
+<h3>Change app-only password</h3>
+<p class="muted">Only for the <b>App-only</b> login. KirraNAS SSO passwords are changed in KirraNAS.</p>
+<label>Current password<input id="ucCurrent" type="password" autocomplete="current-password"></label>
+<label>New password (14+ passphrase best)<input id="ucPass" type="password" autocomplete="new-password" oninput="ucMeter()"></label>
+<div class="muted" id="ucMeter" aria-live="polite">Password strength: —</div>
+<label>Confirm new password<input id="ucPass2" type="password" autocomplete="new-password"></label>
+<button onclick="changeOwnPassword()">Change password</button> <span id="ucMsg" class="muted"></span>
+<p class="muted">🛡️ Essential Eight password tips: long unique passphrase (14+), never reuse or share it, password manager, MFA/passkey where offered. Strength is checked on this device only; very weak passwords are blocked, Fair is warned but allowed.</p>
+</div></section>
 <section class="panel" data-tab="help" data-sub="About"><div class="card" id="help-about"><h2>About KirraBackup &amp; Sync</h2><p>Version <b>0.3.8</b> · Build 0.3.8</p><p>Concept, idea and project management — <b>Rasel Mahmud</b> (founder). Developers: Ashi and Arizrah. MIT © Rasel Mahmud. Copyright contact: <a href="mailto:KirraSyncAU@gmail.com">KirraSyncAU@gmail.com</a>.</p><p>🌐 GitHub: <a href="https://github.com/KirraSyncAU/KirraBackup-Sync" target=_blank rel=noopener>github.com/KirraSyncAU/KirraBackup-Sync</a><br>🏢 KirraSyncAU: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener>github.com/KirraSyncAU</a><br>📦 Releases / updates: <a href="https://github.com/KirraSyncAU/KirraBackup-Sync/releases" target=_blank rel=noopener>github.com/KirraSyncAU/KirraBackup-Sync/releases</a><br>📜 Changelog: <a href="https://github.com/KirraSyncAU/KirraBackup-Sync/blob/main/CHANGELOG.md" target=_blank rel=noopener>CHANGELOG.md</a><br>🐛 Report an issue: <a href="https://github.com/KirraSyncAU/KirraBackup-Sync/issues" target=_blank rel=noopener>github.com/KirraSyncAU/KirraBackup-Sync/issues</a></p><p><button type=button onclick="kirraCopySysInfo('KirraBackup &amp; Sync','0.3.8',this)">Copy system info</button> <span class=muted>Version, host, browser and timezone only — no passwords, tokens or secrets.</span></p><p class=muted>One app, standalone or embedded in KirraNAS (Default-section app; installing is the user's choice). LAN/localhost only behind the KirraNAS Gatekeeper HTTPS front door — never port-forward the plain HTTP port. Upstream engines (rclone, Duplicati, UrBackup) are credited and remain under their own licences.</p><script>function kirraCopySysInfo(app,ver,btn){const info=[app+' '+ver,'Build: '+ver,'Host: '+location.host,'Browser: '+navigator.userAgent,'Platform: '+(navigator.platform||''),'Language: '+navigator.language,'Screen: '+screen.width+'x'+screen.height,'Timezone: '+(Intl.DateTimeFormat().resolvedOptions().timeZone||''),'Copied: '+new Date().toISOString(),'(no passwords, tokens or secrets included)'].join('\n');const done=()=>{if(btn){btn.textContent='Copied system info';setTimeout(()=>btn.textContent='Copy system info',2000)}};const showBox=()=>{let ta=document.getElementById('kirraSysInfoBox');if(!ta){ta=document.createElement('textarea');ta.id='kirraSysInfoBox';ta.readOnly=true;ta.rows=8;ta.style.width='100%';btn.parentNode.appendChild(ta)}ta.value=info;ta.select();try{document.execCommand('copy');done()}catch(e){}};if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(info).then(done).catch(()=>showBox())}else{showBox()}}</script></div></section>
 </div></main>
 
@@ -393,6 +413,40 @@ let confirmCb=null;
 function kwConfirm(title,body,cb){$('ctitle').textContent=title;$('cbody').textContent=body;confirmCb=cb;$('confirm').style.display='flex'}
 function closeConfirm(v){$('confirm').style.display='none';const cb=confirmCb;confirmCb=null;if(cb)cb(v)}
 $('cyes').onclick=()=>closeConfirm(true);
+
+let allUsers=[];
+function sourceBadge(u){const bg=u.source=='kirranas-sso'?'#1e3a5f':u.source=='host-pam'?'#b8860b':'#1e7a46';
+ return `<span class="badge" style="background:${bg};color:#fff;border-radius:999px;padding:1px 9px" title="${esc(u.source_note||'')}">${esc(u.source_label||u.source)}</span>`}
+function renderUsers(users){const el=$('userList');if(!el)return;if(users)allUsers=users;
+ const f=($('userSourceFilter')||{}).value||'';
+ const counts={};allUsers.forEach(u=>counts[u.source]=(counts[u.source]||0)+1);
+ const c=$('userSourceCounts');if(c)c.textContent=`KirraNAS SSO: ${counts['kirranas-sso']||0} · App-only: ${counts['app-only']||0} · Host-PAM: ${counts['host-pam']||0}`;
+ const shown=allUsers.filter(u=>!f||u.source==f);
+ el.innerHTML='<table style="width:100%"><tr><th align=left>Username</th><th align=left>Role</th><th align=left>Source</th><th align=left>Status</th><th></th></tr>'+
+ (shown.length?shown.map(u=>`<tr><td><b>${esc(u.username)}</b></td><td>${esc(u.role)}</td><td>${sourceBadge(u)}<div class="muted">${esc(u.source_note||'')}${u.last_seen?' Last seen '+esc(u.last_seen)+'.':''}</div></td><td>${u.disabled?'Disabled':'Active'}</td><td><span class="muted">${u.editable?'Managed here':'Managed in '+esc(u.managed_by)}</span></td></tr>`).join('')
+ :'<tr><td colspan=5 class="muted">No users with this source yet.</td></tr>')+'</table>'}
+async function loadUsers(){try{const d=await api('/api/users');
+ if(d&&d.users)renderUsers(d.users);
+ else if($('userList'))$('userList').textContent=(d&&d.error)||'Users list unavailable.';}catch(e){}}
+function ucMeter(){const pw=$('ucPass').value;const el=$('ucMeter');if(!el)return;
+ if(!pw){el.textContent='Password strength: —';return}
+ const classes=[/[a-z]/,/[A-Z]/,/\d/,/[^A-Za-z0-9]/].filter(r=>r.test(pw)).length;
+ let score=Math.min(pw.length,20)*2+classes*8+(pw.length>=14?10:0)+(pw.length>=20?6:0);
+ const common=['password','welcome','admin','kirranas','kirra','backup','letmein','changeme'].includes(pw.toLowerCase().replace(/[\d\W_]+$/,''));
+ if(common)score-=45;if(pw.length<8)score=Math.min(score,20);
+ score=Math.max(0,Math.min(100,score));
+ const label=score<35?'Weak':score<60?'Fair':score<82?'Strong':'Excellent';
+ el.textContent=`Password strength: ${label} (${score}/100)`+(pw.length<14?' — 14+ passphrase is best.':'')+(common?' — common/weak password, choose something unique.':'')}
+async function changeOwnPassword(){const msg=$('ucMsg');const pw=$('ucPass').value;
+ if(pw!==$('ucPass2').value){msg.textContent='Passwords do not match.';return}
+ const me=allUsers.find(u=>u.source=='app-only');
+ const r=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json','X-KirraBackup':'1'},
+  body:JSON.stringify({action:'change_password',username:me?me.username:'',
+   current_password:$('ucCurrent').value,password:pw,confirm:$('ucPass2').value})});
+ const d=await r.json();msg.textContent=d.message||d.error||'';
+ if(d.ok){$('ucCurrent').value='';$('ucPass').value='';$('ucPass2').value='';ucMeter();
+  if(d.users)renderUsers(d.users)}}
+loadUsers();
 async function api(p,body){const r=await fetch(p,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});return r.json()}
 function light(st){return `<span class="light ${st==='connected'?'g':st==='failed'?'r':st==='testing'?'y':''}"></span>`}
 function neededList(s){const out=[];

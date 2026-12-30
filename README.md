@@ -160,6 +160,12 @@ All screenshots use demo/sample data.
 
 *One login for everything: host/PAM users, TOTP 2FA, passkeys, lockout — Essential Eight aligned.*
 
+The Users list badges every account by source — **Host-PAM** (host
+Linux/PAM account) vs **App-only** (KirraNAS portal-only login) —
+with per-source counts and a Show-source filter. Both are managed
+in KirraNAS: these accounts are the KirraNAS SSO source, so Kirra
+apps label them **KirraNAS SSO** and never edit them locally.
+
 ![Storage wizard and Disk Manager](docs/screenshot-storage.svg)
 
 *Guided storage: drag disks into a pool, btrfs/ZFS/RAID with compression, Disk + Filesystem Manager with SMART, partitions, label/check/TRIM/grow for every filesystem. Full audit: docs/STORAGE.md.*

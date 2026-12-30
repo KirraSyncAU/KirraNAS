@@ -349,6 +349,23 @@ user list) from app APIs.
 
 Reference implementation: KirraNVR 0.3.1 (Settings → 👥 Users).
 
+### User source labelling (Rasel, 30 Dec 2026)
+"We should be able to know which user is SSO and which is app only."
+Every Kirra app's Users list labels each row by **Source** with a
+badge: **KirraNAS SSO** (identity/password/role/per-app ACL managed
+in KirraNAS — shown in the app, never editable there), **App-only**
+(the app's own login — editable in that app) and **Host-PAM** (host
+Linux/PAM account — managed on the host; only where the app has PAM
+sign-in, e.g. KirraNVR; KirraWatch/KirraBackup keep the label/filter
+with zero rows). Per-source counts + a Show-source filter; the same
+username may appear once per source so SSO vs app-only is never
+ambiguous. SSO users are recorded in the app on first SSO sign-in
+(last-seen shown). Denied local edits of SSO/Host-PAM users are
+audit-logged; app-only changes audit with their source. KirraNAS
+itself labels its users Host-PAM vs App-only (portal-only) — those
+accounts are the SSO source the apps display. Reference:
+KirraNVR da7476f, KirraWatch 863a3ce, KirraBackup & Sync 30b9c5b.
+
 Credit: concept, idea, product vision, founder and project management —
 Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.
 Copyright contact: KirraSyncAU@gmail.com.

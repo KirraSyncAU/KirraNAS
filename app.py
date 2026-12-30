@@ -2945,6 +2945,38 @@ def _set_host_password(name,password):
         if r.returncode: return {"ok":False,"error":"host password set, but SMB password failed: "+(r.stderr or r.stdout).strip()[:300]}
     return {"ok":True}
 _users_cache={"at":0,"data":None}
+# User source labelling (Rasel, 30 Dec 2026): KirraNAS is the IdP, so
+# its users ARE the SSO source apps display as "KirraNAS SSO". Here
+# they are labelled Host-PAM (host Linux/PAM account) vs App-only
+# (KirraNAS portal-only login, no host account). Both are editable
+# here — KirraNAS is the manager. Legacy source values host/portal
+# are kept for existing code; source_key carries the standard
+# host-pam/app-only value used by every Kirra app.
+USER_SOURCES={
+ "host-pam":{"label":"Host-PAM","managed_by":"KirraNAS (host)","editable":True,
+  "note":"Host Linux/PAM account \u2014 managed here in KirraNAS; this is the account KirraNAS SSO signs apps in with."},
+ "app-only":{"label":"App-only","managed_by":"KirraNAS","editable":True,
+  "note":"KirraNAS portal-only login (no host account) \u2014 managed here."}}
+_SOURCE_KEY={"host":"host-pam","portal":"app-only","host-pam":"host-pam","app-only":"app-only"}
+def _annotate_user_source(u):
+    key=_SOURCE_KEY.get(u.get("source"),"app-only"); info=USER_SOURCES[key]
+    u.update(source_key=key,source_label=info["label"],
+             managed_by=info["managed_by"],editable=info["editable"],
+             source_note=info["note"])
+    return u
+def users_payload(source_filter=None):
+    users=list_users()
+    counts={k:0 for k in USER_SOURCES}
+    for u in users: counts[u.get("source_key","app-only")]+=1
+    key=_SOURCE_KEY.get((source_filter or "").strip())
+    if key: users=[u for u in users if u.get("source_key")==key]
+    return {"ok":True,"users":users,"source_counts":counts,
+            "sources":{k:dict(v) for k,v in USER_SOURCES.items()}}
+def _user_source_key(name):
+    for u in list_users():
+        if u["name"].casefold()==(name or "").casefold():
+            return u.get("source_key","host-pam")
+    return "host-pam"
 def list_users():
     # 5s cache + single group/shadow scan (Rasel 30 Dec: Edit user was
     # stuck/slow; per-user passwd -S and repeated grp.getgrall() hurt
@@ -2979,6 +3011,7 @@ def list_users():
             if u.get("name") and not any(x["name"].casefold()==u["name"].casefold() for x in users):
                 users.append({"name":u["name"],"uid":"","shell":"","home":"","groups":[],
                               "role":u.get("role","user"),"source":"portal","locked":False})
+    users=[_annotate_user_source(u) for u in users]
     _users_cache.update(at=now,data=_copy.deepcopy(users))
     return users
 def _admin_count(exclude=None):
@@ -3008,7 +3041,7 @@ def user_action(form, actor=""):
         if err: return {"ok":False,"error":err}
         steps=[["useradd","-m","-s","/bin/bash",name]]
         if role=="admin": steps.append(["usermod","-aG","sudo",name])
-        result=_run_steps(steps,"user.create",name)
+        result=_run_steps(steps,"user.create",name,audit_source="host-pam")
         if not result.get("ok"): return result
         pr=_set_host_password(name,password)
         if not pr.get("ok"): return pr
@@ -3049,7 +3082,7 @@ def user_action(form, actor=""):
             steps.append(["usermod","-U",name])
         err=_password_error(password,username=name)
         if err: return {"ok":False,"error":err}
-        result=_run_steps(steps,"user.edit",name) if steps else {"ok":True,"message":""}
+        result=_run_steps(steps,"user.edit",name,audit_source=_user_source_key(name)) if steps else {"ok":True,"message":""}
         if not result.get("ok"): return result
         if password:
             pr=_set_host_password(name,password)
@@ -3079,10 +3112,10 @@ def user_action(form, actor=""):
         if not host_exists:
             if len(cfg["users"])==before: return {"ok":False,"error":f"user '{name}' not found"}
             if not DEMO: save_json(CONFIG_PATH,cfg)
-            audit("user.delete",name+" (portal)")
+            audit("user.delete",name+" (portal)",source="app-only")
             return {"ok":True,"message":f"Portal user {name} deleted."}
         keep=form.get("keep_home",["1"])[0]=="1"
-        result=_run_steps([["userdel"]+([] if keep else ["-r"])+[name]],"user.delete",name)
+        result=_run_steps([["userdel"]+([] if keep else ["-r"])+[name]],"user.delete",name,audit_source="host-pam")
         if result.get("ok") and not DEMO:
             for tok in [t for t,v in list(SESSIONS.items())
                         if (v.get("username") or "").casefold()==name.casefold()]:
@@ -4329,13 +4362,13 @@ def _system_disk(name):
     return any(d["name"] == name and "system disk" in (d.get("in_use") or "")
                for d in detect_disks())
 
-def _run_steps(steps, audit_action, audit_detail):
+def _run_steps(steps, audit_action, audit_detail, audit_source=None):
     if DEMO:
         return {"ok": True, "message": "DEMO simulated: " + " && ".join(
             " ".join(shlex.quote(a) for a in s) for s in steps)}
     if os.geteuid() != 0:
         return {"ok": False, "error": "KirraNAS service is not running as root."}
-    audit(audit_action, audit_detail)
+    audit(audit_action, audit_detail, source=audit_source)
     out = []
     for step in steps:
         try:
@@ -7833,9 +7866,11 @@ def change_password(form):
         return {"ok": False, "error": "New passwords do not match."}
     rec.update(hash_pw(new)); save_json(CONFIG_PATH, cfg); audit("profile.password", rec["username"])
     return {"ok": True, "message": "Password changed."}
-def audit(action,detail=""):
+def audit(action,detail="",source=None):
     if DEMO: return
-    cfg=config(); cfg.setdefault("audit",[]).append({"t":time.strftime("%Y-%m-%d %H:%M:%S"),"action":action,"detail":detail})
+    entry={"t":time.strftime("%Y-%m-%d %H:%M:%S"),"action":action,"detail":detail}
+    if source: entry["source"]=source
+    cfg=config(); cfg.setdefault("audit",[]).append(entry)
     cfg["audit"]=cfg["audit"][-500:]; save_json(CONFIG_PATH,cfg)
 
 # --- Settings > Integration: Windows agent tokens (Rasel, 30 Dec 2026) ---
@@ -8875,7 +8910,8 @@ def _app_access_picker_users(cfg=None):
         for u in list_users():
             if u["name"].casefold() in RESERVED_USERS: continue
             seen[u["name"].casefold()]={"name":u["name"],
-                "role":u.get("role","user")}
+                "role":u.get("role","user"),
+                "source":u.get("source_key",""),"source_label":u.get("source_label","")}
     except Exception: pass
     admin=(cfg or {}).get("admin") or {}
     if admin.get("username"):
@@ -12756,6 +12792,8 @@ __STORE_BTN__
 <template id=tpl-users>
 <h2>Users <button class=ghost title='Help: how this works' onclick="openHelp('users')">❓</button></h2>
 <p class=muted>Host system users are picked up automatically — the same accounts log in to KirraNAS, SMB and SSH. Portal-only users are marked.</p>
+<p class=muted>These accounts are the KirraNAS SSO source — apps label them KirraNAS SSO. Both Host-PAM and App-only (portal) users are managed here in KirraNAS.</p>
+<p><label>Show source <select id=userSourceFilter><option value="">All sources</option><option value=host-pam>Host-PAM</option><option value=app-only>App-only</option></select></label> <span id=userSourceCounts class=muted></span></p>
 <table><tr><th>Name</th><th>UID</th><th>Role</th><th>Groups</th><th>Shell</th><th>Source</th><th>Actions</th></tr>
 <tbody id=userList></tbody></table>
 <h3>Create user</h3>
@@ -14035,17 +14073,34 @@ async function initDirectory(root){
 async function initUsers(root){
  const q=s=>root.querySelector(s);
  const esc=t=>{const d=document.createElement('div');d.textContent=t??'';return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');};
- async function load(){
-  const users=await(await fetch('/api/users')).json();
-  if(!Array.isArray(users)){q('#userMsg').innerHTML='<p>'+esc(users.error||'Could not load users')+'</p>';return;}
+ const badge=u=>{const k=u.source_key||(u.source==='host'?'host-pam':'app-only');
+  const bg=k==='host-pam'?'#b8860b':'#1e7a46';
+  return `<span class="user-source-badge user-source-${k}" style="background:${bg};color:#fff;border-radius:8px;padding:1px 7px;font-size:12px">${esc(u.source_label||k)}</span>`+
+   (u.source_note?`<div class=muted style="font-size:12px">${esc(u.source_note)}</div>`:'');};
+ let allUsers=[];
+ function renderUsers(){
+  const f=q('#userSourceFilter')?q('#userSourceFilter').value:'';
+  const users=f?allUsers.filter(u=>(u.source_key||'')===f):allUsers;
+  const c={'host-pam':0,'app-only':0};allUsers.forEach(u=>{if(c[u.source_key]!==undefined)c[u.source_key]++;});
+  if(q('#userSourceCounts'))q('#userSourceCounts').textContent=
+   `Host-PAM: ${c['host-pam']} · App-only: ${c['app-only']} · Total: ${allUsers.length}`;
   q('#userList').innerHTML=users.map(u=>
    `<tr><td><b>${esc(u.name)}</b>${u.locked?' 🔒':''}</td><td>${esc(u.uid)}</td><td>${esc(u.role)}</td>`+
-   `<td>${esc((u.groups||[]).join(', '))}</td><td>${esc(u.shell)}</td><td>${esc(u.source)}</td><td>`+
+   `<td>${esc((u.groups||[]).join(', '))}</td><td>${esc(u.shell)}</td><td>${badge(u)}</td><td>`+
    `<button class=ghost data-edit="${esc(u.name)}">Edit</button> `+
    (u.name!=='root'?`<button class=ghost style="color:#ff8fa3" data-del="${esc(u.name)}">Delete</button>`:'')+
    `</td></tr>`).join('');
+  bindUserButtons();
+ }
+ async function load(){
+  const data=await(await fetch('/api/users')).json();
+  const users=Array.isArray(data)?data:(data&&data.users);
+  if(!Array.isArray(users)){q('#userMsg').innerHTML='<p>'+esc((data&&data.error)||'Could not load users')+'</p>';return;}
+  allUsers=users;renderUsers();
+ }
+ function bindUserButtons(){
   root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{
-   const u=users.find(x=>x.name===b.dataset.edit)||{name:b.dataset.edit,groups:[],shell:'/bin/bash'};
+   const u=allUsers.find(x=>x.name===b.dataset.edit)||{name:b.dataset.edit,groups:[],shell:'/bin/bash'};
    openModule('useredit','Edit user — '+u.name,720,620);
    // Render into the shell content column, form FIRST from cached list
    // data (Rasel 30 Dec: stuck on Loading…). Bug was querying
@@ -14062,7 +14117,8 @@ async function initUsers(root){
    <p><label>🔑 New password (blank = unchanged; also sets SMB password)<br>
      <input name=password type=password autocomplete=new-password data-pw-health data-pw-username="${esc(u.name)}" style="width:100%"></label></p>
    <p><label>Username<br><input value="${esc(u.name)}" disabled></label></p>
-   <p><label>UID / source<br><input id=ueUid value="${esc(u.uid)} · ${esc(u.source)}" disabled></label></p>
+   <p><label>UID / source<br><input id=ueUid value="${esc(u.uid)} · ${esc(u.source_label||u.source||'')}" disabled></label></p>
+   ${u.source_note?`<p class=muted>${esc(u.source_note)}</p>`:''}
    <p><label>Home folder<br><input id=ueHome value="${esc(u.home||'')}" disabled></label></p>
    <p><label>Groups (comma-separated)<br><input name=groups value="${esc((u.groups||[]).join(','))}" style="width:100%"></label></p>
    <p><label>Shell<br><select name=shell>
@@ -14081,11 +14137,12 @@ async function initUsers(root){
      const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),8000);
      const fresh=await(await fetch('/api/users',{signal:ctl.signal})).json();
      clearTimeout(timer);
-     const f=Array.isArray(fresh)&&fresh.find(x=>x.name===u.name);
+     const freshUsers=Array.isArray(fresh)?fresh:(fresh&&fresh.users);
+     const f=Array.isArray(freshUsers)&&freshUsers.find(x=>x.name===u.name);
      if(f&&!dirty){
       form.groups.value=(f.groups||[]).join(',');form.shell.value=f.shell||'/bin/bash';
       form.lock.checked=!!f.locked;
-      body.querySelector('#ueUid').value=(f.uid??'')+' · '+(f.source||'');
+      body.querySelector('#ueUid').value=(f.uid??'')+' · '+(f.source_label||f.source||'');
       body.querySelector('#ueHome').value=f.home||'';
      }
      status.textContent=f?'✅ Details up to date.':'⚠️ Could not refresh details — showing last known values.';
@@ -14112,6 +14169,7 @@ async function initUsers(root){
    const r=await post('/api/users',{action:'delete',name,confirm:c,keep_home:'1'});
    q('#userMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();});
  }
+ if(q('#userSourceFilter'))q('#userSourceFilter').onchange=renderUsers;
  q('#userForm').onsubmit=async e=>{e.preventDefault();
   const data=Object.fromEntries(new FormData(e.target));data.action='create';
   const r=await post('/api/users',data);
@@ -16470,7 +16528,8 @@ management, and NAS mounts are not visible to those users.</p>
         elif path == "/api/users":
             if not DEMO and (self.session() or {}).get("role")!="admin":
                 return self.send_json({"ok":False,"error":"admin only"},403)
-            self.send_json(list_users())
+            self.send_json(users_payload(
+                parse_qs(urlparse(self.path).query).get("source",[""])[0]))
         elif path == "/api/directory":
             if not DEMO and (self.session() or {}).get("role")!="admin":
                 return self.send_json({"ok":False,"error":"admin only"},403)
