@@ -3311,7 +3311,9 @@ class MenuNavigationSopTests(unittest.TestCase):
                      '<th>Time</th><th>Task</th><th>Status</th><th>Stage</th>',
                      'click a row to expand output',
                      '#tasks{display:flex', 'overflow-x:auto',
-                     '#tasklog{flex:0 1 auto;margin-left:auto'):
+                     'id=clearTabsBtn', 'aria-label="Clear all open tabs"',
+                     'onclick="clearAllTabs()"',
+                     '#tasklog{flex:0 1 auto;min-width:0;margin-left:auto'):
             self.assertIn(need, self.src)
         # tabs scroll in their strip; the pill is never pushed off
         self.assertNotIn('#taskbar{position:fixed;left:0;right:0;bottom:0;'

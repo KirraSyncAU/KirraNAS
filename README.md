@@ -138,7 +138,7 @@ step and the boot-menu/console path are pictured in
 
 ## Web desktop
 
-Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, CasaOS, Cosmos links), taskbar, rich App Store cards.
+Web desktop: dock, live widgets, draggable/resizable windows with embedded apps (Immich, Nextcloud, OnlyOffice, Jellyfin, Webmin, CasaOS, Cosmos links), bottom taskbar with open-window tabs and a 🧹 Clear all open tabs button (closes windows only, never running jobs), rich App Store cards.
 
 
 ## Remote Access wizard

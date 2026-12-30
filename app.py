@@ -7907,6 +7907,102 @@ def audit(action,detail="",source=None):
 KIRRANAS_AGENT_TYPES = {
     "kirrabackup-windows": "Windows Backup agent (KirraBackup & Sync)",
 }
+# Windows Backup agent downloads (Rasel, 30 Dec 2026): direct
+# EXE/MSI/BuildKit buttons in Settings > Integration and in the
+# KirraBackup section, version + size + SHA256 shown. Files are
+# Ashi's KirraBackup & Sync 0.3.8 Final Apps builds, hashed on the
+# share 30 Dec 2026 (match her SHA256SUMS.txt). No binaries are
+# committed to git: the portal serves a file from this NAS when the
+# admin has placed it in the agent-downloads folder (below), and
+# otherwise sends the browser to the GitHub release asset of the
+# same name — upload the four files to the v0.3.8 release (or copy
+# them onto the NAS) and the same buttons work, hash unchanged.
+WINDOWS_BACKUP_AGENT_VERSION = "0.3.8"
+WINDOWS_BACKUP_AGENT_RELEASE_URL = (
+    "https://github.com/KirraSyncAU/KirraBackup-Sync/releases/"
+    "download/v" + WINDOWS_BACKUP_AGENT_VERSION + "/")
+WINDOWS_BACKUP_AGENT_FILES = [
+    {"file": "KirraBackup-Setup-0.3.8.exe", "label": "⬇ Setup EXE",
+     "kind": "Windows installer (recommended)", "size": 11694857,
+     "sha256": "0fd2555bc6260d263fd97a91cb60f0a1958dbc8d0a3e29664c7cbbfbe7dbedf0"},
+    {"file": "KirraBackup-0.3.8.msi", "label": "⬇ MSI",
+     "kind": "Windows installer (MSI, for managed PCs)", "size": 9596928,
+     "sha256": "7e2c273bb2818991efe9be50fdd6010177199971bbc62e600c1765916a7a641f"},
+    {"file": "KirraBackup.exe", "label": "⬇ Portable EXE",
+     "kind": "Portable app, no install", "size": 9514585,
+     "sha256": "e4698f2f3ed9f5e9fdbd2eecb3c21c587f1eebb93c6f28bb5a91a28c4b7b699f"},
+    {"file": "KirraBackup-BuildKit-0.3.8.zip", "label": "⬇ BuildKit ZIP",
+     "kind": "Source + Build-All.cmd to build EXE/MSI yourself",
+     "size": 1213114,
+     "sha256": "4089072157ed4695b12d965bd1e41bf04095f050f2e96a9ec700b2f7df507920"},
+]
+def agent_downloads_dirs():
+    """Where this NAS looks for agent files to host directly.
+    KIRRANAS_AGENT_DOWNLOADS overrides; default keeps them with the
+    KirraBackup app data so keep-data uninstall preserves them."""
+    dirs = []
+    env = os.environ.get("KIRRANAS_AGENT_DOWNLOADS")
+    if env:
+        dirs.append(Path(env))
+    dirs.append(APPS_DIR / "kirrabackup" / "data" / "agent-downloads")
+    dirs.append(ROOT / "agent-downloads")
+    return dirs
+def windows_backup_agent_file(name):
+    """(manifest entry, local Path or None) for an allow-listed
+    download name; (None, None) for anything else — no traversal."""
+    for entry in WINDOWS_BACKUP_AGENT_FILES:
+        if entry["file"] == name:
+            for folder in agent_downloads_dirs():
+                local = folder / name
+                if local.is_file():
+                    return entry, local
+            return entry, None
+    return None, None
+def windows_backup_agent_downloads():
+    out = []
+    for entry in WINDOWS_BACKUP_AGENT_FILES:
+        _e, local = windows_backup_agent_file(entry["file"])
+        out.append({**entry, "version": WINDOWS_BACKUP_AGENT_VERSION,
+                    "url": "/download/windows-backup-agent/" + entry["file"],
+                    "release_url": WINDOWS_BACKUP_AGENT_RELEASE_URL + entry["file"],
+                    "hosted_on_nas": bool(local)})
+    return out
+def windows_backup_agent_html():
+    """Shared download panel: Integration + KirraBackup section."""
+    rows = []
+    for d in windows_backup_agent_downloads():
+        rows.append(
+            f"<div class=btnrow style='align-items:center'>"
+            f"<a class=dlbtn href='{d['url']}' download>{html.escape(d['label'])}</a>"
+            f"<span><b>{html.escape(d['file'])}</b> · v{html.escape(d['version'])} · "
+            f"{fmt_bytes(d['size'])} · {html.escape(d['kind'])}"
+            f"{' · hosted on this NAS' if d['hosted_on_nas'] else ' · GitHub release download'}"
+            f"<br><span class=muted style='font-size:12px'>SHA256 "
+            f"<code style='word-break:break-all'>{d['sha256']}</code></span></span></div>")
+    return (
+        "<div class=appcard id=winBackupAgentDl>"
+        "<h4>⬇️ Download Windows Backup agent "
+        f"{WINDOWS_BACKUP_AGENT_VERSION} (KirraBackup &amp; Sync)</h4>"
+        "<p class=muted>Install on each Windows PC, then connect it "
+        "here with its own token — no admin password shared. "
+        "Downloads come from this NAS when the file is hosted here, "
+        "otherwise from the KirraBackup &amp; Sync GitHub release. "
+        "Check the hash in PowerShell: "
+        "<code>Get-FileHash .\\KirraBackup-Setup-0.3.8.exe</code> — "
+        "it must match the SHA256 shown.</p>"
+        + "".join(rows)
+        + "<ol class=muted>"
+        "<li>Download and install the Setup EXE (or MSI) on the PC. "
+        "Unsigned build: SmartScreen → More info → Run anyway, only "
+        "for a download whose SHA256 matches above.</li>"
+        "<li>Here in Settings → Integration, create a token named "
+        "after the PC (admin only) and copy it.</li>"
+        "<li>In the Windows app choose “Connect to KirraNAS”, enter "
+        "the Agent URL below (<code>https://&lt;this-nas&gt;:8768</code>) "
+        "and paste the token.</li>"
+        "<li>Press Test connection in the Windows app — the token’s "
+        "“last used” updates here, and backups report into "
+        "KirraBackup.</li></ol></div>")
 LEGACY_AGENT_TYPES = {"kirrawatch-windows"}
 LEGACY_TOKEN_NOTE = ("Migration: KirraWatch agent tokens (kwa_) are minted "
                      "by KirraWatch itself, not KirraNAS. Any legacy kwa_ "
@@ -12299,10 +12395,17 @@ background:rgba(18,8,38,.78);backdrop-filter:blur(14px);border-top:1px solid rgb
 #tasks::-webkit-scrollbar{display:none}
 .task{flex:0 0 auto;max-width:220px;overflow:hidden;text-overflow:ellipsis;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);white-space:nowrap}
 .task.active{background:#e8b64c;color:#241a45}
-#tasklog{flex:0 1 auto;margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;background:rgba(255,255,255,.08);
+#clearTabsBtn{flex:0 0 auto;width:40px;height:40px;min-height:40px;padding:0;border-radius:10px;cursor:pointer;
+background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.16);font-size:17px;line-height:1}
+#clearTabsBtn:hover{background:rgba(239,71,111,.35)}
+#clearTabsBtn[hidden]{display:none}
+.dlbtn{flex:0 0 auto;display:inline-block;background:#e8b64c;color:#241a45;font-weight:750;
+text-decoration:none;border-radius:10px;padding:10px 14px;min-height:42px}
+.dlbtn:hover{background:#f2c96b}.dlbtn:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+#tasklog{flex:0 1 auto;min-width:0;margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;background:rgba(255,255,255,.08);
 border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:6px 10px;font-size:12.5px;white-space:nowrap;color:#f6f2ff;max-width:min(46vw,520px)}
 #tasklogTxt{overflow:hidden;text-overflow:ellipsis}
-#kirraHomeBtn:focus-visible,.task:focus-visible,#tasklog:focus-visible,#jobPanel tr.jobrow:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
+#kirraHomeBtn:focus-visible,.task:focus-visible,#clearTabsBtn:focus-visible,#tasklog:focus-visible,#jobPanel tr.jobrow:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
 .jobprog{display:inline-block;vertical-align:middle;width:90px;height:8px;margin-left:8px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
 .jobprog i{display:block;height:100%;background:#e8b64c;border-radius:99px}
 #tasklog:hover{background:rgba(232,182,76,.22)}
@@ -12338,6 +12441,9 @@ button{min-height:42px}input,select{font-size:16px;min-height:42px}
 .appgrid{grid-template-columns:1fr}.wizgrid{grid-template-columns:1fr}
 table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
 #toast{left:10px;right:10px;max-width:none}
+#taskbar{gap:6px;padding:6px 8px}
+#clearTabsBtn{width:38px;height:38px;min-height:38px}
+#tasklog{max-width:38vw;padding:6px 8px}
 }
 @media(max-width:430px){.widgets{grid-template-columns:1fr}.widget[style]{grid-column:span 1!important}}
 /* Kirra menu/navigation SOP (Rasel, 30 Dec 2026): floating bottom-right
@@ -12555,7 +12661,7 @@ __STORE_BTN__
 </main>
 <div id=jobPanel role=region aria-label="Tasks"><b>Tasks</b> <span class=muted>— click a row to expand output</span>
 <table><tr><th>Time</th><th>Task</th><th>Status</th><th>Stage</th></tr><tbody id=jobRows></tbody></table></div>
-<div id=taskbar><button id=kirraHomeBtn class=pill onclick="showDesktop()" title="KirraNAS home — Desktop" aria-label="KirraNAS home — Desktop">KirraNAS</button><nav id=tasks aria-label="Open windows"></nav>
+<div id=taskbar><button id=kirraHomeBtn class=pill onclick="showDesktop()" title="KirraNAS home — Desktop" aria-label="KirraNAS home — Desktop">KirraNAS</button><nav id=tasks aria-label="Open windows"></nav><button id=clearTabsBtn type=button hidden disabled onclick="clearAllTabs()" title="Clear all open tabs" aria-label="Clear all open tabs">🧹</button>
 <button id=kirraVersion class=pill onclick="openAbout()" title="About KirraNAS — Help" aria-label="About KirraNAS" style="font-size:12px">v__VERSION__</button>
 <button id=tasklog title="Task log — click to expand" aria-expanded=false aria-controls=jobPanel onclick="toggleJobPanel()">🧾 <span id=tasklogTxt>No tasks yet</span> <span id=tasklogArrow>▲</span></button></div>
 <section id=actionPanel hidden role=region aria-label="Action Needed"><h2>⚠ Action Needed</h2>
@@ -12689,6 +12795,7 @@ __STORE_BTN__
 <p class=muted>Ashi's KirraBackup &amp; Sync <b>0.3.8</b> is the standard and replaces the old KirraNAS backup section entirely — Overview cards, Connected servers &amp; shares, Duplicati/UrBackup, Essential Eight, tabs and bottom job bar are all inside it. KirraNAS provides only the wrapper: Gatekeeper SSO / own login + first-run wizard, data in <code>/srv/kirra-apps/kirrabackup</code>, App Store install (user choice), Integration agent tokens.</p>
 <div class=btnrow><button onclick="window.open('/gate/kirrabackup','_blank')">Open KirraBackup &amp; Sync 0.3.8 ↗</button>
 <button class=ghost onclick="openModule('store','App Store',980,680,true)">Install / refresh in App Store</button></div>
+__WIN_BACKUP_AGENT_DL__
 <iframe id=bkEmbedded title="KirraBackup & Sync 0.3.8" src="/gate/kirrabackup" style="width:100%;height:calc(100vh - 260px);min-height:640px;border:1px solid #4a3a7a;border-radius:14px;background:#170f2e;margin:10px 0"></iframe>
 </template>
 <template id=tpl-nvr><h2>📹 KirraNVR — Cameras <button class=ghost title='Help: how this works' onclick="openHelp('kirranvr')">❓</button></h2>
@@ -12886,6 +12993,7 @@ Fallback Nextcloud admin: username <b>admin</b>; its generated password is store
 
 <h3>🔌 Integration — Windows agent tokens</h3>
 <p class=muted>Connect the <b>Windows Backup agent</b> to this KirraNAS <b>without sharing an admin password</b>. Each PC gets its own scoped, revocable token (<b>admin only</b>). KirraNAS mints tokens <b>only for agents connecting to KirraNAS</b>. New tokens can be shown again here with your admin password (stored encrypted on the NAS, hash used for checking). Older hashed-only tokens cannot be shown — generate a new token to enable show.</p>
+__WIN_BACKUP_AGENT_DL__
 <p class=muted>👁️ <b>KirraWatch:</b> its Windows agent token is created <b>inside KirraWatch</b> (KirraWatch mints its own tokens) — KirraNAS does not mint KirraWatch tokens. <button type=button class=ghost onclick="openModule('store','App Store',980,680,true)">Open App Store — KirraWatch</button></p>
 <ol class=muted>
 <li>Install the Windows app on the PC.</li>
@@ -13340,12 +13448,45 @@ function focusWin(id){const w=wins[id];if(!w)return;activeWin=id;w.style.zIndex=
 document.querySelectorAll('.task').forEach(t=>t.classList.toggle('active',t.dataset.win===id));
 document.querySelectorAll('.dockbtn').forEach(t=>{const on=t.dataset.win===id;t.classList.toggle('active',on);
 if(on)t.setAttribute('aria-current','page');else t.removeAttribute('aria-current');});renderTasks();}
-function renderTasks(){const box=document.getElementById('tasks');if(!box)return;box.innerHTML='';
+function renderTasks(){const ids=Object.keys(wins);
+const clearBtn=document.getElementById('clearTabsBtn');
+if(clearBtn){clearBtn.hidden=!ids.length;clearBtn.disabled=!ids.length;}
+if(activeWin&&!wins[activeWin])activeWin=null;
+if(!activeWin)document.querySelectorAll('.dockbtn.active').forEach(t=>{
+ t.classList.remove('active');t.removeAttribute('aria-current');});
+const box=document.getElementById('tasks');if(!box)return;box.innerHTML='';
 Object.entries(wins).forEach(([id,w])=>{const b=document.createElement('button');b.className='task';b.dataset.win=id;
 const on=id===activeWin&&w.style.display!=='none';b.classList.toggle('active',on);
 b.setAttribute('aria-pressed',on?'true':'false');b.title=w.dataset.title;
 b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none'||id!==activeWin)focusWin(id);
 else{w.style.display='none';activeWin=null;renderTasks();}};box.appendChild(b);});}
+/* Clear all open tabs (Rasel, 30 Dec 2026): 🧹 in the bottom task
+   bar, shown/enabled only while windows are open. Confirm in-app
+   (kirraDialog via kirraConfirm, never the browser dialog) only
+   when more than one window would close. This closes windows/tabs
+   ONLY — each window's own close button runs, so view timers stop
+   and dialogs resolve — it never calls the jobs API, so running
+   jobs/tasks keep running on the server and stay in Tasks. */
+let clearAllBusy=false;
+async function clearAllTabs(){
+ if(clearAllBusy)return;
+ const ids=Object.keys(wins);
+ if(!ids.length){renderTasks();return;}
+ if(ids.length>1){clearAllBusy=true;
+  let ok=false;
+  try{ok=await kirraConfirm('Clear all open tabs',
+   'Close all '+ids.length+' open windows/tabs? This only closes the windows — running jobs and tasks keep running on the server and stay in Tasks (bottom-right). Anything unsaved inside a window will be lost.',
+   'Clear all',false,'🧹');}
+  finally{clearAllBusy=false;}
+  if(!ok){const vis=ids.filter(id=>wins[id]&&wins[id].style.display!=='none');
+   if(vis.length)focusWin(vis[vis.length-1]);else renderTasks();
+   return;}}
+ ids.forEach(id=>{const w=wins[id];if(!w)return;
+  const close=w.querySelector('.winbtn.close');
+  if(close)close.click();else{w.remove();delete wins[id];}});
+ if(activeWin&&!wins[activeWin])activeWin=null;
+ if(!Object.keys(wins).length)showDesktop();else renderTasks();
+}
 function syncMaxBtn(win){const b=win.querySelectorAll('.winbtn')[1];if(!b)return;const m=win.classList.contains('max');b.title=m?'Restore (floating window)':'Maximise (full right column)';b.setAttribute('aria-label',b.title);}
 function makeWin(id,title,w=860,h=600){if(wins[id]){focusWin(id);return wins[id];}
 const win=document.createElement('section');win.className='win';win.id='win-'+id;win.dataset.title=title;
@@ -15761,6 +15902,7 @@ refresh();setInterval(refresh,10000);
             "__VOLS__": vols, "__DISKS__": disks_html, "__SHARES__": shares, "__USERS__": users,
             "__INSTALLED_APPS__": installed_html, "__BUNDLES__": bundles_html, "__DEFAULT_BUNDLES__": default_bundles_html, "__OTHER_BUNDLES__": other_bundles_html, "__KIRRA_APPS__": kirra_apps, "__APPS__": apps, "__CATS__": cat_opts, "__AUDIT__": audit_html,
             "__HELP__": help_html(), "__VERSION__": e(KIRRANAS_VERSION),
+            "__WIN_BACKUP_AGENT_DL__": windows_backup_agent_html(),
             "__HISTORY__": json.dumps(list(HISTORY)), "__ACCENT__": profile()["accent"], "__DISPLAY__": e(profile()["display_name"]), "__EMAIL__": e(profile()["email"]),
             "__ACCENT_OPTS__": "".join(f'<option value="{c}"{" selected" if profile()["accent"]==c else ""}>{n}</option>' for c,n in
                 [("#e8b64c","Gold"),("#7c5cff","Purple"),("#2ec4b6","Teal"),("#ef476f","Pink"),("#4cc9f0","Blue"),("#90be6d","Green")]),
@@ -16406,6 +16548,37 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_response(200); self.send_header("Content-Type","text/plain; charset=utf-8")
             self.send_header("Content-Disposition",'attachment; filename="kirrabackup-windows-agent.ps1"')
             self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body); return
+        elif path.startswith("/download/windows-backup-agent/"):
+            # Signed-in only (auth gate above). Hosted on this NAS
+            # when present; otherwise the GitHub release asset.
+            name = path[len("/download/windows-backup-agent/"):].strip("/")
+            entry, local = windows_backup_agent_file(name)
+            if entry is None:
+                return self.send_json({"error": "unknown download"}, 404)
+            if local is None:
+                self.send_response(302)
+                self.send_header("Location",
+                                 WINDOWS_BACKUP_AGENT_RELEASE_URL + name)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers(); return
+            audit("agent_download", name)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{name}"')
+            self.send_header("X-KirraNAS-SHA256", entry["sha256"])
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(local.stat().st_size))
+            self.end_headers()
+            with local.open("rb") as fh:
+                shutil.copyfileobj(fh, self.wfile)
+            return
+        elif path == "/api/integration/windows-backup-agent":
+            return self.send_json({
+                "ok": True, "version": WINDOWS_BACKUP_AGENT_VERSION,
+                "downloads": windows_backup_agent_downloads()})
         elif path == "/manifest.json":
             return self.send_json({"name":"KirraNAS OS","short_name":"KirraNAS",
                 "start_url":"/","display":"standalone","background_color":"#17102b",

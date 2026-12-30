@@ -2,6 +2,29 @@
 
 ## Unreleased — 30 Dec 2026 (Rasel)
 
+- ⬇️ **Download Windows Backup agent 0.3.8:** Settings →
+  Integration and the KirraBackup section both show direct
+  download buttons — Setup EXE, MSI, portable EXE and BuildKit
+  ZIP — with version, size and SHA256 for each (Ashi's Final Apps
+  builds, hashed on the share, matching her `SHA256SUMS.txt`),
+  plain install → token → Connect to KirraNAS → Test steps and
+  the PowerShell `Get-FileHash` check. Signed-in
+  `/download/windows-backup-agent/<file>` serves the file from
+  this NAS (`/srv/kirra-apps/kirrabackup/data/agent-downloads/`)
+  when hosted there, otherwise redirects to the KirraBackup-Sync
+  v0.3.8 GitHub release asset; manifest JSON at
+  `/api/integration/windows-backup-agent`. No binaries in git.
+  Standard in `docs/MENU-NAVIGATION-SOP.md`;
+  `tests/test_agent_download.py`.
+- 🧹 **Clear all open tabs:** the bottom task bar gains a 🧹 icon
+  button after the open-window tabs (tooltip/aria "Clear all open
+  tabs"), visible/enabled only while windows are open. More than
+  one window asks first in the in-app dialog (never the browser
+  confirm); it closes windows/tabs only — running jobs/tasks keep
+  running and stay in Tasks — then clears the active tab/menu
+  highlight and shows the Desktop. Mobile: fixed-size button, tabs
+  keep scrolling. Standard in `docs/MENU-NAVIGATION-SOP.md`;
+  `tests/test_taskbar_clear.py`.
 - KirraBackup & Sync is now **default-installed** with KirraNAS and
   stays in the left menu (backup is a core NAS function; native
   install, incl. 32-bit; existing installs/jobs preserved;

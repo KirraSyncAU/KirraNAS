@@ -94,29 +94,41 @@ and its expanding Tasks list (its bottom job bar).
    minimises it. Tabs scroll sideways in their own strip when there
    are many — they never push the status pill off the bar. Minimised
    windows keep their tab; closed windows lose it.
-3. **Latest-task status pill, bottom-right** — always visible, shows
+3. **Clear all open tabs 🧹** — icon button after the window tab
+   strip, tooltip/aria-label "Clear all open tabs". Visible and
+   enabled only while at least one window is open (hidden/disabled
+   with none). With more than one window open it asks first with
+   the in-app dialog (kirraDialog — never the browser confirm);
+   a single window closes straight away. It closes windows/tabs
+   only, through each window's own close button: running jobs and
+   tasks are never stopped and stay in the status pill and Tasks
+   list. Afterwards no tab stays active, the left menu's active
+   highlight clears and the Desktop shows. Fixed-size button, so
+   on mobile the tabs still scroll between the KirraNAS button
+   and the status pill.
+4. **Latest-task status pill, bottom-right** — always visible, shows
    the newest task as `time · label · ✅ done` (⏳ running with %,
    ❌ error), with a ▲/▼ expand arrow and `aria-expanded`. Long
    labels ellipsise; the pill never leaves the bar.
-4. **Tasks panel** — clicking the pill expands the Tasks list above
+5. **Tasks panel** — clicking the pill expands the Tasks list above
    the task bar: **Time / Task / Status / Stage** columns, newest
    first, ✅ tick for done, ❌ for error. Clicking a row (or Enter/
    Space on it) expands its output under the row, with an "Open
    progress window" button; clicking again collapses it. The list
    keeps refreshing while a row is expanded — expanded output never
    freezes the list or itself.
-5. **Progress for running tasks** — a running task shows ⏳, its %
+6. **Progress for running tasks** — a running task shows ⏳, its %
    and a progress bar in its Tasks row and % in the pill, refreshed
    by polling; stage text says what is happening now. No silent
    long operation, ever.
-6. **Closing a window does not stop the job** — jobs run on the
+7. **Closing a window does not stop the job** — jobs run on the
    server, not in the window. Closing/minimising a progress window
    only closes the view; the job keeps running and stays visible in
    the task bar pill and Tasks list, and its progress window can be
    reopened from the expanded row. Progress windows say this in
    plain words. Concurrent jobs each get their own progress window
    and tab; one job never hijacks another's window.
-7. Mobile: same bar — KirraNAS button and pill stay put, window
+8. Mobile: same bar — KirraNAS button and pill stay put, window
    tabs scroll between them, the Tasks panel scrolls above the bar.
 
 ## Default open: full right column (Rasel, 30 Dec 2026)
@@ -224,6 +236,22 @@ section only. Implemented in the portal:
    KirraWatch is the reference; KirraNAS Integration, KirraBackup &
    Sync and KirraNVR Desktop Agent follow it. **Each app mints its own
    token** — no app mints another app's token.
+
+5b. **Windows Backup agent download (Rasel, 30 Dec 2026):** Settings →
+   Integration **and** the KirraBackup section both carry the same
+   "⬇️ Download Windows Backup agent" panel — direct buttons for
+   Setup EXE, MSI, portable EXE and BuildKit ZIP, each with
+   version, size and SHA256 shown, plain install → create token →
+   Connect to KirraNAS → Test connection steps, and the
+   `Get-FileHash` check. Buttons hit
+   `/download/windows-backup-agent/<file>` (signed-in only,
+   allow-listed names): the portal serves the file from this NAS
+   (`/srv/kirra-apps/kirrabackup/data/agent-downloads/`, or
+   `KIRRANAS_AGENT_DOWNLOADS`) when hosted there, otherwise it
+   redirects to the same-named GitHub release asset
+   (KirraBackup-Sync `v<version>`). No agent binaries are committed
+   to git; hashes in the panel are the release files' hashes, so a
+   download can always be verified before running it.
 
 6. **Collapsible tool bars:** dense toolbars (File Manager) use a slim
    show/hide bar like the bottom task button — key actions/search stay
