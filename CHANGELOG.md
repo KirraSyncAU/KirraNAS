@@ -2,19 +2,24 @@
 
 ## Unreleased — 30 Dec 2026 (Rasel)
 
-- ⬇️ **Download Windows Backup agent 0.3.8:** Settings →
-  Integration and the KirraBackup section both show direct
-  download buttons — Setup EXE, MSI, portable EXE and BuildKit
-  ZIP — with version, size and SHA256 for each (Ashi's Final Apps
-  builds, hashed on the share, matching her `SHA256SUMS.txt`),
+- ⬇️ **Download Windows Backup agent 0.3.8 — Setup EXE + MSI
+  only (Rasel, 30 Dec 2026):** Settings → Integration and the
+  KirraBackup section both show direct download buttons for the
+  Setup EXE and MSI only — no kit, portable or script download
+  anywhere in KirraNAS (server or agent; no Windows server
+  installer is offered today) — with version, size and SHA256
+  for each (Ashi's Final Apps builds, hashed on the share),
   plain install → token → Connect to KirraNAS → Test steps and
   the PowerShell `Get-FileHash` check. Signed-in
   `/download/windows-backup-agent/<file>` serves the file from
   this NAS (`/srv/kirra-apps/kirrabackup/data/agent-downloads/`)
-  when hosted there, otherwise redirects to the KirraBackup-Sync
-  v0.3.8 GitHub release asset; manifest JSON at
-  `/api/integration/windows-backup-agent`. No binaries in git.
-  Standard in `docs/MENU-NAVIGATION-SOP.md`;
+  only when its size/SHA256 match the panel (hash headers
+  `X-KirraNAS-SHA256` + `X-Checksum-Sha256`), otherwise redirects
+  to the KirraBackup-Sync v0.3.8 GitHub release asset; manifest
+  JSON at `/api/integration/windows-backup-agent`. The embedded
+  KirraBackup app carries the same EXE/MSI-only panel
+  (`apps/kirrabackup/agent_downloads.py`). No binaries in git.
+  Standard in `docs/agent-download-standard.md`;
   `tests/test_agent_download.py`.
 - 🧹 **Clear all open tabs:** the bottom task bar gains a 🧹 icon
   button after the open-window tabs (tooltip/aria "Clear all open

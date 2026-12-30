@@ -240,18 +240,19 @@ section only. Implemented in the portal:
 5b. **Windows Backup agent download (Rasel, 30 Dec 2026):** Settings →
    Integration **and** the KirraBackup section both carry the same
    "⬇️ Download Windows Backup agent" panel — direct buttons for
-   Setup EXE, MSI, portable EXE and BuildKit ZIP, each with
-   version, size and SHA256 shown, plain install → create token →
-   Connect to KirraNAS → Test connection steps, and the
-   `Get-FileHash` check. Buttons hit
-   `/download/windows-backup-agent/<file>` (signed-in only,
-   allow-listed names): the portal serves the file from this NAS
-   (`/srv/kirra-apps/kirrabackup/data/agent-downloads/`, or
-   `KIRRANAS_AGENT_DOWNLOADS`) when hosted there, otherwise it
-   redirects to the same-named GitHub release asset
-   (KirraBackup-Sync `v<version>`). No agent binaries are committed
-   to git; hashes in the panel are the release files' hashes, so a
-   download can always be verified before running it.
+   **Setup EXE and MSI only** (no kit, portable or script download
+   anywhere in KirraNAS, server or agent), each with version, size
+   and SHA256 shown, plain install → create token → Connect to
+   KirraNAS → Test connection steps, and the `Get-FileHash` check.
+   Buttons hit `/download/windows-backup-agent/<file>` (signed-in
+   only, allow-listed Setup EXE/MSI names): the portal serves the
+   file from this NAS (`/srv/kirra-apps/kirrabackup/data/agent-downloads/`,
+   or `KIRRANAS_AGENT_DOWNLOADS`) only when the placed file's size
+   and SHA256 match the panel, otherwise it redirects to the
+   same-named GitHub release asset (KirraBackup-Sync `v<version>`).
+   Download responses carry `X-KirraNAS-SHA256` and
+   `X-Checksum-Sha256`. No agent binaries are committed to git;
+   standard in `docs/agent-download-standard.md`.
 
 6. **Collapsible tool bars:** dense toolbars (File Manager) use a slim
    show/hide bar like the bottom task button — key actions/search stay

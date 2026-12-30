@@ -24,7 +24,7 @@ you pick per NAS, and explains every action in plain English.
 - **Themes** — Purple (default), White, Kirra, Midnight, Ocean, saved
 - **Usernames case-insensitive**, passwords case-sensitive and never
   stored in config (Credential Manager/DPAPI planned)
-- **EXE + MSI** build kit for Rasel's desktop (below)
+- **Setup EXE + MSI only** when built (below) — no kit/portable/script download for end users
 
 ## Honest maturity (sample)
 One-way PC→NAS sync engine is real and tested. Two-way sync, VSS locked
@@ -32,12 +32,17 @@ files, bandwidth limit, DPAPI credential store and Agent Actions
 reporting into the KirraNAS portal are planned. Unsigned installers:
 SmartScreen → More info → Run anyway, only for builds you trust.
 
-## Build it yourself (Windows desktop)
-Unzip, open `windows-installer\`, double-click **Build-All.cmd**
-(normal window, not admin). Winget auto-installs Python 3.12, Inno
-Setup 6, .NET SDK 8 and WiX 5.0.2 (pinned) if missing, then builds
-`KirraNASAgent-Setup-0.1.1.exe` + `KirraNASAgent-0.1.1.msi` in `dist\`
-with `SHA256SUMS.txt`.
+## Download (end users) — Setup EXE / MSI only
+
+No Windows installer is published yet (source-only today). When
+built, KirraNAS Agent for Windows is offered **only** as
+`KirraNASAgent-Setup-<version>.exe` and
+`KirraNASAgent-<version>.msi`, with version, size and SHA-256
+shown beside the download (standard:
+`../docs/agent-download-standard.md`). There is no kit, portable
+or script download for end users; the build scripts in
+`windows-installer/` are developer-only and are never linked as
+an end-user download.
 
 ## Run from source
 ```

@@ -7907,15 +7907,19 @@ def audit(action,detail="",source=None):
 KIRRANAS_AGENT_TYPES = {
     "kirrabackup-windows": "Windows Backup agent (KirraBackup & Sync)",
 }
-# Windows Backup agent downloads (Rasel, 30 Dec 2026): direct
-# EXE/MSI/BuildKit buttons in Settings > Integration and in the
-# KirraBackup section, version + size + SHA256 shown. Files are
-# Ashi's KirraBackup & Sync 0.3.8 Final Apps builds, hashed on the
-# share 30 Dec 2026 (match her SHA256SUMS.txt). No binaries are
-# committed to git: the portal serves a file from this NAS when the
-# admin has placed it in the agent-downloads folder (below), and
+# Windows Backup agent downloads (Rasel, 30 Dec 2026): Setup EXE
+# and MSI ONLY -- direct buttons in Settings > Integration and in
+# the KirraBackup section, version + size + SHA256 shown. No
+# BuildKit, portable, script or checksum-file download is offered
+# to end users anywhere in KirraNAS (server or agent); build
+# scripts stay in the repo for developers and are never linked as
+# a download. Files are Ashi's KirraBackup & Sync 0.3.8 Final Apps
+# builds, hashed on the share 30 Dec 2026. No binaries are
+# committed to git: the portal serves a file from this NAS only
+# when the admin has placed that exact file in the agent-downloads
+# folder (below) and its bytes match the SHA256 shown, and
 # otherwise sends the browser to the GitHub release asset of the
-# same name — upload the four files to the v0.3.8 release (or copy
+# same name -- upload the two files to the v0.3.8 release (or copy
 # them onto the NAS) and the same buttons work, hash unchanged.
 WINDOWS_BACKUP_AGENT_VERSION = "0.3.8"
 WINDOWS_BACKUP_AGENT_RELEASE_URL = (
@@ -7928,13 +7932,6 @@ WINDOWS_BACKUP_AGENT_FILES = [
     {"file": "KirraBackup-0.3.8.msi", "label": "⬇ MSI",
      "kind": "Windows installer (MSI, for managed PCs)", "size": 9596928,
      "sha256": "7e2c273bb2818991efe9be50fdd6010177199971bbc62e600c1765916a7a641f"},
-    {"file": "KirraBackup.exe", "label": "⬇ Portable EXE",
-     "kind": "Portable app, no install", "size": 9514585,
-     "sha256": "e4698f2f3ed9f5e9fdbd2eecb3c21c587f1eebb93c6f28bb5a91a28c4b7b699f"},
-    {"file": "KirraBackup-BuildKit-0.3.8.zip", "label": "⬇ BuildKit ZIP",
-     "kind": "Source + Build-All.cmd to build EXE/MSI yourself",
-     "size": 1213114,
-     "sha256": "4089072157ed4695b12d965bd1e41bf04095f050f2e96a9ec700b2f7df507920"},
 ]
 def agent_downloads_dirs():
     """Where this NAS looks for agent files to host directly.
@@ -7947,14 +7944,26 @@ def agent_downloads_dirs():
     dirs.append(APPS_DIR / "kirrabackup" / "data" / "agent-downloads")
     dirs.append(ROOT / "agent-downloads")
     return dirs
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
 def windows_backup_agent_file(name):
     """(manifest entry, local Path or None) for an allow-listed
-    download name; (None, None) for anything else — no traversal."""
+    Setup EXE/MSI name; (None, None) for anything else -- no
+    traversal, no kit/portable/script names. A placed file counts
+    as hosted only when its size and SHA256 match the manifest;
+    a same-named file with different bytes is never served under
+    the published hash (the release asset is used instead)."""
     for entry in WINDOWS_BACKUP_AGENT_FILES:
         if entry["file"] == name:
             for folder in agent_downloads_dirs():
                 local = folder / name
-                if local.is_file():
+                if (local.is_file()
+                        and local.stat().st_size == entry["size"]
+                        and _file_sha256(local) == entry["sha256"]):
                     return entry, local
             return entry, None
     return None, None
@@ -7985,7 +7994,7 @@ def windows_backup_agent_html():
         f"{WINDOWS_BACKUP_AGENT_VERSION} (KirraBackup &amp; Sync)</h4>"
         "<p class=muted>Install on each Windows PC, then connect it "
         "here with its own token — no admin password shared. "
-        "Downloads come from this NAS when the file is hosted here, "
+        "Setup EXE and MSI only. Downloads come from this NAS when the exact verified file is hosted here, "
         "otherwise from the KirraBackup &amp; Sync GitHub release. "
         "Check the hash in PowerShell: "
         "<code>Get-FileHash .\\KirraBackup-Setup-0.3.8.exe</code> — "
@@ -8473,11 +8482,12 @@ def bundle_compose(bundle_id):
         _port,_pkgs,_args=_spec
         _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
         _env=('["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch"
-              else '["KIRRABACKUP_HOME=/opt/kirrabackup-data"]' if bundle_id=="kirrabackup"
+              else '["KIRRABACKUP_HOME=/opt/kirrabackup-data","KIRRABACKUP_AGENT_DOWNLOAD_DIR=/opt/kirrabackup-data/agent-downloads"]' if bundle_id=="kirrabackup"
               else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]')
         # KirraBackup & Sync 0.3.8 embedded (30 Dec 2026): the kit
         # modules (engine/dashboard/help_images/kirrabackup_service)
-        # plus agent_tokens.py / migration.py / manifest.json ship
+        # plus agent_tokens.py / agent_downloads.py / migration.py /
+        # manifest.json ship
         # beside app.py and are all bind-mounted. Data
         # (jobs/settings/tokens) stays in ./data under
         # /srv/kirra-apps/kirrabackup, preserved across updates.
@@ -8487,6 +8497,7 @@ def bundle_compose(bundle_id):
                f'"./help_images.py:/opt/{bundle_id}/help_images.py:ro",'
                f'"./kirrabackup_service.py:/opt/{bundle_id}/kirrabackup_service.py:ro",'
                f'"./agent_tokens.py:/opt/{bundle_id}/agent_tokens.py:ro",'
+               f'"./agent_downloads.py:/opt/{bundle_id}/agent_downloads.py:ro",'
                f'"./migration.py:/opt/{bundle_id}/migration.py:ro",'
                f'"./manifest.json:/opt/{bundle_id}/manifest.json:ro",'
                '"/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"'
@@ -10098,8 +10109,8 @@ NATIVE_SPECS={
    "exec":"/usr/bin/python3 /opt/kirraencode/app.py --port 8765 --home {home}","env":{"KIRRAENCODE_HOME":"{home}"}},
  "kirrabackup":{"port":8766,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3 rclone openssh-client",
-   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || cp apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || cp apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || cp apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || cp apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
-   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{"KIRRABACKUP_HOME":"{home}"}},
+   "script":"mkdir -p /opt/kirrabackup && (cp /opt/kirranas/apps/kirrabackup/app.py /opt/kirrabackup/app.py 2>/dev/null || cp apps/kirrabackup/app.py /opt/kirrabackup/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/kirrabackup/main/app.py -o /opt/kirrabackup/app.py) && (cp /opt/kirranas/apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || cp apps/kirrabackup/agent_tokens.py /opt/kirrabackup/agent_tokens.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/agent_downloads.py /opt/kirrabackup/agent_downloads.py 2>/dev/null || cp apps/kirrabackup/agent_downloads.py /opt/kirrabackup/agent_downloads.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || cp apps/kirrabackup/migration.py /opt/kirrabackup/migration.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || cp apps/kirrabackup/engine.py /opt/kirrabackup/engine.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || cp apps/kirrabackup/dashboard.py /opt/kirrabackup/dashboard.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || cp apps/kirrabackup/help_images.py /opt/kirrabackup/help_images.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || cp apps/kirrabackup/kirrabackup_service.py /opt/kirrabackup/kirrabackup_service.py 2>/dev/null || true) && (cp /opt/kirranas/apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || cp apps/kirrabackup/manifest.json /opt/kirrabackup/manifest.json 2>/dev/null || true)",
+   "exec":"/usr/bin/python3 /opt/kirrabackup/app.py --config {home}/config.json --port 8766","env":{"KIRRABACKUP_HOME":"{home}","KIRRABACKUP_AGENT_DOWNLOAD_DIR":"{home}/agent-downloads"}},
  "kirrawatch":{"port":8767,"arches":{"x86_64":"amd64","aarch64":"arm64","i386":"386","i686":"386","armv7l":"armv7"},
    "apt":"ca-certificates curl python3",
    "script":"mkdir -p /opt/kirrawatch && (cp /opt/kirranas/apps/kirrawatch/app.py /opt/kirrawatch/app.py 2>/dev/null || cp apps/kirrawatch/app.py /opt/kirrawatch/app.py || curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraWatch/main/app.py -o /opt/kirrawatch/app.py)",
@@ -10406,7 +10417,7 @@ def install_bundle(bundle_id, job_id=None, mode="docker"):
         if bundle_id=="kirrabackup":
             # 0.3.8 kit modules mounted by the compose file; data/ (jobs,
             # settings, agent tokens) is never touched here.
-            for _extra_file in ("engine.py","dashboard.py","help_images.py","kirrabackup_service.py","agent_tokens.py","migration.py","manifest.json"):
+            for _extra_file in ("engine.py","dashboard.py","help_images.py","kirrabackup_service.py","agent_tokens.py","agent_downloads.py","migration.py","manifest.json"):
                 _src_file=EMBEDDED_APPS_DIR/bundle_id/_extra_file
                 if _src_file.exists() and _src_file.resolve() != (folder/_extra_file).resolve():
                     shutil.copy2(_src_file,folder/_extra_file)
@@ -11468,26 +11479,6 @@ def backup_e8_checklist(jobs):
       "offsite_cloud": any(":" in str(j.get("dest","")) and not str(j.get("dest","")).startswith("/") for j in jobs),
       "restore_tested": any(j.get("last_verify_ok") for j in jobs),
       "guidance":"Essential Eight (regular backups): back up important data/settings regularly, keep versioned + offline/immutable copies ransomware cannot reach, and test restores. 3-2-1: 3 copies, 2 media, 1 off-site."}
-def windows_agent_script(nas="kirranas",share="backups",source=r"C:\Users\%USERNAME%\Documents",time="02:00"):
-    nas=re.sub(r"[^A-Za-z0-9._-]","",nas) or "kirranas"; share=re.sub(r"[^A-Za-z0-9._-]","",share) or "backups"
-    if not re.match(r"^\d{2}:\d{2}$",time): time="02:00"
-    return f"""# KirraBackup Windows Agent (rclone) - generated by KirraNAS
-# Installs rclone, creates an SMB remote to KirraNAS, syncs with versions,
-# and registers a daily Scheduled Task. Run in PowerShell as your user.
-$ErrorActionPreference='Stop'
-winget install --id Rclone.Rclone -e --accept-source-agreements --accept-package-agreements
-$cred=Get-Credential -Message 'KirraNAS username/password for \\{nas}\\{share}'
-$pass=rclone obscure $cred.GetNetworkCredential().Password
-rclone config create kirranas smb host={nas} user=$cred.UserName pass=$pass
-$src='{source}'; $dst='kirranas:{share}/%COMPUTERNAME%'
-$stamp=Get-Date -Format yyyy-MM-dd
-rclone copy $src $dst --backup-dir "$dst/.kirra-versions/$stamp" --transfers 4 --checkers 8 --log-file "$env:USERPROFILE\kirrabackup.log" --log-level INFO
-# Mount option (needs WinFsp): rclone mount kirranas:{share} K: --vfs-cache-mode writes
-$action=New-ScheduledTaskAction -Execute 'rclone' -Argument "copy `"$src`" $dst --backup-dir $dst/.kirra-versions/{{{{date}}}} --transfers 4"
-$trigger=New-ScheduledTaskTrigger -Daily -At {time}
-Register-ScheduledTask -TaskName 'KirraBackup' -Action $action -Trigger $trigger -Description 'KirraBackup & Sync (rclone) to KirraNAS' -Force
-Write-Host 'KirraBackup agent installed. Daily at {time}. Log: kirrabackup.log'
-"""
 def backup_jobs_action(form, role="admin"):
     cfg=config(); jobs=cfg.setdefault("backup_jobs",[])
     act=form.get("action",["list"])[0]
@@ -13947,8 +13938,7 @@ if(q('#bkJobs')){const ENG={'rclone-versioned':['☁️','rclone versioned','Clo
  q('#bkE8').innerHTML=`<div class=vcard><div class=donutwrap>${donutSvg(Math.round(done/items.length*100),'E8 ready',1)}<div style="flex:1"><b>🛡️ Essential Eight backup</b><div class=legend>${items.map(x=>`${x[1]?'🟢':'🔴'} ${x[0]}`).join('<br>')}</div><div class=capbar><div class="seg used" style="width:${done/items.length*100}%">${done}/${items.length}</div><div class="seg free" style="flex:1"></div></div><div class=muted>3-2-1: 3 copies · 2 media · 1 off-site. Keep an offline/immutable copy ransomware cannot reach.</div></div></div></div>`;};
  window.bkJobAct=async(a,n)=>{const r=await post('/api/backup/jobs',{action:a,name:n});toast(r.message||r.error||'');loadJobs();};
  q('#bkJobAdd').onclick=async()=>{const r=await post('/api/backup/jobs',{action:'add',name:q('#bkJobName').value,source:q('#bkJobSrc').value,dest:q('#bkJobDst').value,engine:q('#bkJobEngine').value,encryption:q('#bkJobEnc').checked?'1':'0',retention_days:q('#bkJobRet').value,schedule:q('#bkJobSched').value});toast(r.message||r.error||'');loadJobs();};
- const updDl=()=>{q('#bkWinDl').href='/api/backup/windows-agent.ps1?share='+encodeURIComponent(q('#bkWinShare').value)+'&time='+encodeURIComponent(q('#bkWinTime').value);};
- q('#bkWinShare').oninput=updDl;q('#bkWinTime').oninput=updDl;updDl();loadJobs();}
+ loadJobs();}
 if(q('#customAppForm'))q('#customAppForm').onsubmit=e=>{e.preventDefault();post('/api/apps/custom',Object.fromEntries(new FormData(e.target)));};
 if(q('#fmList'))initFiles(root);
 if(q('#shellOut'))initShell(root);
@@ -16541,13 +16531,6 @@ management, and NAS mounts are not visible to those users.</p>
         elif path == "/api/backup/browse":
             from urllib.parse import parse_qs as _pq
             return self.send_json(backup_browse(_pq(urlparse(self.path).query).get("path",[""])[0]))
-        elif path == "/api/backup/windows-agent.ps1":
-            from urllib.parse import parse_qs as _pq
-            q=_pq(urlparse(self.path).query)
-            body=windows_agent_script(socket.gethostname(),q.get("share",["backups"])[0],time=q.get("time",["02:00"])[0]).encode()
-            self.send_response(200); self.send_header("Content-Type","text/plain; charset=utf-8")
-            self.send_header("Content-Disposition",'attachment; filename="kirrabackup-windows-agent.ps1"')
-            self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body); return
         elif path.startswith("/download/windows-backup-agent/"):
             # Signed-in only (auth gate above). Hosted on this NAS
             # when present; otherwise the GitHub release asset.
@@ -16569,6 +16552,7 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_header("Content-Disposition",
                              f'attachment; filename="{name}"')
             self.send_header("X-KirraNAS-SHA256", entry["sha256"])
+            self.send_header("X-Checksum-Sha256", entry["sha256"])
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(local.stat().st_size))
             self.end_headers()

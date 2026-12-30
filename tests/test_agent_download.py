@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Windows Backup agent downloads (Rasel, 30 Dec 2026).
 
-Direct EXE/MSI/BuildKit buttons in Settings > Integration and the
+Direct Setup EXE + MSI only buttons (no kit/portable/script) in Settings > Integration and the
 KirraBackup section, version + size + SHA256 shown. Hashes are
 Ashi's KirraBackup & Sync 0.3.8 Final Apps builds, hashed on the
 share 30 Dec 2026 (match her SHA256SUMS.txt). No binaries in git:
@@ -29,12 +29,6 @@ EXPECTED = {
     "KirraBackup-0.3.8.msi":
         ("7e2c273bb2818991efe9be50fdd6010177199971bbc62e600c1765916a7a641f",
          9596928),
-    "KirraBackup.exe":
-        ("e4698f2f3ed9f5e9fdbd2eecb3c21c587f1eebb93c6f28bb5a91a28c4b7b699f",
-         9514585),
-    "KirraBackup-BuildKit-0.3.8.zip":
-        ("4089072157ed4695b12d965bd1e41bf04095f050f2e96a9ec700b2f7df507920",
-         1213114),
 }
 
 
@@ -69,8 +63,8 @@ class TestAgentDownload(unittest.TestCase):
             self.assertIn(f"href='/download/windows-backup-agent/{name}'",
                           self.html)
             self.assertIn(sha, self.html)
-        for need in ("⬇ Setup EXE", "⬇ MSI", "⬇ Portable EXE",
-                     "⬇ BuildKit ZIP", "Get-FileHash",
+        for need in ("⬇ Setup EXE", "⬇ MSI", "Setup EXE and MSI only",
+                     "Get-FileHash",
                      "Connect to KirraNAS", "Test connection",
                      "SmartScreen"):
             self.assertIn(need, self.html)
@@ -78,7 +72,9 @@ class TestAgentDownload(unittest.TestCase):
 
     def test_allowlist_no_traversal(self):
         for bad in ("../app.py", "..%2fapp.py", "config.json",
-                    "KirraBackup-Setup-0.3.8.exe/../x", ""):
+                    "KirraBackup-Setup-0.3.8.exe/../x", "",
+                    "KirraBackup.exe", "KirraBackup-BuildKit-0.3.8.zip",
+                    "SHA256SUMS.txt", "kirrabackup-windows-agent.ps1"):
             entry, local = app.windows_backup_agent_file(bad)
             self.assertIsNone(entry, bad)
             self.assertIsNone(local, bad)
@@ -86,12 +82,16 @@ class TestAgentDownload(unittest.TestCase):
     def test_hosted_on_nas_when_present(self):
         with tempfile.TemporaryDirectory() as td:
             payload = b"fake-agent-bytes-for-test-only"
-            (pathlib.Path(td) / "KirraBackup.exe").write_bytes(payload)
+            (pathlib.Path(td) / "KirraBackup-0.3.8.msi").write_bytes(payload)
+            entry0 = app.WINDOWS_BACKUP_AGENT_FILES[1]
+            old_entry = (entry0["size"], entry0["sha256"])
+            entry0["size"] = len(payload)
+            entry0["sha256"] = hashlib.sha256(payload).hexdigest()
             old = os.environ.get("KIRRANAS_AGENT_DOWNLOADS")
             os.environ["KIRRANAS_AGENT_DOWNLOADS"] = td
             try:
                 entry, local = app.windows_backup_agent_file(
-                    "KirraBackup.exe")
+                    "KirraBackup-0.3.8.msi")
                 self.assertIsNotNone(entry)
                 self.assertEqual(local.read_bytes(), payload)
                 self.assertEqual(
@@ -99,10 +99,17 @@ class TestAgentDownload(unittest.TestCase):
                     hashlib.sha256(payload).hexdigest())
                 dl = {d["file"]: d
                       for d in app.windows_backup_agent_downloads()}
-                self.assertTrue(dl["KirraBackup.exe"]["hosted_on_nas"])
+                self.assertTrue(dl["KirraBackup-0.3.8.msi"]["hosted_on_nas"])
                 self.assertIn("hosted on this NAS",
                               app.windows_backup_agent_html())
+                # Same name, wrong bytes: never hosted/served.
+                (pathlib.Path(td) / "KirraBackup-0.3.8.msi").write_bytes(
+                    b"x" * len(payload))
+                _e, local2 = app.windows_backup_agent_file(
+                    "KirraBackup-0.3.8.msi")
+                self.assertIsNone(local2)
             finally:
+                entry0["size"], entry0["sha256"] = old_entry
                 if old is None:
                     os.environ.pop("KIRRANAS_AGENT_DOWNLOADS", None)
                 else:
@@ -111,7 +118,7 @@ class TestAgentDownload(unittest.TestCase):
     def test_route_serves_local_else_release_redirect(self):
         for need in ('path.startswith("/download/windows-backup-agent/")',
                      "WINDOWS_BACKUP_AGENT_RELEASE_URL + name",
-                     '"X-KirraNAS-SHA256"',
+                     '"X-KirraNAS-SHA256"', '"X-Checksum-Sha256"',
                      '"/api/integration/windows-backup-agent"',
                      "unknown download"):
             self.assertIn(need, self.src)
@@ -131,6 +138,20 @@ class TestAgentDownload(unittest.TestCase):
         self.assertIn("Windows Backup agent download", sop)
         changelog = (ROOT / "CHANGELOG.md").read_text()
         self.assertIn("Download Windows Backup agent", changelog)
+        for rel in ("demo/index.html", "docs/demo/index.html"):
+            demo = (ROOT / rel).read_text()
+            self.assertNotIn("BuildKit ZIP", demo, rel)
+            self.assertNotIn("Portable EXE", demo, rel)
+        std = (ROOT / "docs/agent-download-standard.md").read_text()
+        self.assertIn("Setup EXE and MSI only", std)
+        self.assertIn("No BuildKit", std)
+        # Embedded KirraBackup panel is the same EXE/MSI-only code.
+        emb = (ROOT / "apps/kirrabackup/agent_downloads.py").read_text()
+        self.assertIn("KirraBackup-Setup-0.3.8.exe", emb)
+        self.assertNotIn("KirraBackup-BuildKit", emb)
+        dash = (ROOT / "apps/kirrabackup/dashboard.py").read_text()
+        self.assertNotIn("windows-agent.ps1", dash)
+        self.assertNotIn("/api/backup/windows-agent.ps1", self.src)
 
 
 if __name__ == "__main__":

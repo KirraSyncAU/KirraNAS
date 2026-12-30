@@ -179,11 +179,9 @@ details{margin:6px 0}summary{cursor:pointer}
 <div id="umsg" class="muted"></div>
 </div></section>
 <section class="panel" data-tab="cloud" data-sub="Windows agent"><div class="card">
-<h3>Windows agent (rclone .ps1) — for a PC <u>without</u> this app</h3>
-<p class="muted"><b>What is this for?</b> This is Arizrah's original KirraNAS Windows agent script, kept for another Windows PC that does <b>not</b> have KirraBackup &amp; Sync installed: download the .ps1, run it once as Administrator, and that PC gets rclone installed, a versioned backup of Documents to the NAS share below, and a daily Scheduled Task (optional drive K: mount with WinFsp). <b>If KirraBackup &amp; Sync is already installed on a PC, you do not need this script</b> — this app replaces it, with dashboard, schedules, progress bar and shell log. Use the .ps1 only for a quick agent on a PC without the app, or from the KirraNAS portal.</p>
-<label>NAS share name<input id="agentshare" value="backups" oninput="agentLink()"></label>
-<label>Daily time<input id="agenttime" type="time" value="02:00" oninput="agentLink()"></label>
-<p><a id="agentdl" href="/api/windows-agent.ps1?share=backups&amp;time=02:00" download="KirraNAS-Windows-Agent.ps1"><button type="button">⬇ Download Windows agent (.ps1)</button></a></p>
+<h3>Windows agent — Setup EXE / MSI only</h3>
+<p class="muted">Install KirraBackup &amp; Sync on each Windows PC from the <b>Setup EXE</b> (recommended) or <b>MSI</b> — those are the only Windows downloads offered. No kit, portable or script download.</p>
+<p><button type="button" onclick="showTab('integrations','Agent download')">⬇ Download Windows agent — Setup EXE / MSI</button> (version, size, SHA-256 and steps).</p>
 </div></section>
 <section class="panel" data-tab="cloud" data-sub="Sync job"><div class="card">
 <h3>Sync job</h3>
@@ -223,6 +221,19 @@ details{margin:6px 0}summary{cursor:pointer}
 <button onclick="agentToken(true)">Generate NEW token</button>
 <button onclick="copyToken()">📋 Copy</button><button onclick="hideToken()">Hide</button>
 <div id="tokenbox" class="muted"></div></div></section>
+<section class="panel" data-tab="integrations" data-sub="Agent download"><div class="card">
+<h2>⬇ Download the Windows agent — Setup EXE / MSI only (v0.3.8)</h2>
+<p class="muted">Setup EXE and MSI only — no kit, portable or script download for end users. Version, size and SHA-256 are shown for each file; a file downloads from this server only when the exact verified file is hosted here, otherwise take the same Setup EXE/MSI from the GitHub release.</p>
+<div id="agentdownloads"><p class="muted">Checking this server for built agent files…</p></div>
+<p class="muted"><a href="https://github.com/KirraSyncAU/KirraBackup-Sync/releases" target="_blank" rel="noopener">GitHub releases (Setup EXE / MSI)</a> · <a href="https://github.com/KirraSyncAU/KirraBackup-Sync/blob/main/docs/INSTALLATION.md" target="_blank" rel="noopener">Installation guide</a></p>
+<ol>
+<li>Download the Setup EXE (recommended) or MSI above.</li>
+<li>Verify the SHA-256 shown for the file before running it (PowerShell: <code>Get-FileHash .\KirraBackup-Setup-0.3.8.exe</code>).</li>
+<li>Install as admin — Setup EXE or MSI, same app (unsigned: SmartScreen → More info → Run anyway, only when the SHA-256 matches). Silent service + tray start; dashboard at http://127.0.0.1:8766/; closing the browser never stops backups.</li>
+<li>Connect with the Agent URL + <b>existing</b> agent token from Integrations → ⭐ Main settings — do not generate a new token for another agent.</li>
+<li>Add a job, Dry-run first, then Run now; confirm progress + Agent Actions entry.</li>
+</ol>
+</div></section>
 <section class="panel" data-tab="integrations" data-sub="KirraNAS servers"><div class="card"><h2>KirraNAS servers</h2>
 <p class="muted">Multiple KirraNAS, each with its own secret key. 🔌 Test before connecting; status light 🟢 connected / 🟡 testing / 🔴 failed / ⚪ disconnected — same as App Store.</p>
 <div id="intservers"></div><button onclick="showTab('servers','Add KirraNAS')">＋ Add KirraNAS</button></div></section>
@@ -290,11 +301,8 @@ details{margin:6px 0}summary{cursor:pointer}
 <li>Backups never wait on reporting — if a KirraNAS is offline, the backup still runs and the failure is logged.</li>
 </ul>
 </div></section>
-<section class="panel" data-tab="help" data-sub="Windows agent (.ps1)"><div class="card"><h2>Windows agent (rclone .ps1) — what is it for?</h2>
-<img class="helpimg" src="__HELP_IMG_AGENT__" alt="Windows agent download panel screenshot (sample data)">
-<p class="muted">Screenshot: Cloud &amp; Shares → Windows agent (sample data).</p>
-<p>This is Arizrah's original KirraNAS Windows agent script, kept for <b>another Windows PC without KirraBackup &amp; Sync installed</b>: run the downloaded .ps1 once as Administrator → rclone installs, Documents backs up versioned to the NAS share, daily Scheduled Task is created (optional K: drive mount with WinFsp).</p>
-<p><b>Already have this app on the PC? You do not need the .ps1</b> — KirraBackup &amp; Sync replaces it with dashboard, multiple destinations, schedules, progress bar and shell log. The .ps1 remains useful from the KirraNAS portal for a quick agent on a new PC.</p>
+<section class="panel" data-tab="help" data-sub="Windows agent"><div class="card"><h2>Windows agent — Setup EXE / MSI only</h2>
+<p>Install KirraBackup &amp; Sync on each Windows PC from the <b>Setup EXE</b> (recommended) or <b>MSI</b> in Integrations → Agent download, verify the SHA-256 shown, then connect with the Agent URL + existing agent token. No kit, portable or script download is offered.</p>
 </div></section>
 <section class="panel" data-tab="help" data-sub="Troubleshooting"><div class="card"><h2>Troubleshooting (plain English)</h2>
 <ul>
@@ -767,7 +775,7 @@ function renderActionGraph(s){const el=$('actiongraph');if(!el)return;
  <div class="muted">Success ${Math.round(done/total*100)}% of logged actions</div></div></div></div>
  <div class="card"><h3>Actions — last 7 days</h3><div class="daybars">${days.map(([d,n])=>`<div class="daybar"><b>${n}</b><i style="height:${Math.max(3,n/maxDay*90)}px"></i>${d}</div>`).join('')}</div></div>
  <div class="card"><h3>Jobs — last progress</h3>${jobBars}</div></div>`}
-function agentLink(){$('agentdl').href='/api/windows-agent.ps1?share='+encodeURIComponent($('agentshare').value||'backups')+'&time='+encodeURIComponent($('agenttime').value||'02:00')}
+async function loadAgentDownloads(){const el=$('agentdownloads');if(!el)return;try{const r=await fetch('/api/agent-downloads');const d=await r.json();let h='<table><tr><th>File</th><th>Version</th><th>Size</th><th>SHA-256</th><th>Download</th></tr>';for(const f of (d.files||[])){h+='<tr><td><b>'+esc(f.name)+'</b><br><span class="muted">'+esc(f.label)+' — '+esc(f.note)+'</span></td><td>'+esc(f.version)+'</td><td><small>'+(f.sha256?esc(f.sha256):'not hosted on this server yet — take the same Setup EXE/MSI from the GitHub release')+'</small></td><td>'+(f.available&&f.download_url?'<a href="'+esc(f.download_url)+'"><button type="button">⬇ Download</button></a>':'<span class="muted">not hosted here yet</span>')+'</td></tr>'}h+='</table><p class="muted">'+esc(d.note||'')+'</p>';el.innerHTML=h}catch(e){el.innerHTML='<p class="muted">Could not check this server for agent files — use the GitHub releases link below.</p>'}}
 async function toggleJob(kind,id){await api('/api/toggle',{kind,id});refresh()}
 function delJob(kind,id){kwConfirm('Remove?','Remove this '+(kind==='pair'?'sync pair':'backup job')+'? No files are deleted.',async v=>{if(v){await api('/api/delete-job',{kind,id});refresh()}})}
 async function addJob(){const mode=$('jmode').value;
@@ -942,5 +950,5 @@ remoteForm();bsForm();renderRcloneOpts();loadRemotes();
  const tab=TABS.some(t=>t[0]===parts[0])?parts[0]:'overview';
  showTab(tab,parts[1]||undefined);
  if(parts[2]==='shell'&&parts[3]){shellJobId=parts[3];shellName='job'}})();
-refresh();setInterval(refresh,1000);
+refresh();loadAgentDownloads();setInterval(refresh,1000);
 </script></body></html>"""

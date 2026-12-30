@@ -9,6 +9,7 @@ apps/kirrabackup/*
 !apps/kirrabackup/help_images.py
 !apps/kirrabackup/kirrabackup_service.py
 !apps/kirrabackup/agent_tokens.py
+!apps/kirrabackup/agent_downloads.py
 !apps/kirrabackup/migration.py
 !apps/kirrabackup/manifest.json
 __pycache__/

@@ -390,8 +390,10 @@ class KirraBackupTests(unittest.TestCase):
         job={"name":"x","source":"/srv/a","dest":"gdrive:B","engine":"rclone-versioned","retention_days":30,"encryption":"1"}
         self.assertIn("crypt",app.backup_job_validate(job))
     def test_windows_agent_and_e8(self):
-        ps=app.windows_agent_script("muse-vm","backups")
-        self.assertIn("Register-ScheduledTask",ps); self.assertIn("rclone copy",ps)
+        # Setup EXE + MSI only (Rasel 30 Dec): no script download.
+        self.assertFalse(hasattr(app,"windows_agent_script"))
+        self.assertEqual([d["file"] for d in app.windows_backup_agent_downloads()],
+                         ["KirraBackup-Setup-0.3.8.exe","KirraBackup-0.3.8.msi"])
         e8=app.backup_e8_checklist([{"schedule":"0 2 * * *","engine":"duplicati","dest":"gdrive:B","last_verify_ok":True}])
         self.assertTrue(all(e8[k] for k in ("regular_backups","scheduled","versioned_or_encrypted","offsite_cloud","restore_tested")))
 

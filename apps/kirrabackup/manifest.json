@@ -23,6 +23,7 @@
       "help_images.py",
       "kirrabackup_service.py",
       "agent_tokens.py",
+      "agent_downloads.py",
       "migration.py",
       "manifest.json"
     ],
