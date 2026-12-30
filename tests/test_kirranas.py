@@ -3252,17 +3252,36 @@ class MenuNavigationSopTests(unittest.TestCase):
             self.assertIn(need, self.src)
 
     def test_backup_whole_structure_others_no_top_tabs(self):
-        # Backup keeps whole KirraBackup & Sync structure incl. tabs;
-        # every other module has sections only, no in-window top tabs.
+        # Backup keeps whole KirraBackup & Sync structure inside its
+        # own app; portal adds NO duplicate tabs/submenu around it
+        # (Rasel CT104 screenshot 30 Dec: duplicate tabs, submenu
+        # overlap, gate card offset/clipped, overlay bleed).
         for need in ('const MODULE_SHELLS={', 'function wrapAppShell(id,title,body)',
                      "wrapAppShell(id,title,body);wireForms(body)",
-                     "'Cloud & Shares'", "'KirraNAS Servers'",
-                     '⭐ KirraBackup & Sync — main settings',
                      'if(sh.tabs){', 'app-jobbar',
-                     'closing this window does not stop a job'):
+                     'closing this window does not stop a job',
+                     "src=\"/gate/kirrabackup?go=sso\"",
+                     '#win-backup .app-content{display:flex',
+                     '.win{position:fixed;z-index:300;background:#180e34;',
+                     "if(!sh.sections.length)sub.style.display='none';"):
             self.assertIn(need, self.src)
-        # only backup defines tabs
-        self.assertEqual(self.src.count("tabs:[['Overview'"), 1)
+        # no portal tabs duplicate Backup's own tabs
+        self.assertEqual(self.src.count("tabs:[['Overview'"), 0)
+
+    def test_kirrabackup_real_oidc_sso(self):
+        # Continue with KirraNAS = real OIDC SSO for KirraBackup
+        # (gate must never say Backup does not support SSO).
+        self.assertIn('"kirrabackup":"/oidc/login"', self.src)
+        self.assertIn('"kirrabackup":"/oidc/callback"', self.src)
+        self.assertIn('KIRRABACKUP_OIDC_ISSUER', self.src)
+        self.assertIn('8478/oidc/callback', self.src)
+        bk=(Path(__file__).resolve().parent.parent
+            / "apps" / "kirrabackup" / "app.py").read_text()
+        for need in ('def oidc_cfg()', 'def oidc_exchange(',
+                     '"/oidc/login"', '"/oidc/callback"',
+                     'Continue with ', 'via"] = "kirranas"',
+                     'record_sso_user(user, groups)'):
+            self.assertIn(need, bk)
         for need in ('id=dock', 'id=taskbar', 'id=kirraDock', 'function makeWin'):
             self.assertIn(need, self.src)
 
@@ -3481,8 +3500,8 @@ class IntegrationRevealSettingsTests(unittest.TestCase):
                      "integrationSettingsHtml", "Receiver / service",
                      "fmToolsToggle", "kirra-fm-tools", "aria-expanded",
                      "🧰 File tools", "deleteShare", "✏️ Edit",
-                     "🗑️ Delete", "folder and its files are NOT deleted","replaces the old KirraNAS backup section entirely","/gate/kirrabackup","/kirrabackup-icon.png",
-                     "Duplicati/UrBackup, Essential Eight",
+                     "🗑️ Delete", "folder and its files are NOT deleted","/gate/kirrabackup","/kirrabackup-icon.png",
+                     
                      "Installing another agent?",
                      "Admin password to reveal token",
                      "Show existing agent token", "Copy token",

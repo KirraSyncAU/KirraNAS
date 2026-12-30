@@ -12,9 +12,11 @@ wrapper around them (Rasel, 30 Dec 2026):
   /srv/kirra-apps/kirrabackup (config.json in the data dir; the kit
   Store's KIRRABACKUP_HOME is that same dir).
 - Binds 0.0.0.0:<port> plain HTTP on the LAN only, behind the
-  KirraNAS Gatekeeper HTTPS front door on 8478 (Continue with
-  KirraNAS SSO is portal-side). Never port-forward the plain HTTP
-  port; use the KirraNAS HTTPS gate.
+  KirraNAS Gatekeeper HTTPS front door on 8478. Continue with
+  KirraNAS is real OIDC SSO (/oidc/login -> KirraNAS authorize ->
+  /oidc/callback, env provisioned by KirraNAS on install); first
+  SSO sign-in lands straight in the dashboard. Never port-forward
+  the plain HTTP port; use the KirraNAS HTTPS gate.
 - First-run wizard + this app's own login (username
   case-insensitive, password case-sensitive, session cookie
   kirrabackup_session) gate the kit dashboard when an own login is
@@ -34,7 +36,7 @@ rclone engine credited upstream.
 
 Usage: python3 app.py [--config config.json] [--port 8766] [--demo]
 """
-import argparse, hashlib, hmac, json, os, re, secrets, sys, threading, time
+import argparse, hashlib, hmac, json, os, re, secrets, ssl, sys, threading, time, urllib.parse, urllib.request
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -384,6 +386,53 @@ def session_user(cookie_header):
     return sess
 
 
+# ---------- KirraNAS OIDC SSO ----------
+# Continue with KirraNAS (Gatekeeper) lands straight in the
+# dashboard (Rasel 30 Dec 2026: gate wrongly said Backup does not
+# support SSO). KirraNAS provisions OIDC env on Docker + native
+# install; standalone installs without it keep own login/setup.
+_OIDC_STATES = {}
+
+def oidc_cfg():
+    return {"issuer": os.environ.get("KIRRABACKUP_OIDC_ISSUER", "").rstrip("/"),
+            "client_id": os.environ.get("KIRRABACKUP_OIDC_CLIENT_ID",
+                                        "kirranas-kirrabackup"),
+            "client_secret": os.environ.get(
+                "KIRRABACKUP_OIDC_CLIENT_SECRET", ""),
+            "ca_file": os.environ.get("KIRRABACKUP_OIDC_CA_FILE", ""),
+            "redirect_uri": os.environ.get(
+                "KIRRABACKUP_OIDC_REDIRECT_URI", "")}
+
+def oidc_exchange(cfg, code, redirect_uri):
+    ca = cfg.get("ca_file") or ""
+    if ca and not Path(ca).exists():
+        for cand in ("/opt/kirranas/ca.pem", "/kirranas-ca.pem"):
+            if Path(cand).exists():
+                ca = cand; break
+    ctx = (ssl.create_default_context(cafile=ca)
+           if ca and Path(ca).exists() else None)
+    data = urllib.parse.urlencode(
+        {"grant_type": "authorization_code", "code": code,
+         "redirect_uri": redirect_uri, "client_id": cfg["client_id"],
+         "client_secret": cfg.get("client_secret", "")}).encode()
+    req = urllib.request.Request(
+        cfg["issuer"] + "/oidc/token", data=data,
+        headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        tok = json.loads(r.read())
+    req = urllib.request.Request(
+        cfg["issuer"] + "/oidc/userinfo",
+        headers={"Authorization": "Bearer " + tok["access_token"]})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        return json.loads(r.read())
+
+def oidc_authorize_url(cfg, redirect_uri, state):
+    return (cfg["issuer"] + "/oidc/authorize?response_type=code"
+            f"&client_id={urllib.parse.quote(cfg['client_id'])}"
+            "&scope=openid%20profile"
+            f"&redirect_uri={urllib.parse.quote(redirect_uri, safe='')}"
+            f"&state={state}")
+
 # ---------- user source labelling standard ----------
 # Rasel 30 Dec 2026, all Kirra apps: every user row says where the
 # account lives — "kirranas-sso" (KirraNAS SSO via the Gatekeeper:
@@ -625,7 +674,11 @@ async function skip(){const r=await(await fetch('/api/setup',{method:'POST',head
                             json.dumps(sorted(_COMMON_PASSWORDS)))
     else:
         title = "KirraBackup &amp; Sync — sign in"
-        body = """<p>Sign in with this app's own login, or go back to KirraNAS
+        _sso_btn = ('<p><a href="/oidc/login"><button type=button '
+                    'style="width:92%;font-size:16px">Continue with '
+                    'KirraNAS (SSO)</button></a></p>'
+                    if oidc_cfg()["issuer"] else "")
+        body = _sso_btn + """<p>Sign in with this app's own login, or go back to KirraNAS
 and choose <b>Continue with KirraNAS</b> at the Gatekeeper.</p>
 <form id=f><input name=username placeholder="Username" required>
 <input name=password type=password placeholder="Password" required>
@@ -726,8 +779,12 @@ class Handler(BaseHTTPRequestHandler):
     def _gate(self, path):
         """True when the request may proceed to the kit dashboard."""
         if path in ("/api/status", "/health", "/setup", "/login",
-                    "/api/setup", "/api/login", "/api/logout"):
+                    "/api/setup", "/api/login", "/api/logout",
+                    "/oidc/login", "/oidc/callback"):
             return True
+        _sess = session_user(self.headers.get("Cookie", ""))
+        if _sess and _sess.get("via") == "kirranas":
+            return True  # SSO: straight in, no own setup/login
         if not setup_done() and not DEMO:
             if path == "/":
                 self._send(200, _auth_page("setup"))
@@ -753,7 +810,68 @@ class Handler(BaseHTTPRequestHandler):
                 if record_sso_user(user, groups) and not DEMO:
                     save_config()
 
+    def _public_base(self):
+        cfg = oidc_cfg()
+        if cfg["redirect_uri"]:
+            return cfg["redirect_uri"].rsplit("/oidc/callback", 1)[0]
+        proto = self.headers.get("X-Forwarded-Proto", "http").split(",")[0].strip()
+        host = (self.headers.get("X-Forwarded-Host")
+                or self.headers.get("Host", "localhost"))
+        return f"{proto}://{host}"
+
+    def _oidc_login(self):
+        cfg = oidc_cfg()
+        if not cfg["issuer"]:
+            self._send(302, b"", extra_headers={"Location": "/login"})
+            return True
+        state = secrets.token_urlsafe(16)
+        _OIDC_STATES[state] = time.time()
+        redirect_uri = cfg["redirect_uri"] or self._public_base() + "/oidc/callback"
+        self._send(302, b"", extra_headers={
+            "Location": oidc_authorize_url(cfg, redirect_uri, state)})
+        return True
+
+    def _oidc_callback(self):
+        cfg = oidc_cfg()
+        qs = urllib.parse.parse_qs(urlparse(self.path).query)
+        code = qs.get("code", [""])[0]
+        state = qs.get("state", [""])[0]
+        if (not cfg["issuer"] or not code
+                or _OIDC_STATES.pop(state, None) is None):
+            self._send(200, _auth_page("login"))
+            return True
+        redirect_uri = cfg["redirect_uri"] or self._public_base() + "/oidc/callback"
+        try:
+            info = oidc_exchange(cfg, code, redirect_uri)
+        except Exception as e:
+            print(f"KirraBackup OIDC exchange failed: "
+                  f"{type(e).__name__}: {e}", flush=True)
+            self._send(200, _auth_page("login"))
+            return True
+        user = (info.get("preferred_username") or info.get("sub")
+                or "kirranas-user")
+        groups = info.get("groups") or []
+        with LOCK:
+            if record_sso_user(user, groups) and not DEMO:
+                save_config()
+        tok = new_session(user)
+        SESSIONS[tok]["via"] = "kirranas"
+        SESSIONS[tok]["role"] = ("admin" if "admin" in
+                                 [str(g).casefold() for g in groups]
+                                 else "viewer")
+        self._send(302, b"", extra_headers={
+            "Location": "/",
+            "Set-Cookie": f"kirrabackup_session={tok}; Path=/; "
+                          "HttpOnly; SameSite=Lax; Max-Age=43200"})
+        return True
+
     def _do_get_gate(self, path):
+        # Handle wrapper GET routes; True if fully handled.
+        self._record_sso_header()
+        if path == "/oidc/login":
+            return self._oidc_login()
+        if path == "/oidc/callback":
+            return self._oidc_callback()
         """Handle wrapper GET routes; True if fully handled."""
         self._record_sso_header()
         if path == "/api/users":

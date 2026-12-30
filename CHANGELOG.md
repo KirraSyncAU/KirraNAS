@@ -2,6 +2,21 @@
 
 ## Unreleased — 30 Dec 2026 (Rasel)
 
+- 🔐 **KirraBackup Gatekeeper fixed — real SSO, centred, no
+  duplicate tabs (Rasel CT104 screenshot, 30 Dec 2026):**
+  Continue with KirraNAS is now real OIDC SSO for KirraBackup
+  & Sync (`/oidc/login` → KirraNAS authorize → `/oidc/callback`,
+  env provisioned on native + Docker install, first SSO sign-in
+  lands straight in the dashboard; own login/setup unchanged
+  for standalone) — the gate no longer says Backup does not
+  support SSO. Embedded Backup opens full in the right column
+  with its own structure only: portal duplicate tabs/submenu
+  removed, slim header, agent download collapsed, iframe fills
+  the column so the Gatekeeper card centres; windows/submenu/
+  content are opaque (no overlay bleed from windows behind).
+  Curl update auto-refreshes the embedded Backup bundle
+  (code fingerprint) preserving jobs/settings/data.
+
 - ⬇️ **Download Windows Backup agent 0.3.8 — Setup EXE + MSI
   only (Rasel, 30 Dec 2026):** Settings → Integration and the
   KirraBackup section both show direct download buttons for the

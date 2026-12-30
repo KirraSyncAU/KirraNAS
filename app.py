@@ -1565,7 +1565,7 @@ OIDC_CLIENT_ALIASES={"kirraphotos":"photoprism","kirrateam-vault":"vaultwarden",
                      "nextcloud-onlyoffice":"nextcloud"}
 # Known OIDC callback paths per client key, used to register/update the
 # redirect URI for the host the user actually reached the NAS on.
-OIDC_CALLBACK_PATHS={"kirranvr":"/oidc/callback","kirraplaysuite":"/auth/oidc/callback","kirraplay":"/auth/oidc/callback","kirramedia":"/auth/oidc/callback","kirracast":"/auth/oidc/callback","kirraphotos-app":"/oidc/callback"}
+OIDC_CALLBACK_PATHS={"kirranvr":"/oidc/callback","kirraplaysuite":"/auth/oidc/callback","kirraplay":"/auth/oidc/callback","kirramedia":"/auth/oidc/callback","kirracast":"/auth/oidc/callback","kirraphotos-app":"/oidc/callback","kirrabackup":"/oidc/callback"}
 # KirraPlay family (Rasel 26 Dec 2026): three separate apps + Suite as
 # the fourth. Same shipped engine (apps/kirraplaysuite, v0.6.0), each
 # with its own mode, port, HTTPS proxy, OIDC client and data folder.
@@ -8481,9 +8481,23 @@ def bundle_compose(bundle_id):
                "kirrawatch":(8767,"","--config /opt/kirrawatch-data/config.json --port 8767")}[bundle_id]
         _port,_pkgs,_args=_spec
         _extra='    ports: ["8767:8767","5514:5514/udp","5514:5514/tcp"]\n' if bundle_id=="kirrawatch" else f'    ports: ["{_port}:{_port}"]\n'
-        _env=('["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch"
-              else '["KIRRABACKUP_HOME=/opt/kirrabackup-data","KIRRABACKUP_AGENT_DOWNLOAD_DIR=/opt/kirrabackup-data/agent-downloads"]' if bundle_id=="kirrabackup"
-              else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]')
+        if bundle_id=="kirrabackup":
+            # Continue with KirraNAS = real OIDC SSO (Rasel 30 Dec:
+            # gate wrongly said Backup does not support SSO).
+            _host=lan_ip()
+            _client=oidc_client_for("kirrabackup",
+                redirect_uri=f"https://{_host}:8478/oidc/callback")
+            _cid=_client["client_id"]; _csec=_client["client_secret"]
+            _env=('["KIRRABACKUP_HOME=/opt/kirrabackup-data",'
+                  '"KIRRABACKUP_AGENT_DOWNLOAD_DIR=/opt/kirrabackup-data/agent-downloads",'
+                  f'"KIRRABACKUP_OIDC_ISSUER=https://{_host}:8768",'
+                  f'"KIRRABACKUP_OIDC_CLIENT_ID={_cid}",'
+                  f'"KIRRABACKUP_OIDC_CLIENT_SECRET={_csec}",'
+                  f'"KIRRABACKUP_OIDC_REDIRECT_URI=https://{_host}:8478/oidc/callback",'
+                  '"KIRRABACKUP_OIDC_CA_FILE=/kirranas-ca.pem"]')
+        else:
+            _env=('["KIRRAWATCH_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12"]' if bundle_id=="kirrawatch"
+                  else '["KIRRAENCODE_HOME=/opt/kirraencode-data"]')
         # KirraBackup & Sync 0.3.8 embedded (30 Dec 2026): the kit
         # modules (engine/dashboard/help_images/kirrabackup_service)
         # plus agent_tokens.py / agent_downloads.py / migration.py /
@@ -8500,7 +8514,7 @@ def bundle_compose(bundle_id):
                f'"./agent_downloads.py:/opt/{bundle_id}/agent_downloads.py:ro",'
                f'"./migration.py:/opt/{bundle_id}/migration.py:ro",'
                f'"./manifest.json:/opt/{bundle_id}/manifest.json:ro",'
-               '"/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"'
+               '"/srv:/srv","/home:/home","/mnt:/mnt","/opt/kirranas/ca.pem:/kirranas-ca.pem:ro","/etc/localtime:/etc/localtime:ro"'
                if bundle_id=="kirrabackup" else
                f'"./data:/opt/{bundle_id}-data","./app.py:/opt/{bundle_id}/app.py:ro","/srv:/srv","/home:/home","/mnt:/mnt","/etc/localtime:/etc/localtime:ro"')
         _install=(f"command -v {_pkgs.split()[0]} >/dev/null || "
@@ -8714,7 +8728,7 @@ SSO_OPEN_PATHS={"nextcloud-onlyoffice":"/apps/user_oidc/login/1",
     "grafana":"/login/generic_oauth","gitea":"/user/oauth2/KirraNAS",
     "paperless":"/accounts/oidc/kirranas/login/",
     "openwebui":"/oauth/oidc/login","dockhand":"/",
-    "kirrateam-vault":"/#/sso","vaultwarden":"/#/sso","immich":"/","kirranvr":"/oidc/login","kirraplaysuite":"/auth/oidc/login","kirraplay":"/auth/oidc/login","kirramedia":"/auth/oidc/login","kirracast":"/auth/oidc/login","kirraphotos-app":"/oidc/login"}
+    "kirrateam-vault":"/#/sso","vaultwarden":"/#/sso","immich":"/","kirranvr":"/oidc/login","kirraplaysuite":"/auth/oidc/login","kirraplay":"/auth/oidc/login","kirramedia":"/auth/oidc/login","kirracast":"/auth/oidc/login","kirraphotos-app":"/oidc/login","kirrabackup":"/oidc/login"}
 # CasaOS itself only serves HTTP (3868). KirraNAS fronts it with an HTTPS
 # reverse proxy on 8447 using the KirraNAS certificate (Rasel, 25 Dec 2026:
 # "casaos is on http, should we leave it on http or https" — HTTPS via gate,
@@ -10186,6 +10200,17 @@ def _generic_native_unit(bundle_id, spec, home, host):
                            redirect_uri=f"https://{host}:{KIRRAPLAY_APPS[bundle_id][2]}/auth/oidc/callback")
         env+=(f"\nEnvironment=KIRRAPLAY_OIDC_CLIENT_ID={_c['client_id']}"
               f"\nEnvironment=KIRRAPLAY_OIDC_CLIENT_SECRET={_c['client_secret']}")
+    if bundle_id=="kirrabackup":
+        # Continue with KirraNAS SSO (redirect on HTTPS proxy 8478);
+        # first SSO sign-in lands straight in the dashboard, own
+        # login/setup stays for standalone use.
+        _c=oidc_client_for("kirrabackup",
+                           redirect_uri=f"https://{host}:8478/oidc/callback")
+        env+=(f"\nEnvironment=KIRRABACKUP_OIDC_ISSUER=https://{host}:8768"
+              f"\nEnvironment=KIRRABACKUP_OIDC_CLIENT_ID={_c['client_id']}"
+              f"\nEnvironment=KIRRABACKUP_OIDC_CLIENT_SECRET={_c['client_secret']}"
+              f"\nEnvironment=KIRRABACKUP_OIDC_REDIRECT_URI=https://{host}:8478/oidc/callback"
+              "\nEnvironment=KIRRABACKUP_OIDC_CA_FILE=/opt/kirranas/ca.pem")
     if bundle_id=="kirraphotos-app":
         # Continue with KirraNAS SSO (redirect on HTTPS proxy 8481);
         # first sign-in auto-provisions the gallery, no own setup.
@@ -12361,14 +12386,14 @@ html[data-theme=light] .widget,html[data-theme=light] .win{background:rgba(255,2
 .quick{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
 button{background:__ACCENT__;color:#241a45;border:0;border-radius:9px;padding:8px 14px;font-weight:650;cursor:pointer}
 button:hover{filter:brightness(1.07)}button.ghost{background:rgba(255,255,255,.12);color:#f6f2ff;border:1px solid rgba(255,255,255,.2)}
-.win{position:fixed;z-index:300;background:rgba(24,14,52,.96);border:1px solid rgba(255,255,255,.18);border-radius:16px;overflow:hidden;
+.win{position:fixed;z-index:300;background:#180e34;border:1px solid rgba(255,255,255,.18);border-radius:16px;overflow:hidden;
 box-shadow:0 24px 60px rgba(0,0,0,.55);display:flex;flex-direction:column;min-width:340px;min-height:240px}
 .win.max{inset:52px 8px 58px calc(var(--dockw) + 4px)!important;width:auto!important;height:auto!important}
 .titlebar{height:42px;flex:0 0 42px;display:flex;align-items:center;gap:8px;padding:0 10px;cursor:move;user-select:none;
 background:linear-gradient(90deg,rgba(124,92,255,.5),rgba(232,182,76,.28));border-bottom:1px solid rgba(255,255,255,.14)}
 .titlebar b{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .winbtn{width:30px;height:28px;padding:0;border-radius:8px;background:rgba(255,255,255,.14);color:#fff}
-.winbtn.close:hover{background:#ef476f}.winbody{flex:1;overflow:auto;padding:18px}.winbody iframe{width:100%;height:100%;border:0;background:#fff}
+.winbtn.close:hover{background:#ef476f}.winbody{flex:1;overflow:auto;padding:18px}.winbody iframe{display:block;width:100%;max-width:100%;height:100%;border:0;background:#170f2e;box-sizing:border-box}
 .winbody.iframewrap{padding:0}.resize{position:absolute;right:0;bottom:0;width:20px;height:20px;cursor:nwse-resize}
 .dlgwin{min-height:0}.dlgwin .winbody{display:flex;flex-direction:column;gap:10px}
 .dlgexplain{color:#d9d0ff;line-height:1.5;margin:0}.dlgfield label{display:block;font-weight:650;margin-bottom:4px}
@@ -12549,13 +12574,15 @@ button.danger{background:#b3233a;color:#fff}button:disabled{opacity:.45;cursor:n
 .app-tab.active{background:#e8b64c;color:#241a45;border-color:#e8b64c}
 .app-tab:focus-visible,.app-subbtn:focus-visible{outline:2px solid #e8b64c;outline-offset:2px}
 .app-main{flex:1;display:flex;min-height:0}
-.app-sub{flex:0 0 196px;display:flex;flex-direction:column;gap:6px;padding:12px 10px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;border-right:1px solid rgba(255,255,255,.12)}
+.app-sub{flex:0 0 196px;background:#1d123d;display:flex;flex-direction:column;gap:6px;padding:12px 10px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;border-right:1px solid rgba(255,255,255,.12)}
 .app-subbtn{width:100%;text-align:left;background:rgba(255,255,255,.05);color:#efe9ff;border:1px solid rgba(255,255,255,.13);border-radius:11px;padding:9px 11px;font-size:13px;font-weight:600;min-height:40px}
 .app-subbtn:hover{background:rgba(232,182,76,.18)}
 .app-subbtn.main{background:#e8b64c;color:#241a45;border-color:#e8b64c;font-weight:800}
 .app-subbtn.active{outline:2px solid #e8b64c;outline-offset:-2px}
 .app-sub .subhead{padding:6px 4px 2px}
-.app-content{flex:1;min-width:0;overflow:auto;padding:16px;-webkit-overflow-scrolling:touch}
+.app-content{flex:1;min-width:0;overflow:auto;padding:16px;background:#180e34;}
+#win-backup .app-content{display:flex;flex-direction:column;overflow:hidden;padding:10px 12px}
+#win-backup .app-content>div{flex:1;min-height:0}-webkit-overflow-scrolling:touch}
 .app-jobbar{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:7px 12px;border-top:1px solid rgba(255,255,255,.14);background:rgba(18,8,38,.85);font-size:12.5px}
 .app-jobbar .bar{flex:1;margin:0}
 @media(max-width:760px){
@@ -12782,13 +12809,13 @@ __STORE_BTN__
 <p class=muted>🟢 running &nbsp; 🟠 starting / degraded &nbsp; 🔴 stopped / failed &nbsp;·&nbsp; Start/Stop/Restart shows a progress window and appears in the bottom task bar.</p>
 <p><input id=svcSearch placeholder="Filter services…"> <button class=ghost id=svcRefresh>↻ Refresh</button></p>
 <table><tr><th></th><th>Service</th><th>State</th><th>PID</th><th>At boot</th><th>Description</th><th>Actions</th></tr><tbody id=svcList></tbody></table><div id=svcMsg></div></template>
-<template id=tpl-backup><h2><img src="/kirrabackup-icon.png" alt="KirraBackup & Sync icon" width="30" height="30" style="vertical-align:-6px"> KirraBackup &amp; Sync <button class=ghost title='Help: how this works' onclick="openHelp('backup')">❓</button></h2>
-<p class=muted>Ashi's KirraBackup &amp; Sync <b>0.3.8</b> is the standard and replaces the old KirraNAS backup section entirely — Overview cards, Connected servers &amp; shares, Duplicati/UrBackup, Essential Eight, tabs and bottom job bar are all inside it. KirraNAS provides only the wrapper: Gatekeeper SSO / own login + first-run wizard, data in <code>/srv/kirra-apps/kirrabackup</code>, App Store install (user choice), Integration agent tokens.</p>
-<div class=btnrow><button onclick="window.open('/gate/kirrabackup','_blank')">Open KirraBackup &amp; Sync 0.3.8 ↗</button>
-<button class=ghost onclick="openModule('store','App Store',980,680,true)">Install / refresh in App Store</button></div>
-__WIN_BACKUP_AGENT_DL__
-<iframe id=bkEmbedded title="KirraBackup & Sync 0.3.8" src="/gate/kirrabackup" style="width:100%;height:calc(100vh - 260px);min-height:640px;border:1px solid #4a3a7a;border-radius:14px;background:#170f2e;margin:10px 0"></iframe>
-</template>
+<template id=tpl-backup><div style="display:flex;flex-direction:column;height:100%;min-height:0">
+<div class=btnrow style="flex:0 0 auto;align-items:center;margin-bottom:8px"><button onclick="window.open('/gate/kirrabackup','_blank')">Open KirraBackup &amp; Sync ↗</button>
+<button class=ghost onclick="openModule('store','App Store',980,680,true)">Install / refresh in App Store</button>
+<span class=muted>Continue with KirraNAS = SSO straight in; or its own login.</span></div>
+<details style="flex:0 0 auto;margin-bottom:8px"><summary>⬇ Download Windows Backup agent (EXE / MSI)</summary>__WIN_BACKUP_AGENT_DL__</details>
+<iframe id=bkEmbedded title="KirraBackup & Sync 0.3.8" src="/gate/kirrabackup?go=sso" style="flex:1;width:100%;max-width:100%;min-height:0;border:1px solid #4a3a7a;border-radius:14px;background:#170f2e;box-sizing:border-box"></iframe>
+</div></template>
 <template id=tpl-nvr><h2>📹 KirraNVR — Cameras <button class=ghost title='Help: how this works' onclick="openHelp('kirranvr')">❓</button></h2>
 <p class=muted>Auto-discover cameras, one-click add with brand suggestions, record to your pool/share. No RTSP path hunting, no YAML. Live view + recording engine: install/open the <b>KirraNVR bundle</b> (App Store) — it opens through the gate with <b>Continue with KirraNAS</b>.</p><div class=btnrow><button onclick=\"window.open('/gate/kirranvr','_blank')\">📹 Open KirraNVR ↗ (new tab)</button><span class=muted>Continue with KirraNAS = auto-login; or KirraNVR login.</span></div>
 <h3>➕ Add a camera — the easy way</h3>
@@ -13649,8 +13676,7 @@ profile:{icon:'👤',name:'My Profile',subtitle:'Your profile, password, 2FA and
  ['🔑 Change password','h:Change password'],
  ['📱 Two-factor authentication','h:Two-factor'],['🔐 Passkey','h:Passkey']]},
 backup:{icon:'<img src="/kirrabackup-icon.png" alt="" width="26" height="26">',name:'KirraBackup & Sync',subtitle:'Backup and sync — jobs, remotes, KirraNAS servers and agent tokens',
- tabs:[['Overview','backup'],['Backup','backup'],['Sync','backup'],['Cloud & Shares','backup'],['KirraNAS Servers','backup'],['Integrations','settings'],['⭐ Agent Actions','action'],['Help ?','help'],['Settings','settings']],
- sections:[['⭐ KirraBackup & Sync — main settings','',1]]}};
+ sections:[]}};
 function moduleShellFor(id,title){return MODULE_SHELLS[id]||{icon:'🧩',name:title,
  subtitle:'Part of KirraNAS — same menu, same home feeling in every Kirra app',
  sections:[['⭐ '+title.split(' — ')[0]+' — main settings','',1]]};}
@@ -13680,7 +13706,7 @@ function goToSection(id,label,smooth){const st=moduleShellState[id];if(!st)retur
 function restoreModuleSection(id){const st=moduleShellState[id];if(!st)return;
  let label=null;try{label=localStorage.getItem('kirraModuleSection:'+id);}catch(e){}
  if(label&&st.sections.some(x=>x[0]===label))goToSection(id,label,false);
- else setActiveSection(id,st.sections[0][0],false);}
+ else if(st.sections.length)setActiveSection(id,st.sections[0][0],false);}
 function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.shell=1;
  const sh=moduleShellFor(id,title);const content=document.createElement('div');content.className='app-content';
  while(body.firstChild)content.appendChild(body.firstChild);
@@ -13699,6 +13725,7 @@ function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.s
    tabs.appendChild(b);});
   body.appendChild(tabs);}
  const sub=document.createElement('nav');sub.className='app-sub';sub.setAttribute('aria-label',sh.name+' sections');
+ if(!sh.sections.length)sub.style.display='none';
  const shHead=document.createElement('div');shHead.className='subhead';shHead.textContent=sh.name;sub.appendChild(shHead);
  const buttons=sh.sections.map(([label,target,main])=>{const b=document.createElement('button');
   b.className='app-subbtn'+(main?' main':'');b.textContent=label;b.dataset.section=label;
@@ -13712,7 +13739,7 @@ function wrapAppShell(id,title,body){if(body.dataset.shell)return;body.dataset.s
  let spyTick=false;
  content.addEventListener('scroll',()=>{if(spyTick)return;spyTick=true;
   requestAnimationFrame(()=>{spyTick=false;
-   let current=sh.sections[0][0];
+   let current=sh.sections.length?sh.sections[0][0]:'';
    for(const[label,target]of sh.sections){const el=sectionEl(content,target);
     if(el&&sectionTop(content,el)<=content.scrollTop+90)current=label;}
    setActiveSection(id,current,true);});},{passive:true});
