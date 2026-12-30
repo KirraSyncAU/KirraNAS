@@ -844,10 +844,10 @@ class KirraNVRTests(unittest.TestCase):
         self.assertEqual(play,["kirraplay","kirramedia","kirracast",
                                "kirraplaysuite"])
     def test_app_store_default_only_kirra_apps(self):
-        # Rasel 26 Dec: Default section only Kirra apps; others are
-        # normal apps. KirraCloud + KirraOffice + KirraPhotos are
-        # default-installed; KirraPlay Suite/NVR/PikiStudio/Encode/
-        # Backup/Watch stay in Default, chosen only.
+        # Rasel 26+30 Dec: Default section only Kirra apps; others
+        # are normal apps. KirraCloud + KirraOffice + KirraPhotos +
+        # KirraBackup are default-installed; KirraPlay Suite/NVR/
+        # PikiStudio/Encode/Watch stay in Default, chosen only.
         default, other = app.app_store_bundle_sections()
         self.assertEqual([b["id"] for b in default],
                          list(app.KIRRA_BUNDLE_IDS))
@@ -861,7 +861,7 @@ class KirraNVRTests(unittest.TestCase):
                 next(b for b in app.BUNDLES if b["id"] == bid)), bid)
         self.assertEqual(app.DEFAULT_INSTALLED_BUNDLES,
                          ("nextcloud-onlyoffice", "kirraoffice",
-                          "kirraphotos-app"))
+                          "kirraphotos-app", "kirrabackup"))
         # standalone KirraOffice compose: OnlyOffice only, no Nextcloud
         office = app.bundle_compose("kirraoffice")
         self.assertIn("onlyoffice/documentserver", office)
@@ -880,7 +880,7 @@ class KirraNVRTests(unittest.TestCase):
         src = open(app.__file__).read()
         for tok in ("Default — Kirra apps", "__DEFAULT_BUNDLES__",
                     "__OTHER_BUNDLES__", "__KIRRA_APPS__",
-                    "Install default apps (KirraCloud, KirraOffice, KirraPhotos)",
+                    "Install default apps (KirraCloud, KirraOffice, KirraPhotos, KirraBackup)",
                     "⭐ Default installed",
                     "ensure_default_apps()"):
             self.assertIn(tok, src)
@@ -888,12 +888,14 @@ class KirraNVRTests(unittest.TestCase):
         # + KirraPhotos; standalone KirraOffice never beside Cloud;
         # nothing else auto-installed
         self.assertEqual(app._default_install_plan({}),
-                         ["nextcloud-onlyoffice", "kirraphotos-app"])
+                         ["nextcloud-onlyoffice", "kirraphotos-app",
+                          "kirrabackup"])
         self.assertEqual(app._default_install_plan(
             {"nextcloud-onlyoffice": {"installed": True},
-             "kirraphotos-app": {"installed": True}}), [])
+             "kirraphotos-app": {"installed": True},
+             "kirrabackup": {"installed": True}}), [])
         for bid in ("kirraplaysuite", "kirranvr", "pikistudio",
-                    "kirraencode", "kirrabackup", "kirrawatch"):
+                    "kirraencode", "kirrawatch"):
             self.assertIn(bid, app.KIRRA_BUNDLE_IDS)
             self.assertNotIn(bid, app.DEFAULT_INSTALLED_BUNDLES)
         # KirraCloud compose reuses standalone KirraOffice on 8082
@@ -908,12 +910,12 @@ class KirraNVRTests(unittest.TestCase):
             app.APPS_DIR = _old
         self.assertNotIn("\n  onlyoffice:", cloud)
         self.assertIn("reused from standalone KirraOffice", cloud)
-        # auto-install guards: never demo/live/NAS-only, opt-out honoured
+        # auto-install guards: never demo/live, opt-out honoured
         import inspect
         guard = inspect.getsource(app.ensure_default_apps)
         for tok in ("DEMO", "NAS_ONLY", "is_live_mode()",
                     "default_apps_install",
-                    "default_apps_attempted_v2"):
+                    "default_apps_attempted_v3"):
             self.assertIn(tok, guard)
     def test_record_quality_ui(self):
         for tok in ("nvrQual-","Original copy (best quality)","H.265 compressed","Web 720p","GB/day","record_quality"):
@@ -989,14 +991,14 @@ class KirraNVRTests(unittest.TestCase):
         self.assertIsNone(app.start_https_proxies())
     def test_help_topic(self):
         self.assertTrue(any(t[0]=="kirranvr" for t in app.HELP_TOPICS))
-    def test_dashboard_shows_kirranvr_before_install(self):
+    def test_dashboard_hides_kirranvr_before_install(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
-            # no state, no compose, port closed, no cameras: installable card
+            # Rasel 30 Dec: NVR not default, no left menu, no card
+            # before install — App Store chosen-only.
             cards = app.dashboard_bundle_apps({}, {}, apps_dir=td, port_open=lambda p: False)
             nvr = [c for c in cards if c["id"]=="kirranvr"]
-            self.assertEqual(len(nvr), 1)
-            self.assertFalse(nvr[0]["_installed"]); self.assertFalse(nvr[0]["_running"])
+            self.assertEqual(len(nvr), 0)
             # camera added in module, bundle not installed: configured card
             cfg = {"nvr": {"cameras": [{"name": "Front"}]}}
             nvr = [c for c in app.dashboard_bundle_apps({}, cfg, apps_dir=td, port_open=lambda p: False)
@@ -1021,7 +1023,7 @@ class KirraNVRTests(unittest.TestCase):
             # ...but it stays default-installed + in the App Store.
             self.assertEqual(app.DEFAULT_INSTALLED_BUNDLES,
                          ("nextcloud-onlyoffice", "kirraoffice",
-                          "kirraphotos-app"))
+                          "kirraphotos-app", "kirrabackup"))
             self.assertEqual(app.app_store_bundle_sections()[0][0]["id"],
                              "kirraoffice")
 

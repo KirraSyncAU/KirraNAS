@@ -973,8 +973,9 @@ def uninstall_app(app_id, remove_data=False, confirm="", role="user"):
             save_state(st2)
             if app_id in DEFAULT_INSTALLED_BUNDLES and not DEMO:
                 cfg = config()
-                if not cfg.get("default_apps_attempted_v2"):
+                if not cfg.get("default_apps_attempted_v3"):
                     cfg["default_apps_attempted_v2"] = True
+                    cfg["default_apps_attempted_v3"] = True
                     save_json(CONFIG_PATH, cfg)
             if remove_data:
                 msg = (f"🗑️ {name} completely removed — containers/service, app folder "
@@ -2311,48 +2312,62 @@ def _bundle_present(bundle_id, apps=None):
                 or (folder / "native" / "installed.json").exists())
 
 def _default_install_plan(apps=None):
-    """Bundles to actually install for the default set (Rasel,
-    26 Dec 2026): KirraCloud + KirraOffice + KirraPhotos are
-    installed by default. KirraCloud already includes the
-    KirraOffice document server on port 8082, so the standalone
-    KirraOffice bundle is never installed beside it — one shared
-    document server, no port fight. The standalone card stays for
-    office-only installs. Everything else (KirraPlay Suite,
-    KirraNVR, PikiStudio, KirraEncode, KirraBackup, KirraWatch and
-    all other apps) stays in the App Store Default section,
-    installed only if chosen."""
+    """Bundles to actually install for the default set: KirraCloud +
+    KirraOffice + KirraPhotos (Rasel, 26 Dec 2026) and KirraBackup
+    & Sync (Rasel, 30 Dec 2026 — backup is a core NAS function, so
+    it is default-installed and in the left menu). KirraCloud
+    already includes the KirraOffice document server on port 8082,
+    so the standalone KirraOffice bundle is never installed beside
+    it — one shared document server, no port fight. The standalone
+    card stays for office-only installs. KirraNVR is NOT default
+    (Rasel, 30 Dec 2026): no left-menu entry, App Store Default
+    section, installed only if chosen. KirraPlay Suite, PikiStudio,
+    KirraEncode, KirraWatch and all other apps likewise stay
+    chosen-only. On 32-bit NAS-only systems only KirraBackup
+    (native) is in the plan."""
     plan = []
-    if not _bundle_present("nextcloud-onlyoffice", apps):
-        plan.append("nextcloud-onlyoffice")  # KirraCloud + KirraOffice
-    if not _bundle_present("kirraphotos-app", apps):
-        plan.append("kirraphotos-app")       # KirraPhotos
+    if not NAS_ONLY:
+        if not _bundle_present("nextcloud-onlyoffice", apps):
+            plan.append("nextcloud-onlyoffice")  # KirraCloud + KirraOffice
+        if not _bundle_present("kirraphotos-app", apps):
+            plan.append("kirraphotos-app")       # KirraPhotos
+    if not _bundle_present("kirrabackup", apps):
+        plan.append("kirrabackup")               # KirraBackup & Sync
     return plan
+
+def _default_install_mode(bundle_id):
+    """KirraBackup defaults to the native systemd install (light,
+    works on 32-bit, no Docker needed); an existing Docker install
+    is preserved because the plan only lists missing bundles."""
+    return "native" if bundle_id == "kirrabackup" else "docker"
 
 def install_default_apps():
     """Manual 'Install default apps': KirraCloud, KirraOffice
-    (inside KirraCloud) and KirraPhotos."""
-    if NAS_ONLY: return nas_only_error()
+    (inside KirraCloud), KirraPhotos and KirraBackup & Sync.
+    On 32-bit NAS-only systems this installs KirraBackup (native)
+    only."""
     plan = _default_install_plan()
     cfg = config(); cfg["default_apps_installed"] = True
     cfg["default_apps_attempted_v2"] = True
+    cfg["default_apps_attempted_v3"] = True
     if not DEMO:
         save_json(CONFIG_PATH, cfg)
     if not plan:
         return {"ok": True, "jobs": [],
-                "message": "KirraCloud, KirraOffice and KirraPhotos are already installed."}
+                "message": "KirraCloud, KirraOffice, KirraPhotos and KirraBackup & Sync are already installed."}
     jobs, errors = [], []
     for bid in plan:
-        r = start_bundle_install(bid, mode="docker")
+        r = start_bundle_install(bid, mode=_default_install_mode(bid))
         if r.get("ok"):
             jobs.append(r.get("job"))
         else:
             errors.append(r.get("error") or bid)
     audit("apps.default.install",
-          "KirraCloud + KirraOffice + KirraPhotos (default): " + ", ".join(plan))
+          "KirraCloud + KirraOffice + KirraPhotos + KirraBackup (default): " + ", ".join(plan))
     if errors and not jobs:
         return {"ok": False, "error": "; ".join(errors)}
     return {"ok": True, "job": jobs[0] if jobs else None, "jobs": jobs,
-            "message": "Installing KirraCloud, KirraOffice and KirraPhotos (default) — progress in the task bar."}
+            "message": "Installing KirraCloud, KirraOffice, KirraPhotos and KirraBackup & Sync (default) — progress in the task bar."}
 
 def migrate_app_folders_to_srv():
     """Copy existing installed app folders from /opt/kirranas/apps to
@@ -2388,35 +2403,40 @@ def migrate_app_folders_to_srv():
 
 def ensure_default_apps():
     """Default-installed KirraCloud + KirraOffice + KirraPhotos
-    (Rasel, 26 Dec 2026): on an installed (not live/demo/32-bit
-    NAS-only) system, install the missing default bundles once in
-    the background with visible progress, unless already attempted
-    or the admin opted out (config default_apps_install = false).
-    A new attempted flag (v2) means existing systems that only got
-    standalone KirraOffice still receive KirraCloud + KirraPhotos
-    once after updating."""
+    (Rasel, 26 Dec 2026) + KirraBackup & Sync (Rasel, 30 Dec
+    2026): on an installed (not live/demo) system, install the
+    missing default bundles once in the background with visible
+    progress, unless already attempted or the admin opted out
+    (config default_apps_install = false). On 32-bit NAS-only
+    systems only KirraBackup (native) installs. The v3 attempted
+    flag means existing systems receive KirraBackup once after
+    updating, even if v2 already ran."""
     try:
-        if DEMO or NAS_ONLY or is_live_mode():
+        if DEMO or is_live_mode():
             return False
         cfg = config()
         if cfg.get("default_apps_install") is False:
             return False
-        if cfg.get("default_apps_attempted_v2"):
+        if cfg.get("default_apps_attempted_v3"):
             return False
         plan = _default_install_plan()
         cfg["default_apps_attempted_v2"] = True
+        cfg["default_apps_attempted_v3"] = True
         save_json(CONFIG_PATH, cfg)
         if not plan:
             return False
-        if not shutil.which("docker"):
-            return False
+        if not NAS_ONLY and not shutil.which("docker"):
+            # Docker defaults wait for Docker; KirraBackup is native.
+            plan = [b for b in plan if b == "kirrabackup"]
+            if not plan:
+                return False
         started = []
         for bid in plan:
-            r = start_bundle_install(bid, mode="docker")
+            r = start_bundle_install(bid, mode=_default_install_mode(bid))
             if r.get("ok"):
                 started.append(bid)
         audit("apps.default.auto_install",
-              "KirraCloud + KirraOffice + KirraPhotos (default installed): "
+              "KirraCloud + KirraOffice + KirraPhotos + KirraBackup (default installed): "
               + (", ".join(started) or "none started"))
         return bool(started)
     except Exception:
@@ -8430,14 +8450,16 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
-{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. Optional — not installed by default. Install from this card only if you choose (Default section app). Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. KirraBackup & Sync 0.3.8 is the standard backup app (Ashi's icon); existing jobs/settings are preserved on update."},
+{"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. ⭐ Default installed with KirraNAS (backup is a core NAS function) and in the left menu; uninstalling it is respected and it will not reinstall itself. Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. KirraBackup & Sync 0.3.8 is the standard backup app (Ashi's icon); existing jobs/settings are preserved on update."},
 {"id":"kirrawatch","name":"KirraWatch","port":8767,"description":"Optional — not installed by default. Install from this card only if you choose. Firewall log dashboard for any firewall/router/server log (syslog UDP+TCP 5514) with Investigate, Cases, Agent Actions and weekly report. Docker or native; open via gatekeeper, HTTPS on 8479."}]
 
 # App Store sections (Rasel, 26 Dec 2026): the Default section shows
 # ONLY Kirra apps; every other bundle/catalog app is a normal app in
-# the Other apps section, installed only if chosen. Default-installed
-# (Rasel, 26 Dec 2026): KirraCloud, KirraOffice and KirraPhotos.
-# KirraPlay Suite, KirraNVR, PikiStudio, KirraEncode, KirraBackup and
+# the Other apps section, installed only if chosen. Default-installed:
+# KirraCloud, KirraOffice and KirraPhotos (Rasel, 26 Dec 2026) and
+# KirraBackup & Sync (Rasel, 30 Dec 2026 — core NAS function, left
+# menu). KirraNVR is NOT default and has no left-menu entry (Rasel,
+# 30 Dec 2026); KirraPlay Suite, PikiStudio, KirraEncode and
 # KirraWatch stay in the Default section, installed only if chosen —
 # KirraPlay Suite fixes ship in upcoming releases.
 KIRRA_BUNDLE_IDS = ("kirraoffice", "nextcloud-onlyoffice",
@@ -8446,7 +8468,12 @@ KIRRA_BUNDLE_IDS = ("kirraoffice", "nextcloud-onlyoffice",
                     "kirraencode", "kirrabackup", "kirrawatch",
                     "kirrateam-vault", "pikistudio")
 DEFAULT_INSTALLED_BUNDLES = ("nextcloud-onlyoffice", "kirraoffice",
-                             "kirraphotos-app")  # Cloud + Office + Photos
+                             "kirraphotos-app",
+                             "kirrabackup")  # Cloud+Office+Photos+Backup
+# Apps with a left-menu (rail) entry by default. KirraBackup is in;
+# KirraNVR is deliberately NOT (Rasel, 30 Dec 2026) — it is reached
+# from the App Store / Installed Apps after the user installs it.
+LEFT_MENU_APP_IDS = ("kirrabackup",)
 def is_kirra_app(a):
     """True for Kirra's own apps (Default section). Upstream alternatives
     that once carried a Kirra name (PhotoPrism id kirraphotos, Jellyfin)
@@ -8464,9 +8491,8 @@ def app_store_bundle_sections(bundles=None):
     other = [b for b in pool if b["id"] not in KIRRA_BUNDLE_IDS]
     return default, other
 
-# Bundles shown on the Desktop even before install (installable card), because
-# their in-portal module exists first — KirraNVR cameras can be added in the
-# dock module before the bundle (live view/recording engine) is installed.
+# Bundles shown on the Desktop even before install: none.
+# KirraNVR removed (Rasel, 30 Dec 2026): App Store chosen-only.
 
 # Install choice (Rasel 25 Dec 2026): every app that can run directly on
 # the OS should offer Native (systemd) beside Docker — lighter, and the
@@ -8517,7 +8543,9 @@ def install_modes(bundle_id):
 def native_available(bundle_id):
     return NATIVE_SUPPORT.get(bundle_id,{}).get("status")=="available"
 
-DASHBOARD_ALWAYS_BUNDLES={"kirranvr"}
+# No bundle is forced onto the dashboard before install. KirraNVR
+# was removed here (Rasel, 30 Dec 2026): App Store chosen-only.
+DASHBOARD_ALWAYS_BUNDLES=set()
 # Background services with no dashboard card (Rasel, 26 Dec 2026):
 # KirraOffice only opens office documents from File Manager — it is
 # not an app to launch from the dashboard.
@@ -8528,8 +8556,8 @@ def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=
 
     A bundle counts as installed when state says so, its compose file exists,
     or its port is already listening (e.g. installed outside the portal).
-    KirraNVR also appears when cameras were added in the module, and always
-    as an installable card so users can find/open it from the dashboard.
+    KirraNVR appears only once installed (or cameras were added in
+    its module); it is not default and not in the left menu.
     Returns copies annotated _installed/_running/_configured."""
     base = Path(apps_dir) if apps_dir else APPS_DIR
     check_port = port_open if port_open is not None else _port_open
@@ -12491,7 +12519,6 @@ body.menu-max .dockexpand{display:flex}
 __STORE_DOCK__
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic><img src="/kirrabackup-icon.png" alt="" width="22" height="22"></span>KirraBackup</button>
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
-<button class=dockbtn data-win=nvr onclick="openModule('nvr','KirraNVR — Cameras',1100,760,true)"><span class=ic>📹</span>KirraNVR</button>
 __DOCKER_DOCK__
 </div>
 <div class=dockgroup data-group=help><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Help group">❓ Help <span class=chev>▾</span></button>
@@ -12819,7 +12846,7 @@ __STORE_BTN__
 
 <template id=tpl-store>__NASONLY_NOTE__<h2>Default — Kirra apps <button class=ghost title='Help: how this works' onclick="openHelp('app-store')">❓</button></h2>
 <p class=muted>Only Kirra apps are in the Default section. <b>KirraCloud</b>, <b>KirraOffice</b> (document editing, included with KirraCloud — office documents open from File Manager) and <b>KirraPhotos</b> are installed by default on 64-bit systems, once, in the background with progress in the task bar. The other Kirra apps — KirraPlay Suite, KirraNVR, PikiStudio, KirraEncode, KirraBackup, KirraWatch — install from their cards when you choose; nothing else is installed for you.</p>
-<p><button onclick="installDefaultApps()">Install default apps (KirraCloud, KirraOffice, KirraPhotos)</button></p>
+<p><button onclick="installDefaultApps()">Install default apps (KirraCloud, KirraOffice, KirraPhotos, KirraBackup)</button></p>
 <p class=muted>🔐 <b>Single sign-on:</b> your KirraNAS/OS login works across the Kirra apps (KirraCloud and other OIDC-capable bundles) — one account, no per-app passwords.</p>
 <p class=muted>KirraCloud login: use <b>KirraNAS SSO</b> with your KirraNAS/OS account (HTTPS, accept the self-signed certificate once).
 Fallback Nextcloud admin: username <b>admin</b>; its generated password is stored on the server in
@@ -13410,7 +13437,7 @@ async function kirraAlert(title,explain,icon){
  await kirraDialog({title,explain,icon:icon||'ℹ️',okLabel:'OK',cancelLabel:null});}
 async function installDefaultApps(){
  if(await kirraConfirm('Install default apps',
-  'Installs KirraCloud, KirraOffice (included with KirraCloud) and KirraPhotos, the KirraNAS defaults. Downloads can take a few minutes; progress shows in the task bar. Other apps install only if you choose them.',
+  'Installs KirraCloud, KirraOffice (included with KirraCloud), KirraPhotos and KirraBackup & Sync, the KirraNAS defaults. Downloads can take a few minutes; progress shows in the task bar. Other apps install only if you choose them.',
   'Install','', '📦'))post('/api/apps/default',{});}
 
 /* Navigation correction (Rasel, 30 Dec 2026): the left icon rail is
@@ -17011,8 +17038,9 @@ def main():
     # rewrite stored app URLs + recreate containers in background.
     if not DEMO:
         repair_host_change_async()
-        # KirraCloud + KirraOffice + KirraPhotos default installed:
-        # once, background with task-bar progress; never live/demo/32-bit.
+        # KirraCloud + KirraOffice + KirraPhotos + KirraBackup
+        # default installed: once, background with task-bar
+        # progress; never live/demo (32-bit gets KirraBackup native).
         threading.Thread(target=migrate_app_folders_to_srv, daemon=True).start()
         threading.Thread(target=ensure_pools_automount, daemon=True).start()
         ensure_default_apps()

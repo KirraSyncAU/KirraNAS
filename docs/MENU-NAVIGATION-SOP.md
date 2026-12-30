@@ -406,3 +406,17 @@ Reference implementation: KirraNAS portal + setup wizard + installer
 the shared `PASSWORD_HEALTH_JS` meter in `app.py`;
 `tests/test_password_health.py`). Every Kirra app adopts the same
 scoring, labels, tips and block rules so users learn it once.
+
+
+## Default apps and left menu (Rasel, 30 Dec 2026)
+
+- **KirraBackup & Sync is default-installed** with KirraNAS and has a
+  left-menu entry: backup is a core NAS function. Native install by
+  default (works on 32-bit NAS-only too); an existing Docker install
+  and all jobs/settings/data are preserved. Uninstalling it is
+  respected — it does not reinstall itself.
+- **KirraNVR is not default-installed and has no left-menu entry.**
+  It stays in the App Store Default section, installed only if the
+  user chooses, and is then reached from Installed Apps / App Store.
+- Default-installed set: KirraCloud, KirraOffice, KirraPhotos,
+  KirraBackup & Sync. Everything else is chosen-only.

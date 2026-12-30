@@ -7,8 +7,8 @@ sync pairs, rclone option flags, UTF-8-safe shell output, edit jobs
 in place, left-panel remote tree. This file is only the KirraNAS
 wrapper around them (Rasel, 30 Dec 2026):
 
-- Default-section app, NOT installed by default — installing is the
-  user's choice. Docker or native, data under
+- Default-installed with KirraNAS (Rasel, 30 Dec 2026 — backup
+  is a core NAS function) and in the left menu. Docker or native, data under
   /srv/kirra-apps/kirrabackup (config.json in the data dir; the kit
   Store's KIRRABACKUP_HOME is that same dir).
 - Binds 0.0.0.0:<port> plain HTTP on the LAN only, behind the

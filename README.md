@@ -176,7 +176,7 @@ apps label them **KirraNAS SSO** and never edit them locally.
 
 ![App Store with single sign-on](docs/screenshot-appstore.svg)
 
-*App Store: Default section with only Kirra apps — KirraCloud, KirraOffice and KirraPhotos installed by default; KirraPlay Suite, KirraNVR, KirraTeam Vault, PikiStudio in the Default section, installed only if chosen — then Other apps (normal upstream apps like Immich, Jellyfin alternative, Dockhand). SSO prewired, admin role carried through, no per-app passwords.*
+*App Store: Default section with only Kirra apps — KirraCloud, KirraOffice, KirraPhotos and KirraBackup & Sync installed by default (KirraBackup also in the left menu — backup is a core NAS function); KirraPlay Suite, KirraNVR (no left-menu entry), KirraTeam Vault, PikiStudio in the Default section, installed only if chosen — then Other apps (normal upstream apps like Immich, Jellyfin alternative, Dockhand). SSO prewired, admin role carried through, no per-app passwords.*
 
 ![KirraBackup and Sync](docs/screenshot-backup.svg)
 

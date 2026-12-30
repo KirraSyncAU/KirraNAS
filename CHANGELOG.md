@@ -1,4 +1,16 @@
 # KirraNAS OS changelog
+
+## Unreleased — 30 Dec 2026 (Rasel)
+
+- KirraBackup & Sync is now **default-installed** with KirraNAS and
+  stays in the left menu (backup is a core NAS function; native
+  install, incl. 32-bit; existing installs/jobs preserved;
+  uninstall respected). Existing systems receive it once via the
+  v3 default-apps attempt.
+- KirraNVR is **not** default and removed from the left menu and
+  always-on dashboard card; App Store Default section, chosen-only
+  install, then reached from Installed Apps.
+
 ## Unreleased
 - 🏷️ **User source labelling (Rasel, 30 Dec 2026):** Users list now
   badges every account by source — **Host-PAM** (host Linux/PAM
