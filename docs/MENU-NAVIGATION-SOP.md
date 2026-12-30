@@ -233,6 +233,98 @@ section only. Implemented in the portal:
 7. **Share cards:** every share has Edit, Edit permissions and Delete.
    Delete removes share configuration only, never folder/files.
 
+## Docs & GitHub standard (Rasel, 30 Dec 2026)
+
+Every Kirra app's README, GitHub page and in-app Help follow the same
+pattern, so a normal user sees the same shape everywhere and can
+follow the pictures without reading long text first. KirraWatch and
+KirraNAS are the reference examples.
+
+### Screenshots as much as possible
+
+1. **Show, don't just tell** — every main screen, wizard step and
+   install step gets a screenshot. A feature described without a
+   picture is unfinished documentation; add the capture when the
+   feature lands, and refresh it when the screen changes.
+2. **Real demo captures only** — screenshots come from the real app
+   (demo instance / demo data), never mock-ups, stock images or
+   another product's screens. Captions say in plain English what the
+   user is looking at and what to click next.
+3. **No credentials or private data, ever** — no real tokens,
+   passwords, 2FA codes, IP addresses of private machines, hostnames,
+   usernames, email addresses, camera feeds, file names or personal
+   data in any screenshot. Token fields are shown hidden/blank or
+   with an obviously fake demo value; blur or re-capture anything
+   else before publishing. Check every image before it is pushed.
+4. Keep screenshots readable: full window, not cropped fragments
+   (unless zooming one control), consistent size, alt text naming the
+   screen. Store them in the repo (for example `docs/screenshots/`)
+   so README, Help and release notes share the same images.
+
+### No big logo hero — small icon header
+
+1. **No big app-logo hero image** at the top of a README or docs
+   page. A giant logo tells the user nothing about the app.
+2. Instead, the KirraWatch/KirraNAS header pattern: a **centred app
+   icon at width 96**, the **app title** under it, a one-line plain
+   description, then a **real screenshot (or screenshot banner) of
+   the app** straight away — the first thing the user sees is the
+   product itself.
+3. The same small icon is used in the app header, App Store card,
+   tray/taskbar and docs, so the app is recognisable everywhere.
+   Version/build stays small in the header/footer (clicking opens
+   Help → About), never a hero banner.
+
+### Same installation pattern for every app, including Windows
+
+Every app documents installation the same way, in the same order,
+with screenshots at each step — a user who installed one Kirra app
+can install the next without relearning anything.
+
+1. **Install-type table first** — one table at the top of the
+   Install section listing every supported way to install, so the
+   user picks their row and follows only that path:
+
+   | Install type | For | What you run |
+   |---|---|---|
+   | Native (Linux) | A Linux machine/VM | The app's install command/script |
+   | Docker | A Docker host / KirraNAS | The compose file / App Store install |
+   | LXC | Proxmox / LXC host | The LXC template / create steps |
+   | Windows EXE | A Windows PC (setup wizard) | `…-Setup.exe` |
+   | Windows MSI | A Windows PC (managed/silent) | `… .msi` |
+
+   Only list rows the app genuinely supports; never promise an
+   install type that is not built and tested. Each row links to its
+   own step-by-step section below.
+2. **Steps + screenshots for each install type** — numbered steps in
+   plain English, a screenshot of each screen the user must act on
+   (download, run, wizard page, first open), and the exact command
+   in a copyable block where a command is needed. Say what success
+   looks like ("you should now see …") with a screenshot of it.
+3. **First-run wizard** — every install ends in the same first-run
+   wizard shape: create/confirm the admin account (or Gatekeeper/SSO
+   sign-in inside KirraNAS), then the app's own essentials, with
+   progress shown and no dead ends. Document the wizard screens in
+   order, with screenshots.
+4. **Token step, where the app needs an agent** — the token panel
+   standard above (always visible, Agent URL filled, "installing
+   another agent? use the existing token" warning, admin-password
+   reveal + Show existing/Copy/Hide, auto-hide 60s, Generate NEW
+   replaces existing, settings details). The install guide shows
+   where the token is copied from and where it is pasted in the
+   agent installer, with screenshots of both ends — token hidden.
+   Each app mints its own token.
+5. **Update and uninstall, documented the same way** — how to update
+   (in-app update / re-run command / new EXE/MSI over the top), what
+   is kept, and how to uninstall with the keep-data / remove-data
+   choice, each with screenshots. Windows: uninstall from Windows
+   Settings/Programs as well as any in-app option; say plainly what
+   folders/settings remain if data is kept.
+6. **Troubleshooting after install** — the common first-run problems
+   for that app (port in use, token rejected, agent not reporting)
+   with the fix and, where it helps, a screenshot of the error and
+   the corrected screen.
+
 Credit: concept, idea, product vision, founder and project management —
 Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.
 Copyright contact: KirraSyncAU@gmail.com.
