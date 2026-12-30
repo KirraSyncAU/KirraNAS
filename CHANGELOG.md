@@ -6,6 +6,21 @@
   with the password-reset field first, details refresh async with
   8s timeout, progress, plain error + Retry; save shows progress.
   list_users now single group/shadow scan + 5s cache.
+- 🔐 **Password health everywhere a password is set/changed (Rasel,
+  30 Dec 2026):** setup wizard, create/edit user, AD provision/create/
+  reset, installer admin and My Profile now share one live local
+  strength meter (bar + Weak/Fair/Strong/Excellent, length, character
+  mix, common/weak list, username match, repeated/sequence checks),
+  Essential Eight tips (14+ passphrase, unique/never reuse, MFA/passkey,
+  password manager, never share), confirm-match indicator (setup,
+  profile, installer) and the existing show/hide eye. Very weak
+  passwords are blocked client + server with a plain reason (min 8,
+  common, = username, all same character, Weak score); Fair is warned
+  but allowed. Checking is local only — never sent anywhere, never
+  logged/stored in plaintext; login/current-password/token-reveal
+  fields get no meter. Standard documented in
+  `docs/MENU-NAVIGATION-SOP.md` for all Kirra apps;
+  `tests/test_password_health.py`.
 - ❓ **Help → About for embedded/wrapper apps (Rasel, 30 Dec 2026):** KirraPhotos 0.2.5 and KirraEncode 0.1.0 gain Help → ⭐ About (no separate About tab; version/build, repository + organisation, releases/updates, changelog, issue link, credit, MIT, KirraSyncAU@gmail.com, Copy system info with no secrets; small header/footer version clicks to About). KirraCloud/KirraOffice App Store cards gain a Help → ⭐ About section crediting upstream Nextcloud/OnlyOffice (unmodified, not forked) with the same links/credit.
 - ℹ️ **Help → About standard (Rasel, 30 Dec 2026):** About moved out of
   Settings into Help → About KirraNAS (no separate About section):

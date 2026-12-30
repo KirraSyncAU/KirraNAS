@@ -3068,7 +3068,7 @@ class CaseInsensitiveUsernameTests(unittest.TestCase):
         self.assertFalse(r["ok"])
         # A genuinely new mixed-case name is created canonical/lowercase.
         r = app.user_action(form(action="create", name="Alice",
-                                 password="Secret123", role="user"))
+                                 password="Tr7!kQ9#mZ2$xW", role="user"))
         self.assertTrue(r["ok"], r)
         self.assertIn("alice", r["message"])
 
@@ -4103,7 +4103,7 @@ class CaseInsensitiveUsernameTests(unittest.TestCase):
         self.assertFalse(r["ok"])
         # A genuinely new mixed-case name is created canonical/lowercase.
         r = app.user_action(form(action="create", name="Alice",
-                                 password="Secret123", role="user"))
+                                 password="Tr7!kQ9#mZ2$xW", role="user"))
         self.assertTrue(r["ok"], r)
         self.assertIn("alice", r["message"])
 

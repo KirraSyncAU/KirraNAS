@@ -352,3 +352,40 @@ Reference implementation: KirraNVR 0.3.1 (Settings → 👥 Users).
 Credit: concept, idea, product vision, founder and project management —
 Rasel Mahmud. Developers: Ashi and Arizrah, on Rasel's team.
 Copyright contact: KirraSyncAU@gmail.com.
+
+## Password health standard (Rasel, 30 Dec 2026)
+
+Wherever a password is **set or changed** in any Kirra app — first-run /
+setup wizard, create/edit user, password reset, directory/AD user,
+installer admin, app admin / own profile — the same password health
+experience applies:
+
+1. **Live strength meter as they type** (and after Enter): bar plus
+   score label **Weak / Fair / Strong / Excellent**, character count,
+   and plain issues covering length, character mix, common/weak
+   passwords, username match/containment, and repeated/sequence
+   patterns (abcd, 1234, qwerty).
+2. **Essential Eight tips** with the meter: long passphrase (14+
+   recommended), unique — never reuse, MFA/passkey on, password
+   manager, never share.
+3. **Confirm-match indicator** wherever a repeat/confirm field exists
+   (✓ match / ✗ do not match yet), and the **show/hide eye** on every
+   password field.
+4. **Very weak is blocked, client and server**, with a plain reason:
+   under 8 characters, a common/weak password (including with digits/
+   symbols tacked on), equal to the username, all the same character,
+   or scoring Weak overall. **Fair is warned but allowed** — no extra
+   approval friction. Server rules are the authority; the meter
+   mirrors them exactly.
+5. **Local only, always:** strength checking happens in the page (and
+   on the app's own server for enforcement). The password is never
+   sent to any third party for checking, never logged, and never
+   stored in plaintext. Login, current-password and token-reveal
+   fields get **no** meter — only set/change fields
+   (`autocomplete=new-password` / `data-pw-health` marking).
+
+Reference implementation: KirraNAS portal + setup wizard + installer
+(`password_health()` / `_password_error(pw, required, username)` and
+the shared `PASSWORD_HEALTH_JS` meter in `app.py`;
+`tests/test_password_health.py`). Every Kirra app adopts the same
+scoring, labels, tips and block rules so users learn it once.
