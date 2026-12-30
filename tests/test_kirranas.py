@@ -2067,7 +2067,7 @@ class IsoConsoleTests(unittest.TestCase):
         root=Path(__file__).resolve().parent.parent
         iso=(root/"build-iso.sh").read_text()
         self.assertIn("ui vesamenu.c32",iso)
-        self.assertIn("menu title KirraNAS",iso)
+        self.assertIn("menu title $APP_NAME",iso)
         self.assertNotIn("Conflicts=getty@tty1.service\n",iso)
         self.assertIn("ConditionKernelCommandLine=!kirranas_install=1",iso)
         self.assertIn("systemctl enable getty@tty1.service",iso)
@@ -4204,3 +4204,23 @@ class TestHelpAboutWrappers(unittest.TestCase):
             for needle in ("⭐ About", "Copy system info", "Rasel Mahmud",
                            "KirraSyncAU@gmail.com"):
                 self.assertIn(needle, src)
+
+class EditUserLoadingTests(unittest.TestCase):
+    def test_edit_user_renders_form_first_into_shell_content(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        # window id exists so #win-useredit selectors resolve
+        self.assertIn("win.id='win-'+id", src)
+        # form renders into shell content, password first, async refresh
+        self.assertIn("moduleShellState.useredit", src)
+        self.assertIn("form is ready to use", src)
+        self.assertIn("AbortController", src)
+        self.assertIn("ueRetry", src)
+        edit = src[src.index("moduleShellState.useredit"):src.index("data-del",src.index("moduleShellState.useredit"))]
+        self.assertLess(edit.index("New password"), edit.index("Groups"))
+    def test_list_users_single_scan_and_cache(self):
+        src = (Path(__file__).resolve().parent.parent / "app.py").read_text()
+        body = src[src.index("def list_users"):src.index("def _admin_count")]
+        self.assertIn("_shadow_locked_map", body)
+        self.assertIn("_users_cache", body)
+        self.assertNotIn("user_groups(", body)
+        self.assertNotIn("host_user_role(", body)

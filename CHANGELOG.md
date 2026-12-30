@@ -1,5 +1,11 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 👤 **Edit user loading fix (Rasel, 30 Dec 2026):** Edit user no
+  longer sticks on "Loading…" — window ids fixed, form renders
+  immediately into the shell content column from cached list data
+  with the password-reset field first, details refresh async with
+  8s timeout, progress, plain error + Retry; save shows progress.
+  list_users now single group/shadow scan + 5s cache.
 - ❓ **Help → About for embedded/wrapper apps (Rasel, 30 Dec 2026):** KirraPhotos 0.2.5 and KirraEncode 0.1.0 gain Help → ⭐ About (no separate About tab; version/build, repository + organisation, releases/updates, changelog, issue link, credit, MIT, KirraSyncAU@gmail.com, Copy system info with no secrets; small header/footer version clicks to About). KirraCloud/KirraOffice App Store cards gain a Help → ⭐ About section crediting upstream Nextcloud/OnlyOffice (unmodified, not forked) with the same links/credit.
 - ℹ️ **Help → About standard (Rasel, 30 Dec 2026):** About moved out of
   Settings into Help → About KirraNAS (no separate About section):

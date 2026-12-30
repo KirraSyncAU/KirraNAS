@@ -2689,8 +2689,21 @@ def _password_error(pw, required=False):
     if any(c in pw for c in "\n\r\0"):
         return "password must not contain line breaks"
     return None
-def _account_locked(name, shell=""):
+def _shadow_locked_map():
+    """name -> locked, from one /etc/shadow read (no per-user passwd -S)."""
+    out={}
+    try:
+        with open("/etc/shadow") as fh:
+            for line in fh:
+                parts=line.rstrip("\n").split(":")
+                if len(parts)>1:
+                    out[parts[0]]=parts[1].startswith(("!","*"))
+    except Exception:
+        pass
+    return out
+def _account_locked(name, shell="", shadow=None):
     if shell.endswith(("nologin","false")): return True
+    if shadow is not None and name in shadow: return shadow[name]
     try:
         r=subprocess.run(["passwd","-S",name],capture_output=True,text=True,timeout=10)
         parts=r.stdout.split()
@@ -2706,28 +2719,49 @@ def _set_host_password(name,password):
         r=subprocess.run(["smbpasswd","-a","-s",name],input=f"{password}\n{password}\n",capture_output=True,text=True,timeout=30)
         if r.returncode: return {"ok":False,"error":"host password set, but SMB password failed: "+(r.stderr or r.stdout).strip()[:300]}
     return {"ok":True}
+_users_cache={"at":0,"data":None}
 def list_users():
+    # 5s cache + single group/shadow scan (Rasel 30 Dec: Edit user was
+    # stuck/slow; per-user passwd -S and repeated grp.getgrall() hurt
+    # under load). Cache invalidated by user_action writes.
+    import time as _time, copy as _copy
+    now=_time.time()
+    if _users_cache["data"] is not None and now-_users_cache["at"]<5:
+        return _copy.deepcopy(_users_cache["data"])
     users=[]
     if DEMO:
-        return [{"name":"admin","uid":0,"shell":"/bin/bash","home":"/root","groups":["sudo"],"role":"admin","source":"host","locked":False},
+        users=[{"name":"admin","uid":0,"shell":"/bin/bash","home":"/root","groups":["sudo"],"role":"admin","source":"host","locked":False},
                 {"name":"rasel","uid":1000,"shell":"/bin/bash","home":"/home/rasel","groups":["sudo","users"],"role":"admin","source":"host","locked":False}]
-    try:
-        for pw in pwd.getpwall():
-            if (pw.pw_uid!=0 and pw.pw_uid<1000) or pw.pw_uid>=60000: continue
-            users.append({"name":pw.pw_name,"uid":pw.pw_uid,"shell":pw.pw_shell,"home":pw.pw_dir,
-                          "groups":sorted(user_groups(pw.pw_name)),"role":host_user_role(pw.pw_name),
-                          "source":"host","locked":_account_locked(pw.pw_name,pw.pw_shell)})
-    except Exception: pass
-    for u in config().get("users",[]):
-        if u.get("name") and not any(x["name"].casefold()==u["name"].casefold() for x in users):
-            users.append({"name":u["name"],"uid":"","shell":"","home":"","groups":[],
-                          "role":u.get("role","user"),"source":"portal","locked":False})
+    else:
+        member_groups={}; gid_name={}
+        try:
+            for g in grp.getgrall():
+                gid_name[g.gr_gid]=g.gr_name
+                for m in g.gr_mem: member_groups.setdefault(m,set()).add(g.gr_name)
+        except Exception: pass
+        shadow=_shadow_locked_map()
+        try:
+            for pw in pwd.getpwall():
+                if (pw.pw_uid!=0 and pw.pw_uid<1000) or pw.pw_uid>=60000: continue
+                groups=set(member_groups.get(pw.pw_name,()))
+                if pw.pw_gid in gid_name: groups.add(gid_name[pw.pw_gid])
+                role="admin" if pw.pw_uid==0 or groups & set(ADMIN_GROUPS) else "user"
+                users.append({"name":pw.pw_name,"uid":pw.pw_uid,"shell":pw.pw_shell,"home":pw.pw_dir,
+                              "groups":sorted(groups),"role":role,
+                              "source":"host","locked":_account_locked(pw.pw_name,pw.pw_shell,shadow)})
+        except Exception: pass
+        for u in config().get("users",[]):
+            if u.get("name") and not any(x["name"].casefold()==u["name"].casefold() for x in users):
+                users.append({"name":u["name"],"uid":"","shell":"","home":"","groups":[],
+                              "role":u.get("role","user"),"source":"portal","locked":False})
+    _users_cache.update(at=now,data=_copy.deepcopy(users))
     return users
 def _admin_count(exclude=None):
     ex=_username_key(exclude) if exclude else None
     return sum(1 for u in list_users() if u.get("role")=="admin"
                and u["name"].casefold()!=ex and not u.get("locked"))
 def user_action(form, actor=""):
+    _users_cache.update(at=0,data=None)
     action=form.get("action",[""])[0]; typed=form.get("name",[""])[0].strip()
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_-]{0,31}$",typed or ""):
         return {"ok":False,"error":"invalid username (letters, digits, _ or -, max 32)"}
@@ -13017,7 +13051,7 @@ b.textContent=w.dataset.title;b.onclick=()=>{if(w.style.display==='none'||id!==a
 else{w.style.display='none';activeWin=null;renderTasks();}};box.appendChild(b);});}
 function syncMaxBtn(win){const b=win.querySelectorAll('.winbtn')[1];if(!b)return;const m=win.classList.contains('max');b.title=m?'Restore (floating window)':'Maximise (full right column)';b.setAttribute('aria-label',b.title);}
 function makeWin(id,title,w=860,h=600){if(wins[id]){focusWin(id);return wins[id];}
-const win=document.createElement('section');win.className='win';win.dataset.title=title;
+const win=document.createElement('section');win.className='win';win.id='win-'+id;win.dataset.title=title;
 const off=(winSeq++%6)*34,mob=innerWidth<760;win.style.cssText=`left:${mob?6:120+off}px;top:${mob?52:66+off}px;width:${Math.min(w,innerWidth-(mob?12:110))}px;height:${Math.min(h,innerHeight-(mob?112:120))}px;z-index:${++zTop}`;
 win.innerHTML=`<div class=titlebar><b></b><button class=winbtn title=Minimize>—</button><button class=winbtn title=Maximize>▢</button><button class="winbtn close" title=Close>✕</button></div><div class=winbody></div><div class=resize></div>`;
 win.querySelector('b').textContent=title;document.body.appendChild(win);wins[id]=win;
@@ -13781,27 +13815,61 @@ async function initUsers(root){
   root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{
    const u=users.find(x=>x.name===b.dataset.edit)||{name:b.dataset.edit,groups:[],shell:'/bin/bash'};
    openModule('useredit','Edit user — '+u.name,720,620);
-   const body=document.querySelector('#win-useredit .winbody');
+   // Render into the shell content column, form FIRST from cached list
+   // data (Rasel 30 Dec: stuck on Loading…). Bug was querying
+   // '#win-useredit .winbody' when windows had no such id, and writing
+   // over the whole shell body. Password reset is first so it is
+   // usable immediately; details refresh async with timeout/retry.
+   const body=(moduleShellState.useredit&&moduleShellState.useredit.content)
+     ||document.querySelector('#win-useredit .app-content')
+     ||document.querySelector('#win-useredit .winbody');
+   if(!body)return;
    body.innerHTML=`<h2>Edit user: ${esc(u.name)}</h2>
+   <div id=userEditStatus class=muted>⏳ Refreshing details… form is ready to use.</div>
    <form id=userEditForm>
+   <p><label>🔑 New password (blank = unchanged; also sets SMB password)<br>
+     <input name=password type=password autocomplete=new-password style="width:100%"></label></p>
    <p><label>Username<br><input value="${esc(u.name)}" disabled></label></p>
-   <p><label>UID / source<br><input value="${esc(u.uid)} · ${esc(u.source)}" disabled></label></p>
-   <p><label>Home folder<br><input value="${esc(u.home||'')}" disabled></label></p>
+   <p><label>UID / source<br><input id=ueUid value="${esc(u.uid)} · ${esc(u.source)}" disabled></label></p>
+   <p><label>Home folder<br><input id=ueHome value="${esc(u.home||'')}" disabled></label></p>
    <p><label>Groups (comma-separated)<br><input name=groups value="${esc((u.groups||[]).join(','))}" style="width:100%"></label></p>
    <p><label>Shell<br><select name=shell>
      ${['/bin/bash','/bin/sh','/usr/sbin/nologin','/bin/false'].map(sh=>
        `<option ${u.shell===sh?'selected':''}>${sh}</option>`).join('')}</select></label></p>
-   <p><label>New password (blank = unchanged; also sets SMB password)<br>
-     <input name=password type=password style="width:100%"></label></p>
    <p><label><input type=checkbox name=lock value=1 ${u.locked?'checked':''}> Account locked</label></p>
    <div class=btnrow><button>Save changes</button>
    <button type=button class=ghost onclick="openModule('users','Users')">Back to Users</button></div>
    </form><div id=userEditMsg></div>`;
-   body.querySelector('#userEditForm').onsubmit=async e=>{
+   const form=body.querySelector('#userEditForm');let dirty=false;
+   form.addEventListener('input',()=>dirty=true);
+   const status=body.querySelector('#userEditStatus');
+   const refresh=async()=>{
+    status.innerHTML='⏳ Refreshing details… form is ready to use.';
+    try{
+     const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),8000);
+     const fresh=await(await fetch('/api/users',{signal:ctl.signal})).json();
+     clearTimeout(timer);
+     const f=Array.isArray(fresh)&&fresh.find(x=>x.name===u.name);
+     if(f&&!dirty){
+      form.groups.value=(f.groups||[]).join(',');form.shell.value=f.shell||'/bin/bash';
+      form.lock.checked=!!f.locked;
+      body.querySelector('#ueUid').value=(f.uid??'')+' · '+(f.source||'');
+      body.querySelector('#ueHome').value=f.home||'';
+     }
+     status.textContent=f?'✅ Details up to date.':'⚠️ Could not refresh details — showing last known values.';
+    }catch(e){
+     status.innerHTML='⚠️ Refresh timed out or failed — form still works with last known values. <button type=button class=ghost id=ueRetry>↻ Retry</button>';
+     const rb=body.querySelector('#ueRetry');if(rb)rb.onclick=refresh;
+    }};
+   refresh();
+   form.onsubmit=async e=>{
     e.preventDefault();const d=Object.fromEntries(new FormData(e.target));
-    const r=await post('/api/users',{action:'edit',name:u.name,groups:d.groups,shell:d.shell,
-     password:d.password||'',lock:d.lock?'1':'',unlock:d.lock?'':'1'});
-    body.querySelector('#userEditMsg').innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';load();};
+    const msg=body.querySelector('#userEditMsg');msg.innerHTML='<p class=muted>⏳ Saving…</p>';
+    try{
+     const r=await post('/api/users',{action:'edit',name:u.name,groups:d.groups,shell:d.shell,
+     password:d.password||'',lock:d.lock?'1':'0'});
+     msg.innerHTML='<p>'+esc(r.message||r.error||'')+'</p>';if(r.ok||r.message)load();
+    }catch(err){msg.innerHTML='<p>⚠️ Save failed — check connection and try again.</p>';}};
   });
   root.querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{
    const name=b.dataset.del;
