@@ -230,17 +230,121 @@ def _hash_pw(password, salt=None):
     return {"salt": salt, "password_hash": digest}
 
 
-def setup_own_login(username, password):
+# ---------- password health (set/change only; never login/token) ----------
+# Checked locally in the browser as the user types and again here on
+# the server. The plaintext is never logged or stored — only the
+# salted hash above is saved. Very weak passwords are blocked with a
+# plain reason; Fair ones are allowed with a warning.
+_COMMON_PASSWORDS = frozenset("""
+password passw0rd p@ssw0rd letmein welcome admin administrator root user
+login guest default changeme qwerty qwertyuiop asdf asdfgh zxcvbn
+abc123 abcd1234 123456 1234567 12345678 123456789 1234567890 111111
+123123 654321 7777777 qazwsx 1q2w3e 1q2w3e4r q1w2e3r4 football
+baseball monkey dragon master sunshine iloveyou princess superman
+batman shadow michael jennifer jordan hunter charlie thomas jessica
+pepper daniel access flower hottie loveme zaq1xsw2 freedom whatever
+trustno1 starwars computer michelle samsung internet server backup
+kirra kirranas kirrabackup nas synology qnap australia sydney melbourne
+summer winter spring autumn hello123 test123 demo123 secret secret123
+""".split())
+
+
+def _is_common(pw):
+    low = pw.casefold()
+    if low in _COMMON_PASSWORDS:
+        return True
+    # Common word with a digit/symbol tail (password1, welcome2026!) is
+    # still common — attackers try those first.
+    core = re.sub(r"[\d\W_]+$", "", low)
+    return len(core) >= 4 and core in _COMMON_PASSWORDS
+
+
+def password_health(password, username=""):
+    """Score a NEW password. Pure/local: no logging, no storage."""
+    pw = password or ""
+    user = (username or "").strip().casefold()
+    low = pw.casefold()
+    classes = sum(bool(re.search(p, pw)) for p in
+                  (r"[a-z]", r"[A-Z]", r"\d", r"[^A-Za-z0-9]"))
+    common = _is_common(pw)
+    equals_user = bool(user) and low == user
+    contains_user = bool(user) and len(user) >= 3 and user in low
+    repeated = bool(re.search(r"(.)\1\1", pw))
+    sequence = any(s in low for s in
+                   ("1234", "2345", "3456", "4567", "5678", "6789",
+                    "abcd", "bcde", "qwer", "wert", "asdf", "zxcv"))
+    score = 0
+    score += min(len(pw), 20) * 2          # length matters most
+    score += classes * 8                   # mix of character types
+    if len(pw) >= 14:
+        score += 10                        # passphrase length
+    if len(pw) >= 20:
+        score += 6
+    if common:
+        score -= 45
+    if equals_user:
+        score -= 60
+    elif contains_user:
+        score -= 15
+    if repeated:
+        score -= 8
+    if sequence:
+        score -= 8
+    if classes <= 1:
+        score -= 10
+    score = max(0, min(100, score))
+    label = ("Weak" if score < 35 else "Fair" if score < 60
+             else "Strong" if score < 82 else "Excellent")
+    reasons = []
+    if len(pw) < 8:
+        reasons.append("Too short — use at least 8 characters "
+                       "(14+ as a passphrase is much stronger).")
+    if common:
+        reasons.append("This is a common/weak password attackers try "
+                       "first — choose something unique.")
+    if equals_user:
+        reasons.append("Password must not be the same as the username.")
+    blocked = bool(reasons)
+    if blocked:
+        label = "Weak"
+    warnings = []
+    if not blocked and label in ("Weak", "Fair"):
+        warnings.append(f"{label} only — a longer passphrase (14+ "
+                        "characters) would be much stronger.")
+    if contains_user and not equals_user:
+        warnings.append("It contains the username — avoid that.")
+    if repeated or sequence:
+        warnings.append("Avoid repeats and sequences like aaa, 1234 "
+                        "or qwerty.")
+    return {"score": score, "label": label, "blocked": blocked,
+            "reasons": reasons, "warnings": warnings,
+            "checks": {"length": len(pw), "length_ok": len(pw) >= 8,
+                       "passphrase": len(pw) >= 14, "classes": classes,
+                       "common": common, "equals_username": equals_user,
+                       "contains_username": contains_user}}
+
+
+def setup_own_login(username, password, confirm=None):
     username = (username or "").strip()
     if not username:
         return {"ok": False, "error": "Username is required."}
-    if len(password or "") < 8:
-        return {"ok": False, "error": "Password at least 8 characters."}
+    if confirm is not None and confirm != (password or ""):
+        return {"ok": False,
+                "error": "Passwords do not match — type the same "
+                         "password in both boxes."}
+    health = password_health(password, username)
+    if health["blocked"]:
+        return {"ok": False, "error": " ".join(health["reasons"]),
+                "password_health": health}
     _settings()["auth"] = {"username": username, **_hash_pw(password)}
     _settings()["setup_done"] = True
     save_config()
-    return {"ok": True, "message": "Own login created. Sign in with it, "
-            "or keep using Continue with KirraNAS from the Gatekeeper."}
+    r = {"ok": True, "message": "Own login created. Sign in with it, "
+         "or keep using Continue with KirraNAS from the Gatekeeper.",
+         "password_health": health}
+    if health["warnings"]:
+        r["warning"] = " ".join(health["warnings"])
+    return r
 
 
 def setup_skip_login():
@@ -295,19 +399,92 @@ def _auth_page(kind):
 can reach this NAS), or continue without one on a trusted LAN — the
 KirraNAS Gatekeeper (Continue with KirraNAS) still fronts this app
 either way. Existing jobs and settings are kept exactly as they are.</p>
-<form id=f><input name=username placeholder="Username" required>
-<input name=password type=password placeholder="Password (min 8)" required>
+<form id=f><input name=username id=username placeholder="Username" autocomplete=username required>
+<div class=pwrow><input name=password id=password type=password placeholder="New password (min 8, passphrase 14+ best)" autocomplete=new-password required>
+<button type=button class=eye aria-label="Show or hide password" onclick="toggleEye('password',this)">👁</button></div>
+<div class=pwmeter aria-live=polite><div class=pwbar><div id=pwfill></div></div>
+<span id=pwlabel>Password strength: —</span></div>
+<ul id=pwchecks class=pwchecks>
+<li id=ck-len>At least 8 characters (14+ passphrase is best)</li>
+<li id=ck-mix>Mix of letters, numbers and symbols</li>
+<li id=ck-common>Not a common/weak password</li>
+<li id=ck-user>Not the same as the username</li>
+<li id=ck-match>Both password boxes match</li></ul>
+<p id=pwwarn class=pwwarn role=alert></p>
+<div class=pwrow><input name=confirm id=confirm type=password placeholder="Confirm new password" autocomplete=new-password required>
+<button type=button class=eye aria-label="Show or hide confirm password" onclick="toggleEye('confirm',this)">👁</button></div>
+<p class=muted style="font-size:12px">Essential Eight password tips: use a long
+unique passphrase (14+ characters), never reuse or share it, store it in a
+password manager, and turn on MFA / a passkey wherever the app offers it.
+Strength is checked on this device only — your password is never sent
+anywhere for checking, logged, or stored in plain text.</p>
 <button>Create own login</button></form>
 <p><button class=alt onclick="skip()">Continue without own login (trusted LAN only)</button></p>
 <script>
 const H={'X-KirraBackup':'1','Content-Type':'application/json'};
+const COMMON=new Set(__COMMON__);
+const $=id=>document.getElementById(id);
+function toggleEye(id,btn){const i=$(id);const show=i.type==='password';
+ i.type=show?'text':'password';btn.textContent=show?'🙈':'👁';
+ btn.title=show?'Hide password':'Show password';}
+function isCommon(pw){const low=pw.toLowerCase();if(COMMON.has(low))return true;
+ const core=low.replace(/[0-9\\W_]+$/,'');return core.length>=4&&COMMON.has(core);}
+function pwHealth(pw,user){user=(user||'').trim().toLowerCase();const low=pw.toLowerCase();
+ const classes=[/[a-z]/,/[A-Z]/,/\\d/,/[^A-Za-z0-9]/].filter(r=>r.test(pw)).length;
+ const common=isCommon(pw),eq=!!user&&low===user,
+  contains=!!user&&user.length>=3&&low.includes(user),
+  rep=/(.)\\1\\1/.test(pw),
+  seq=['1234','2345','3456','4567','5678','6789','abcd','bcde','qwer','wert','asdf','zxcv'].some(s=>low.includes(s));
+ let score=Math.min(pw.length,20)*2+classes*8+(pw.length>=14?10:0)+(pw.length>=20?6:0);
+ if(common)score-=45;if(eq)score-=60;else if(contains)score-=15;
+ if(rep)score-=8;if(seq)score-=8;if(classes<=1)score-=10;
+ score=Math.max(0,Math.min(100,score));
+ let label=score<35?'Weak':score<60?'Fair':score<82?'Strong':'Excellent';
+ const reasons=[];
+ if(pw.length<8)reasons.push('Too short — use at least 8 characters (14+ as a passphrase is much stronger).');
+ if(common)reasons.push('This is a common/weak password attackers try first — choose something unique.');
+ if(eq)reasons.push('Password must not be the same as the username.');
+ if(reasons.length)label='Weak';
+ const warnings=[];
+ if(!reasons.length&&(label==='Weak'||label==='Fair'))warnings.push(label+' only — a longer passphrase (14+ characters) would be much stronger.');
+ if(contains&&!eq)warnings.push('It contains the username — avoid that.');
+ if(rep||seq)warnings.push('Avoid repeats and sequences like aaa, 1234 or qwerty.');
+ return{score,label,blocked:!!reasons.length,reasons,warnings,classes,common,eq};}
+function renderPw(){const pw=$('password').value,cf=$('confirm').value;
+ const h=pwHealth(pw,$('username').value);
+ const colours={Weak:'#e5484d',Fair:'#f5a524',Strong:'#46a758',Excellent:'#30a46c'};
+ $('pwfill').style.width=(pw?Math.max(h.score,4):0)+'%';
+ $('pwfill').style.background=colours[h.label];
+ $('pwlabel').textContent='Password strength: '+(pw?h.label+' ('+pw.length+' characters)':'—');
+ const mark=(id,ok)=>{$(id).textContent=(ok?'✓ ':'✗ ')+$(id).textContent.replace(/^[✓✗] /,'');
+  $(id).style.color=ok?'#7ee2a8':'#ffb3b8';};
+ mark('ck-len',pw.length>=8);mark('ck-mix',h.classes>=3);
+ mark('ck-common',!!pw&&!h.common);mark('ck-user',!!pw&&!h.eq);
+ mark('ck-match',!!pw&&pw===cf);
+ $('pwwarn').textContent=pw?[...h.reasons,...h.warnings,
+  ...(cf&&pw!==cf?['Passwords do not match — type the same password in both boxes.']:[])].join(' '):'';
+ return h;}
+['username','password','confirm'].forEach(id=>$(id).addEventListener('input',renderPw));
+renderPw();
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+ const h=renderPw();
+ if(h.blocked){$('pwwarn').textContent=h.reasons.join(' ');$('password').focus();return;}
+ if($('password').value!==$('confirm').value){
+  $('pwwarn').textContent='Passwords do not match — type the same password in both boxes.';
+  $('confirm').focus();return;}
+ if((h.label==='Weak'||h.label==='Fair')&&!confirm('This password is only '+h.label+'. '+
+  h.warnings.join(' ')+' Use it anyway?'))return;
  const d=Object.fromEntries(new FormData(e.target));
  const r=await(await fetch('/api/setup',{method:'POST',headers:H,body:JSON.stringify(d)})).json();
- if(r.ok)location.href='/login';else alert(r.error||'Setup failed');};
+ if(r.ok)location.href='/login';
+ else{$('pwwarn').textContent=r.error||'Setup failed';}};
 async function skip(){const r=await(await fetch('/api/setup',{method:'POST',headers:H,body:JSON.stringify({skip:true})})).json();
  if(r.ok)location.href='/';else alert(r.error||'Setup failed');}
 </script>"""
+        # Same common-password list the server enforces, so the live
+        # meter and the server block agree exactly.
+        body = body.replace("__COMMON__",
+                            json.dumps(sorted(_COMMON_PASSWORDS)))
     else:
         title = "KirraBackup &amp; Sync — sign in"
         body = """<p>Sign in with this app's own login, or go back to KirraNAS
@@ -330,6 +507,13 @@ document.getElementById('f').onsubmit=async e=>{e.preventDefault();
 button{{background:#f5c542;border:0;border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer;margin:6px 6px 0 0}}
 button.alt{{background:#4b3685;color:#fff}}
 input{{background:#140a29;color:#fff;border:1px solid #4b3685;border-radius:8px;padding:8px;margin:4px;display:block;width:92%}}
+.pwrow{{display:flex;align-items:center;gap:4px}}.pwrow input{{flex:1}}
+button.eye{{background:#4b3685;padding:8px 10px;margin:4px 0}}
+.pwmeter{{display:flex;align-items:center;gap:10px;margin:8px 4px}}
+.pwbar{{flex:1;height:10px;background:#140a29;border:1px solid #4b3685;border-radius:6px;overflow:hidden}}
+#pwfill{{height:100%;width:0;transition:width .2s}}
+.pwchecks{{margin:4px;padding-left:18px;font-size:13px}}
+.pwwarn{{color:#ffb3b8;min-height:1em;margin:6px 4px}}
 .muted{{color:#b9a8e8}}</style></head><body><div class=card>
 <h1>{title}</h1>{body}
 <p class=muted style="font-size:12px">KirraBackup &amp; Sync {VERSION}. Concept, idea and project management — Rasel Mahmud (founder). Developers: Ashi and Arizrah. Copyright contact: KirraSyncAU@gmail.com.</p>
@@ -458,7 +642,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 r = (setup_skip_login() if data.get("skip") else
                      setup_own_login(data.get("username", ""),
-                                     data.get("password", "")))
+                                     data.get("password", ""),
+                                     data.get("confirm")))
             self._send_json(200 if r["ok"] else 400, r)
         elif path == "/api/login":
             if not check_own_login(data.get("username", ""),

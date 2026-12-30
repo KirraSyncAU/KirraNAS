@@ -195,10 +195,10 @@ class KirraBackupAppDropIn(unittest.TestCase):
             # first-run wizard + own login (username case-insensitive,
             # password case-sensitive), jobs untouched by setup
             self.assertFalse(kb.setup_done())
-            self.assertTrue(kb.setup_own_login("Admin", "secret123")["ok"])
+            self.assertTrue(kb.setup_own_login("Admin", "Correct-Horse-Battery-42!")["ok"])
             self.assertTrue(kb.setup_done())
-            self.assertTrue(kb.check_own_login("admin", "secret123"))
-            self.assertFalse(kb.check_own_login("admin", "SECRET123"))
+            self.assertTrue(kb.check_own_login("admin", "Correct-Horse-Battery-42!"))
+            self.assertFalse(kb.check_own_login("admin", "correct-horse-battery-42!"))
             self.assertTrue(kb.login_required(""))
             tok = kb.new_session("Admin")
             self.assertFalse(kb.login_required(
