@@ -1,5 +1,13 @@
 # KirraNAS OS changelog
 ## Unreleased
+- 🖱️ **Menu fix (Rasel, 30 Dec 2026):** after refresh no menu opened
+  — an extra `]` left in the Settings module sections by the
+  Help → About move made the whole main page script a SyntaxError,
+  so `openModule`/`toggleMenu` were never defined. Bracket removed;
+  the Help → About Copy-system-info `join('\n')` escaping fixed too.
+  New `tests/test_menu_js.py` renders the demo page, syntax-checks
+  every script block with node, and asserts every onclick handler
+  is defined, so a dead-menu page cannot ship again.
 - 👤 **Edit user loading fix (Rasel, 30 Dec 2026):** Edit user no
   longer sticks on "Loading…" — window ids fixed, form renders
   immediately into the shell content column from cached list data
