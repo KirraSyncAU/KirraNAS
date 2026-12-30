@@ -4153,3 +4153,33 @@ class LxcFastInstallTests(unittest.TestCase):
         self.assertIn("KIRRA_CONTAINER=1", creator)
         self.assertIn("START_TS", creator)
 
+
+class BaseIsoOverlayTests(unittest.TestCase):
+    def test_overlay_params_and_manifest(self):
+        root = Path(__file__).resolve().parent.parent
+        script = (root / "build-iso.sh").read_text()
+        for frag in ("--app-name=", "--app-slug=", "--app-icon=",
+                     "--default-app=", "--app-port=", "iso-overlay.json",
+                     'OUT="${APP_SLUG}-${VERSION}-${ARCH}.iso"'):
+            self.assertIn(frag, script)
+        doc = (root / "docs/BASE-ISO.md").read_text()
+        self.assertIn("one base", doc.lower())
+        self.assertIn("Implemented vs documented", doc)
+
+    def test_overlay_dry_run(self):
+        import subprocess
+        root = Path(__file__).resolve().parent.parent
+        out = subprocess.run(
+            ["bash", "build-iso.sh", "--dry-run", "--arch=amd64",
+             "--version=0.5.3", "--app-name=KirraWatch",
+             "--app-slug=kirrawatch", "--default-app=kirrawatch",
+             "--app-port=9443"],
+            cwd=root, capture_output=True, text=True, timeout=60).stdout
+        self.assertIn("app_slug=kirrawatch", out)
+        self.assertIn("kirrawatch-0.5.3-amd64.iso", out)
+        out = subprocess.run(
+            ["bash", "build-iso.sh", "--dry-run", "--arch=i386",
+             "--version=0.3.5.7"],
+            cwd=root, capture_output=True, text=True, timeout=60).stdout
+        self.assertIn("app_slug=kirranas", out)
+        self.assertIn("kirranas-0.3.5.7-i386.iso", out)

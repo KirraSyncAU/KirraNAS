@@ -8,14 +8,33 @@ VERSION="${KIRRANAS_VERSION:-0.3.2}"
 ARCH="${KIRRANAS_ARCH:-amd64}"          # amd64 | i386
 UEFI="${KIRRANAS_UEFI:-1}"              # 1 = add GRUB EFI boot (amd64)
 INSTALLER="${KIRRANAS_INSTALLER:-1}"    # 1 = install-to-disk option
+# Base-ISO overlay (Rasel 30 Dec 2026): ONE base KirraNAS ISO template,
+# reused for app ISOs by parameters only -- never fork the builder.
+#   --app-name=KirraWatch --app-slug=kirrawatch \
+#   --app-icon=path/to/icon.png --default-app=kirrawatch --app-port=9443
+# Defaults reproduce the plain KirraNAS ISO exactly.
+APP_NAME="${KIRRA_APP_NAME:-KirraNAS}"
+APP_SLUG="${KIRRA_APP_SLUG:-kirranas}"
+APP_ICON="${KIRRA_APP_ICON:-}"
+DEFAULT_APP="${KIRRA_DEFAULT_APP:-}"
+APP_PORT="${KIRRA_APP_PORT:-8768}"
 for arg in "$@"; do
   case "$arg" in
     --arch=*) ARCH="${arg#--arch=}";;
     --uefi) UEFI=1;; --no-uefi) UEFI=0;;
     --installer) INSTALLER=1;; --no-installer) INSTALLER=0;;
     --version=*) VERSION="${arg#--version=}";;
+    --app-name=*) APP_NAME="${arg#--app-name=}";;
+    --app-slug=*) APP_SLUG="${arg#--app-slug=}";;
+    --app-icon=*) APP_ICON="${arg#--app-icon=}";;
+    --default-app=*) DEFAULT_APP="${arg#--default-app=}";;
+    --app-port=*) APP_PORT="${arg#--app-port=}";;
   esac
 done
+case "$APP_SLUG" in *[!a-z0-9-]*|"") echo "Bad --app-slug: $APP_SLUG (a-z0-9-)" >&2; exit 1;; esac
+case "$APP_PORT" in *[!0-9]*|"") echo "Bad --app-port: $APP_PORT" >&2; exit 1;; esac
+[ -z "$APP_ICON" ] || [ -f "$APP_ICON" ] || { echo "ERROR: --app-icon not found: $APP_ICON" >&2; exit 1; }
+VOLID="$(printf '%s' "$APP_SLUG" | tr 'a-z-' 'A-Z_' | cut -c1-32)"
 case "$ARCH" in amd64|i386) ;; *) echo "Unsupported arch: $ARCH (amd64|i386)" >&2; exit 1;; esac
 # Debian 13 (trixie) dropped i386 as a release architecture (no installer/
 # live images), so the 32-bit NAS-only build uses bookworm. 32-bit has no
@@ -25,7 +44,7 @@ if [ "$ARCH" = i386 ]; then
 else
   DIST="${KIRRANAS_DIST:-trixie}"; FLAVOUR=amd64
 fi
-OUT="kirranas-${VERSION}-${ARCH}.iso"
+OUT="${APP_SLUG}-${VERSION}-${ARCH}.iso"
 WORK="${KIRRANAS_ISO_WORK:-$PWD/iso-build-$ARCH}"
 # Resolve before cd "$WORK" below, or the repo fallback points at iso-build/.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -33,7 +52,9 @@ DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   echo "Usage: sudo ./build-iso.sh [--dry-run] [--arch=amd64|i386] [--uefi|--no-uefi] [--installer|--no-installer] [--version=X.Y.Z]"
-  echo "Builds $OUT with Debian live-build. See docs/ISO.md."
+  echo "       [--app-name=NAME] [--app-slug=slug] [--app-icon=path] [--default-app=id] [--app-port=PORT]"
+  echo "Builds $OUT with Debian live-build. One base ISO template; app ISOs"
+  echo "reuse it via the overlay parameters. See docs/BASE-ISO.md."
   exit 0
 fi
 
@@ -59,6 +80,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] lb config --distribution $DIST --architectures $ARCH --binary-images iso-hybrid (UEFI=$UEFI installer=$INSTALLER)"
   echo "[dry-run] packages: python3 samba samba-ad-dc krb5-user nfs rclone $([ "$ARCH" = amd64 ] && echo docker.io docker-compose || echo '(no Docker on 32-bit)')"
   echo "[dry-run] hook: copy KirraNAS to /opt/kirranas, enable kirranas.service (port 8768); optional apps bundled (KirraWatch v0.5.0, install only if chosen)"
+  echo "[dry-run] overlay: app_name=$APP_NAME app_slug=$APP_SLUG default_app=${DEFAULT_APP:-none} app_port=$APP_PORT app_icon=${APP_ICON:-none} volid=$VOLID"
   echo "[dry-run] lb build  ->  $OUT"
   exit 0
 fi
@@ -116,7 +138,7 @@ cat > config/bootloaders/isolinux/isolinux.cfg <<EOF
 # boots the default silently after the timeout and the Install entry
 # is never seen (Rasel's 32-bit NAS, 25 Dec 2026).
 ui vesamenu.c32
-menu title KirraNAS OS $VERSION ($ARCH) - choose Live or Install
+menu title $APP_NAME OS $VERSION ($ARCH) - choose Live or Install
 menu color title 1;37;44 #ffffffff #00000000 std
 include live.cfg
 default live-$ARCH
@@ -127,13 +149,13 @@ EOF
 # (the only architecture this script builds) to match isolinux.cfg default.
 cat > config/bootloaders/isolinux/live.cfg <<EOF
 label live-$ARCH
-	menu label ^Live KirraNAS ($ARCH)
+	menu label ^Live $APP_NAME ($ARCH)
 	menu default
 	kernel /live/vmlinuz
 	append initrd=/live/initrd.img boot=live config components quiet
 
 label install-$ARCH
-	menu label ^Install KirraNAS to disk (erases chosen disk only)
+	menu label ^Install $APP_NAME to disk (erases chosen disk only)
 	kernel /live/vmlinuz
 	append initrd=/live/initrd.img boot=live config components kirranas_install=1 quiet
 
@@ -282,6 +304,19 @@ mkdir -p config/includes.chroot/opt/kirranas/apps && cp -a "$REPO_DIR"/apps/kirr
 cp -a "$REPO_DIR"/apps/kirraplaysuite config/includes.chroot/opt/kirranas/apps/ 2>/dev/null || true
 for _a in kirraencode kirrabackup kirrawatch; do cp -a "$REPO_DIR/apps/$_a" config/includes.chroot/opt/kirranas/apps/ 2>/dev/null || true; done
 mkdir -p config/includes.chroot/opt/kirranas/docs && cp -a "$REPO_DIR"/docs/screenshot-*.svg config/includes.chroot/opt/kirranas/docs/ 2>/dev/null || true
+
+# Base-ISO overlay manifest: the ONE place app-ISO identity lives.
+# Portal/first-boot reads /etc/kirranas/iso-overlay.json (default app
+# to open/install, app port); base KirraNAS ISO ships slug=kirranas.
+mkdir -p config/includes.chroot/etc/kirranas
+cat > config/includes.chroot/etc/kirranas/iso-overlay.json <<OVEREOF
+{"app_name": "$APP_NAME", "app_slug": "$APP_SLUG", "default_app": "$DEFAULT_APP", "app_port": $APP_PORT, "base": "kirranas", "version": "$VERSION", "arch": "$ARCH"}
+OVEREOF
+cp config/includes.chroot/etc/kirranas/iso-overlay.json config/includes.chroot/opt/kirranas/iso-overlay.json
+if [ -n "$APP_ICON" ]; then
+  mkdir -p config/includes.chroot/opt/kirranas/assets
+  cp -a "$APP_ICON" "config/includes.chroot/opt/kirranas/assets/app-icon.${APP_ICON##*.}"
+fi
 
 # live-build 3.0 runs config/hooks/*.chroot; newer live-build runs
 # config/hooks/live/*.hook.chroot. Write both (hook is idempotent).
@@ -476,24 +511,24 @@ set timeout=10
 set default=0
 # Standalone GRUB starts with root=(memdisk) (the embedded config), so
 # /live/vmlinuz is NOT found until root is pointed at the ISO volume.
-# Search by volume label (set via xorriso -volid KIRRANAS below), with a
+# Search by volume label (set via xorriso -volid "$VOLID" below), with a
 # file-search fallback for USB/dd boots where the label may differ.
 insmod part_gpt
 insmod part_msdos
 insmod iso9660
-search --no-floppy --set=root --label KIRRANAS
+search --no-floppy --set=root --label $VOLID
 if [ -z "\$root" ] || [ "\$root" = "memdisk" ]; then
   search --no-floppy --set=root --file /$KERNEL
 fi
-menuentry "Live KirraNAS (amd64)" {
+menuentry "Live $APP_NAME (amd64)" {
   linux /$KERNEL boot=live config quiet
   initrd /$INITRD
 }
-menuentry "Install KirraNAS to disk (erases chosen disk only)" {
+menuentry "Install $APP_NAME to disk (erases chosen disk only)" {
   linux /$KERNEL boot=live config kirranas_install=1 quiet
   initrd /$INITRD
 }
-menuentry "Live KirraNAS (failsafe)" {
+menuentry "Live $APP_NAME (failsafe)" {
   linux /$KERNEL boot=live config noapic noapm nodma nomce nolapic nomodeset nosmp vga=normal
   initrd /$INITRD
 }
@@ -509,7 +544,7 @@ GRUBCFG
     mcopy -i "$EFIWORK/efiboot.img" "$EFIWORK/iso/EFI/BOOT/BOOTX64.EFI" ::/EFI/BOOT/
     cp "$EFIWORK/efiboot.img" "$EFIWORK/iso/EFI/BOOT/efiboot.img"
     xorriso -as mkisofs -iso-level 3 -full-iso9660-filenames \
-      -volid KIRRANAS -output "$REPO_DIR/$OUT.uefi" \
+      -volid "$VOLID" -output "$REPO_DIR/$OUT.uefi" \
       -isohybrid-mbr /usr/lib/ISOLINUX/isohdpfx.bin \
       -eltorito-boot isolinux/isolinux.bin -eltorito-catalog isolinux/boot.cat \
       -no-emul-boot -boot-load-size 4 -boot-info-table \
