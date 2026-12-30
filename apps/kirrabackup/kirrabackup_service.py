@@ -41,6 +41,29 @@ service_mode = False
 def job_state(jid):
     return store.state.setdefault("jobs", {}).setdefault(jid, {"status": "idle", "progress": 0})
 
+EMBEDDED_SERVER_ID = "this-kirranas"
+
+def embedded_nas():
+    """This KirraNAS, when running embedded inside it (Rasel, 30 Dec
+    2026): KirraNAS passes its name/address in the environment (the
+    embedded app.py wrapper fills them from the host when unset), so
+    the NAS auto-connects — no address or secret key to paste.
+    Standalone (Windows PC) has neither variable and stays manual."""
+    url = os.environ.get("KIRRABACKUP_EMBEDDED_NAS_URL", "").strip().rstrip("/")
+    if not url and store.config.get("kirranas_embedded"):
+        # Embedded wrapper marker: address from the OIDC issuer
+        # KirraNAS provisioned, else this host's portal address.
+        url = (os.environ.get("KIRRABACKUP_OIDC_ISSUER", "").strip().rstrip("/")
+               or f"https://{socket.gethostname() or 'kirranas'}:8768")
+    if not url:
+        return None
+    name = os.environ.get("KIRRABACKUP_EMBEDDED_NAS_NAME", "").strip()
+    if not name:
+        host = socket.gethostname() or ""
+        # Docker container ids are not a NAS name.
+        name = host if host and not re.fullmatch(r"[0-9a-f]{12}", host) else "KirraNAS"
+    return {"name": name, "url": url}
+
 def servers():
     cfg = store.config
     if not cfg.get("servers") and cfg.get("kirranas_url"):  # migrate legacy single
@@ -48,7 +71,31 @@ def servers():
             "url": cfg["kirranas_url"], "token": cfg.get("kirranas_token", ""),
             "status": "disconnected"}]
         store.save_config()
-    return cfg.setdefault("servers", [])
+    lst = cfg.setdefault("servers", [])
+    nas = embedded_nas()
+    if nas:
+        # Auto-register this NAS first, connected, token-free (local
+        # trust: same machine, Gatekeeper/SSO in front). Idempotent:
+        # refresh name/address/status, never duplicate, keep manual
+        # servers for other KirraNAS untouched.
+        entry = next((s for s in lst if s.get("id") == EMBEDDED_SERVER_ID), None)
+        want = {"id": EMBEDDED_SERVER_ID,
+                "name": f"This KirraNAS ({nas['name']})",
+                "url": nas["url"], "token": "", "embedded": True,
+                "status": "connected"}
+        if entry is None:
+            want["last_seen"] = datetime.now().isoformat(timespec="seconds")
+            lst.insert(0, want); store.save_config()
+            store.log("This KirraNAS auto-connected",
+                      "Embedded in KirraNAS — no secret key needed.")
+        elif any(entry.get(k) != v for k, v in want.items()):
+            entry.update(want); entry.pop("error", None)
+            entry["last_seen"] = datetime.now().isoformat(timespec="seconds")
+            store.save_config()
+        if lst[0].get("id") != EMBEDDED_SERVER_ID:
+            lst.remove(entry); lst.insert(0, entry); store.save_config()
+        cfg["mode"] = "kirranas"
+    return lst
 
 def _nas_post(server, path, payload, timeout=5):
     """POST to a KirraNAS with its secret key, KirraWatch-agent style:
@@ -80,6 +127,9 @@ def _nas_post(server, path, payload, timeout=5):
         return False, f"Cannot reach KirraNAS at {server.get('url','')}: {e}"
 
 def test_server(server):
+    if server.get("embedded") or server.get("id") == EMBEDDED_SERVER_ID:
+        return True, ("🟢 This KirraNAS is auto-connected — KirraBackup "
+                      "runs inside it, so no secret key is needed.")
     if not server.get("url"): return False, "Enter the KirraNAS address first."
     if not unprotect_secret(server.get("token","")): return False, "Paste the secret key from KirraNAS portal (Settings → Security → Agent keys) first."
     return _nas_post(server, "/api/agent/backup-heartbeat",
@@ -88,6 +138,10 @@ def test_server(server):
 
 def heartbeat():
     for srv in servers():
+        if srv.get("embedded"):  # local: nothing to report over HTTP
+            srv["status"] = "connected"
+            srv["last_seen"] = datetime.now().isoformat(timespec="seconds")
+            continue
         if srv.get("status") != "connected": continue
         ok, msg = _nas_post(srv, "/api/agent/backup-heartbeat",
             {"app": "kirrabackup", "version": VERSION,
@@ -553,17 +607,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data))); self.end_headers()
             self.wfile.write(data); return
         if self.path == "/api/state":
+            servers()  # auto-register This KirraNAS before copying
             cfg = json.loads(json.dumps(store.config))
+            cfg["embedded_nas"] = embedded_nas()
             cfg["kirranas_token"] = "***" if cfg.get("kirranas_token") else ""
             for sh in cfg.get("shares", []): sh["password"] = "***" if sh.get("password") else ""
             for bs in cfg.get("backup_servers", []): bs["password"] = "***" if bs.get("password") else ""
             for s in cfg.get("servers", []):
                 s["token"] = "***" if s.get("token") else ""  # secret never shown back
             cfg["agent_token"] = "***" if cfg.get("agent_token") else ""
+            # (servers() already ran above; embedded entry has no token)
             sec = cfg.get("security") or {}
             cfg["security"] = {"totp_enabled": bool(sec.get("totp_enabled")),
                                "require_totp_privileged": bool(sec.get("require_totp_privileged"))}
-            servers()
             self.send_json({"config": cfg, "state": store.state,
                             "rclone": rclone_path(), "service": service_mode,
                             "version": VERSION})
@@ -705,6 +761,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": ok, "message": msg, "id": srv["id"]})
         elif self.path in ("/api/servers/connect", "/api/servers/test-one", "/api/servers/disconnect", "/api/servers/remove"):
             srv = next((s for s in servers() if s["id"] == data.get("id")), None)
+            if srv and srv.get("embedded") and not self.path.endswith(("/test-one", "/connect")):
+                return self.send_json({"ok": False, "message":
+                    "This KirraNAS is auto-connected because KirraBackup "
+                    "runs inside it — it cannot be disconnected or removed. "
+                    "Add other KirraNAS servers below if you have more."})
             if self.path.endswith("/remove"):
                 store.config["servers"] = [s for s in servers() if s["id"] != data.get("id")]
                 store.save_config(); store.log("KirraNAS removed (no NAS files deleted)")
@@ -894,6 +955,8 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/servers/edit":
             srv=next((x for x in servers() if x["id"]==data.get("id")),None)
             if not srv: return self.send_json({"ok":False,"message":"Server not found — refresh."})
+            if srv.get("embedded"):
+                return self.send_json({"ok":False,"message":"This KirraNAS is auto-connected (no secret key) — nothing to edit. Add another KirraNAS for a second NAS."})
             if data.get("name"): srv["name"]=data["name"]
             if data.get("url"): srv["url"]=data["url"]
             if data.get("token"): srv["token"]=protect_secret(data["token"])

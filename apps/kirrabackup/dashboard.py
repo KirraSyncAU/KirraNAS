@@ -202,7 +202,7 @@ details{margin:6px 0}summary{cursor:pointer}
 <section class="panel" data-tab="servers" data-sub="My KirraNAS servers"><div class="card"><h2>🖥 My KirraNAS servers</h2>
 <p class="muted">Add <b>multiple</b> KirraNAS servers. Each connects with its own <b>secret key</b> — like the KirraWatch agent token. Get the key in KirraNAS portal → Settings → Security → Agent keys (create one per PC, revoke anytime), paste it here once. It is never shown again.</p>
 <div id="servers"></div></div></section>
-<section class="panel" data-tab="servers" data-sub="Add KirraNAS"><div class="card"><h2>＋ Add KirraNAS server</h2>
+<section class="panel" data-tab="servers" data-sub="Add KirraNAS"><div class="card"><h2>＋ Add KirraNAS server</h2><p class="muted" id="embeddednote"></p>
 <label>Name<input id="sname" placeholder="Home KirraNAS"></label>
 <label>KirraNAS address<input id="surl" placeholder="http://kirranas.local:8768"></label>
 <label>Secret key</label><div class="pwrow"><input id="skey" type="password" placeholder="Paste secret key from KirraNAS portal" autocomplete="off"><button type="button" class="eye" title="Show/hide" onclick="toggleEye('skey',this)">👁</button></div>
@@ -668,8 +668,11 @@ async function cfgAdd(kind){const eng=$('cfgengine').value;
  if(mode==='mirror')kwConfirm('Mirror deletes extras','Mirror / rclone sync DELETES extra files at the destination. Continue?',v=>{if(v)go(true)});else go(false)}
 async function refresh(){try{const s=await api('/api/state');S=s;
  const servers=s.config.servers||[],conn=servers.filter(x=>x.status==='connected');
- $('mode').textContent=conn.length?`🟢 Connected to ${conn.map(x=>x.name).join(', ')} — reporting backup/sync progress`
+ const emb=s.config.embedded_nas;
+ $('mode').textContent=emb?`🟢 Running inside KirraNAS (${emb.name}) — this NAS is auto-connected, no secret key needed`
+   :conn.length?`🟢 Connected to ${conn.map(x=>x.name).join(', ')} — reporting backup/sync progress`
    :'Standalone on this PC — no VM, LXC or KirraNAS needed';
+ const en=$('embeddednote');if(en)en.innerHTML=emb?`🟢 <b>This KirraNAS (${esc(emb.name)}) is already auto-connected</b> — see Added KirraNAS servers. Only use this form to add <b>another</b> KirraNAS (its address + secret key from that NAS).`:'';
  $('connlight').innerHTML=servers.length?`${light(conn.length?'connected':'failed')} ${conn.length}/${servers.length} KirraNAS connected`:'';
  $('engine').textContent='Version '+(s.version||'')+' · rclone: '+(s.rclone||'not found — built-in copy engine for local folders')+' · service: '+(s.service?'running':'dashboard only');
  const jobs=s.config.jobs||[],pairs=s.config.sync_pairs||[];
@@ -684,12 +687,12 @@ async function refresh(){try{const s=await api('/api/state');S=s;
  $('e8').innerHTML=e8.map(([n,ok])=>`<div>${ok?'🟢':'🔴'} ${n}</div>`).join('')+
   `<div class="bar"><i style="width:${e8.filter(x=>x[1]).length*20}%"></i></div><div class="muted">${e8.filter(x=>x[1]).length*20}% E8 ready (evidence seen, not a maturity score)</div>`;
  const srvHtml=servers.length?servers.map(x=>`<div class="card">${light(x.status)} <b>${esc(x.name)}</b>
-  <span class="muted">${esc(x.url)} · ${esc(x.status||'disconnected')}${x.last_seen?' · last seen '+esc(x.last_seen):''}${x.error?' · '+esc(x.error):''}</span><br>
+  <span class="muted">${esc(x.url)} · ${esc(x.status||'disconnected')}${x.embedded?' · auto-connected (embedded, no secret key)':''}${x.last_seen?' · last seen '+esc(x.last_seen):''}${x.error?' · '+esc(x.error):''}</span><br>
   <button onclick="serverAction('test','${x.id}')">🔌 Test</button>
-  ${x.status==='connected'?`<button onclick="serverAction('disconnect','${x.id}')">⏏ Disconnect</button>`
+  ${x.embedded?'':x.status==='connected'?`<button onclick="serverAction('disconnect','${x.id}')">⏏ Disconnect</button>`
     :`<button onclick="serverAction('connect','${x.id}')">🟢 Connect</button>`}
-  <button onclick="editServer('${x.id}')">✏ Edit</button>
-  <button onclick="removeServer('${x.id}','${esc(x.name)}')">🗑 Delete</button>
+  ${x.embedded?'':`<button onclick="editServer('${x.id}')">✏ Edit</button>
+  <button onclick="removeServer('${x.id}','${esc(x.name)}')">🗑 Delete</button>`}
   <button data-item="${encodeURIComponent(JSON.stringify(serverItems().find(y=>y.server_id===x.id)||{label:x.name,path:'',status:x.status||'',kind:'server',server_id:x.id,url:x.url||''}))}" onclick="selectLeft(this)">⚙ Configure backup</button></div>`).join('')
   :'<p class="muted">No KirraNAS added yet — standalone mode. Add one in “Add KirraNAS”.</p>';
  $('servers').innerHTML=srvHtml;$('ovservers').innerHTML=srvHtml;
