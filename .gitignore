@@ -14,3 +14,15 @@ apps/kirrabackup/*
 !apps/kirrabackup/manifest.json
 __pycache__/
 !apps/kirrabackup/icon.png
+# KirraNVR server embedded for offline native install / app ISO.
+# Agent EXE/MSI are large, hash-verified at build/serve time, never in git.
+!apps/kirranvr/
+apps/kirranvr/*
+!apps/kirranvr/app.py
+!apps/kirranvr/VERSION
+!apps/kirranvr/assets/
+apps/kirranvr/assets/*
+!apps/kirranvr/assets/icon.svg
+!apps/kirranvr/downloads/
+apps/kirranvr/downloads/*
+!apps/kirranvr/downloads/README.md

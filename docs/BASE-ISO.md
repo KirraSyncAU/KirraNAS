@@ -54,17 +54,68 @@ Environment equivalents: `KIRRA_APP_NAME`, `KIRRA_APP_SLUG`,
 `KIRRA_APP_ICON`, `KIRRA_DEFAULT_APP`, `KIRRA_APP_PORT`.
 `--dry-run` prints the resolved overlay without building.
 
-## Implemented vs documented
+## Implemented (portal consumes the manifest)
 
 - **Implemented in `build-iso.sh`:** parameters + validation, ISO
   filename, volume label, boot-menu naming, icon copy, overlay
-  manifest in the image, dry-run output. Covered by
-  `tests/test_kirranas.py` (base-ISO overlay tests).
-- **Documented, not yet consumed:** the portal/first-boot reading
-  `iso-overlay.json` to auto-open/auto-install `--default-app` and
-  brand the landing page with `--app-icon`. Until that lands, an app
-  ISO boots as KirraNAS with the app available in the App Store
-  Default section (user choice), and the manifest is the contract.
+  manifest in the image (now including `default_app_version` from
+  `apps/<default-app>/VERSION`), dry-run output.
+- **Implemented in the portal (`app.py`, 31 Dec 2026):** first boot /
+  portal startup reads `/etc/kirranas/iso-overlay.json`
+  (`iso_overlay()` / `overlay_default_app_id()`). When `default_app`
+  names a bundle, that app is **default-installed once** in the
+  background with task-bar progress (native systemd where it has a
+  native install, e.g. KirraNVR; Docker otherwise), is **visible in
+  the left menu and on the dashboard**, opens through the Gatekeeper
+  (Continue with KirraNAS SSO, or the app's own login/setup), and
+  brands the login page, web-app manifest and `/app-icon` with
+  `--app-name` / `--app-icon`. Uninstalling it is respected (it never
+  reinstalls itself), as is opting out with config
+  `default_apps_install=false` or `overlay_default_app_install=false`.
+- **Plain KirraNAS ISO unchanged:** `default_app` is empty, so nothing
+  above fires — KirraNVR in particular stays App Store chosen-only
+  with no left-menu entry on plain KirraNAS (Rasel, 30 Dec 2026).
+  Covered by `tests/test_iso_overlay_kirranvr.py` and
+  `tests/test_default_apps.py`.
+
+## KirraNVR ISO (amd64)
+
+KirraNVR's own brand/logo, base KirraNAS + KirraNVR default-installed:
+
+```bash
+sudo bash ./build-iso.sh --arch=amd64 --version=0.3.15 \
+  --app-name=KirraNVR --app-slug=kirranvr \
+  --app-icon=assets/kirranvr-icon.svg \
+  --default-app=kirranvr --app-port=8770
+# -> kirranvr-0.3.15-amd64.iso   (volume label KIRRANVR)
+```
+
+- The KirraNVR **server 0.3.15 is embedded** in the image
+  (`apps/kirranvr/app.py`, version-stamped `apps/kirranvr/VERSION`,
+  camera icon asset) and baked to
+  `/opt/kirranas/apps/kirranvr`, so the native install works
+  **offline** — no GitHub download. `ffmpeg` (+ `avahi-utils`,
+  `libpam0g`) is in the app-ISO package list.
+- `--app-icon` defaults to `assets/kirranvr-icon.svg` (the KirraNVR
+  camera icon) for `--default-app=kirranvr` if not given.
+- **Windows Desktop Agent: Setup EXE + MSI only** (agent 0.3.7:
+  `KirraNVRAgent-Setup-0.3.7.exe` 144,779,265 B, SHA256
+  `8d240454…d323b9`; `KirraNVRAgent-0.3.7.msi` 155,279,360 B, SHA256
+  `98fecf4d…a1aef`). The installers are not in git and are never
+  faked. If the real files are present at build time
+  (`KIRRA_AGENT_DOWNLOADS_DIR`, or `apps/kirranvr/downloads/`), the
+  builder size+SHA256-verifies them (build fails on mismatch) and
+  bakes them to `/opt/kirranvr/downloads/` in the image. If absent,
+  the ISO still builds and KirraNVR's Sources → Desktop Agents card
+  says plainly the agent is **not hosted on this KirraNVR yet** and
+  to place the files in `/opt/kirranvr/downloads/` (the native unit
+  sets `KIRRANVR_DOWNLOADS_DIR` there; `<KirraNVR home>/downloads`
+  and `/srv/kirranvr/downloads` are also searched). No build kit is
+  served or baked. See `apps/kirranvr/downloads/README.md`.
+- Dry-run first on any host:
+  `bash ./build-iso.sh --dry-run --arch=amd64 --version=0.3.15 --app-name=KirraNVR --app-slug=kirranvr --app-icon=assets/kirranvr-icon.svg --default-app=kirranvr --app-port=8770`
+  prints the overlay, embedded version, ffmpeg and whether each
+  agent installer is present-verified / present-BAD / absent.
 
 ## Rules
 

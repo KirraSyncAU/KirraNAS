@@ -295,6 +295,8 @@ def overview():
             "mem_total": mem_total, "mem_used": (mem_total - mem_avail) if mem_total and mem_avail else None,
             "uptime_s": uptime, "volumes": vols,
             "docker": bool(shutil.which("docker")) and not NAS_ONLY, "demo": DEMO,
+            "iso_overlay": {"app_name": overlay_app_name(),
+                            "default_app": overlay_default_app_id()},
             "arch": MACHINE, "nas_only": NAS_ONLY,
             "privilege": privilege_status()}
 
@@ -971,11 +973,19 @@ def uninstall_app(app_id, remove_data=False, confirm="", role="user"):
             # State record + default-app resurrection guard.
             st2 = state(); (st2.setdefault("apps", {})).pop(app_id, None)
             save_state(st2)
-            if app_id in DEFAULT_INSTALLED_BUNDLES and not DEMO:
-                cfg = config()
-                if not cfg.get("default_apps_attempted_v3"):
+            if app_id in effective_default_installed_bundles() and not DEMO:
+                cfg = config(); changed = False
+                if app_id in DEFAULT_INSTALLED_BUNDLES and \
+                        not cfg.get("default_apps_attempted_v3"):
                     cfg["default_apps_attempted_v2"] = True
                     cfg["default_apps_attempted_v3"] = True
+                    changed = True
+                if app_id == overlay_default_app_id() and \
+                        not cfg.get(_overlay_attempted_key(app_id)):
+                    # Uninstalling the app-ISO default is respected.
+                    cfg[_overlay_attempted_key(app_id)] = True
+                    changed = True
+                if changed:
                     save_json(CONFIG_PATH, cfg)
             if remove_data:
                 msg = (f"🗑️ {name} completely removed — containers/service, app folder "
@@ -2311,6 +2321,95 @@ def _bundle_present(bundle_id, apps=None):
                 or (folder / "docker-compose.yml").exists()
                 or (folder / "native" / "installed.json").exists())
 
+# --- Base-ISO overlay consumption (Rasel, 30-31 Dec 2026) ---
+# One base KirraNAS ISO; an app ISO (e.g. KirraNVR) is the same base
+# with /etc/kirranas/iso-overlay.json naming a default_app. The portal
+# consumes that manifest here: the overlay app becomes default-installed
+# (native where it has a native install), visible in the left menu and
+# on the dashboard, and brands the login/manifest with the app name and
+# icon. A plain KirraNAS ISO ships default_app="" and behaves exactly
+# as before -- in particular KirraNVR stays chosen-only there, with no
+# left-menu entry. Uninstalling the overlay app, or config
+# default_apps_install=false / overlay_default_app_install=false, is
+# respected: it never reinstalls itself.
+def iso_overlay():
+    """Validated overlay manifest dict, or {} on a plain KirraNAS."""
+    paths = []
+    env = os.environ.get("KIRRANAS_ISO_OVERLAY", "").strip()
+    if env:
+        paths.append(Path(env))
+    paths += [Path("/etc/kirranas/iso-overlay.json"),
+              ROOT / "iso-overlay.json",
+              Path("/opt/kirranas/iso-overlay.json")]
+    for f in paths:
+        try:
+            if f.is_file():
+                data = json.loads(f.read_text())
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            continue
+    return {}
+
+def overlay_default_app_id():
+    """Bundle id this ISO defaults to, or "" (plain KirraNAS ISO)."""
+    app_id = str(iso_overlay().get("default_app") or "").strip().lower()
+    if not app_id or app_id in ("kirranas", "none"):
+        return ""
+    if not re.match(r"^[a-z0-9][a-z0-9-]*$", app_id):
+        return ""
+    bundles = globals().get("BUNDLES") or []
+    if bundles and app_id not in {b.get("id") for b in bundles}:
+        return ""
+    return app_id
+
+def overlay_app_name():
+    name = str(iso_overlay().get("app_name") or "").strip()
+    return name[:60] if name and overlay_default_app_id() else ""
+
+def overlay_icon_file():
+    """Baked --app-icon file, or the overlay app's embedded icon."""
+    if not overlay_default_app_id():
+        return None
+    for ext in ("svg", "png", "webp", "ico", "jpg", "jpeg"):
+        f = ROOT / "assets" / f"app-icon.{ext}"
+        if f.is_file():
+            return f
+    f = EMBEDDED_APPS_DIR / overlay_default_app_id() / "assets" / "icon.svg"
+    return f if f.is_file() else None
+
+def effective_default_installed_bundles():
+    """Plain defaults plus the ISO overlay app (app ISO only)."""
+    out = list(globals().get("DEFAULT_INSTALLED_BUNDLES") or ())
+    app_id = overlay_default_app_id()
+    if app_id and app_id not in out:
+        out.append(app_id)
+    return tuple(out)
+
+def left_menu_app_ids():
+    """Left-menu app ids: KirraBackup always; the overlay app only on
+    its own app ISO (KirraNVR has no left-menu entry on plain NAS)."""
+    out = list(globals().get("LEFT_MENU_APP_IDS") or ())
+    app_id = overlay_default_app_id()
+    if app_id and app_id not in out:
+        out.append(app_id)
+    return tuple(out)
+
+def overlay_dock_html():
+    """Left-menu entry for the overlay app; "" on plain KirraNAS."""
+    app_id = overlay_default_app_id()
+    if not app_id:
+        return ""
+    name = overlay_app_name() or app_id
+    icon = ('<img src="/app-icon" alt="" width="22" height="22">'
+            if overlay_icon_file() else "\U0001F4F9")
+    return (f'<button class=dockbtn data-win=overlay-app '
+            f'onclick="window.open(\'/gate/{app_id}\',\'_blank\')">'
+            f'<span class=ic>{icon}</span>{html.escape(name)}</button>')
+
+def _overlay_attempted_key(app_id):
+    return f"overlay_default_app_attempted_{app_id}"
+
 def _default_install_plan(apps=None):
     """Bundles to actually install for the default set: KirraCloud +
     KirraOffice + KirraPhotos (Rasel, 26 Dec 2026) and KirraBackup
@@ -2333,13 +2432,17 @@ def _default_install_plan(apps=None):
             plan.append("kirraphotos-app")       # KirraPhotos
     if not _bundle_present("kirrabackup", apps):
         plan.append("kirrabackup")               # KirraBackup & Sync
+    overlay = overlay_default_app_id()
+    if overlay and overlay not in plan and not _bundle_present(overlay, apps):
+        plan.append(overlay)  # app ISO only; plain KirraNAS: never
     return plan
 
 def _default_install_mode(bundle_id):
     """KirraBackup defaults to the native systemd install (light,
     works on 32-bit, no Docker needed); an existing Docker install
     is preserved because the plan only lists missing bundles."""
-    return "native" if bundle_id == "kirrabackup" else "docker"
+    # KirraBackup and KirraNVR (embedded server, offline) go native.
+    return "native" if bundle_id in ("kirrabackup", "kirranvr") else "docker"
 
 def install_default_apps():
     """Manual 'Install default apps': KirraCloud, KirraOffice
@@ -2350,6 +2453,8 @@ def install_default_apps():
     cfg = config(); cfg["default_apps_installed"] = True
     cfg["default_apps_attempted_v2"] = True
     cfg["default_apps_attempted_v3"] = True
+    if overlay_default_app_id():
+        cfg[_overlay_attempted_key(overlay_default_app_id())] = True
     if not DEMO:
         save_json(CONFIG_PATH, cfg)
     if not plan:
@@ -2363,7 +2468,10 @@ def install_default_apps():
         else:
             errors.append(r.get("error") or bid)
     audit("apps.default.install",
-          "KirraCloud + KirraOffice + KirraPhotos + KirraBackup (default): " + ", ".join(plan))
+          "KirraCloud + KirraOffice + KirraPhotos + KirraBackup"
+          + (f" + {overlay_app_name() or overlay_default_app_id()} (ISO overlay)"
+             if overlay_default_app_id() else "")
+          + " (default): " + ", ".join(plan))
     if errors and not jobs:
         return {"ok": False, "error": "; ".join(errors)}
     return {"ok": True, "job": jobs[0] if jobs else None, "jobs": jobs,
@@ -2417,17 +2525,32 @@ def ensure_default_apps():
         cfg = config()
         if cfg.get("default_apps_install") is False:
             return False
-        if cfg.get("default_apps_attempted_v3"):
+        overlay = overlay_default_app_id()
+        if overlay and cfg.get("overlay_default_app_install") is False:
+            overlay = ""  # admin opted the overlay app out
+        base_done = bool(cfg.get("default_apps_attempted_v3"))
+        overlay_done = bool(overlay and cfg.get(_overlay_attempted_key(overlay)))
+        if base_done and (not overlay or overlay_done):
             return False
         plan = _default_install_plan()
+        if cfg.get("overlay_default_app_install") is False:
+            plan = [b for b in plan if b != overlay_default_app_id()]
+        if base_done:
+            plan = [b for b in plan if b == overlay]
+        if overlay_done:
+            plan = [b for b in plan if b != overlay]
         cfg["default_apps_attempted_v2"] = True
         cfg["default_apps_attempted_v3"] = True
+        if overlay:
+            cfg[_overlay_attempted_key(overlay)] = True
         save_json(CONFIG_PATH, cfg)
         if not plan:
             return False
         if not NAS_ONLY and not shutil.which("docker"):
-            # Docker defaults wait for Docker; KirraBackup is native.
-            plan = [b for b in plan if b == "kirrabackup"]
+            # Docker defaults wait for Docker; native defaults
+            # (KirraBackup, overlay KirraNVR) install regardless.
+            plan = [b for b in plan
+                    if _default_install_mode(b) == "native"]
             if not plan:
                 return False
         started = []
@@ -2436,7 +2559,10 @@ def ensure_default_apps():
             if r.get("ok"):
                 started.append(bid)
         audit("apps.default.auto_install",
-              "KirraCloud + KirraOffice + KirraPhotos + KirraBackup (default installed): "
+              "KirraCloud + KirraOffice + KirraPhotos + KirraBackup"
+              + (f" + {overlay_app_name() or overlay} (ISO overlay)"
+                 if overlay else "")
+              + " (default installed): "
               + (", ".join(started) or "none started"))
         return bool(started)
     except Exception:
@@ -8568,7 +8694,7 @@ BUNDLES=[{"id":"kirraoffice","name":"KirraOffice (OnlyOffice documents)","port":
 {"id":"kirrateam-vault","name":"KirraTeam Vault (Vaultwarden)","port":8222,"description":"Team password manager: organizations, shared collections, admin reset. Login: click Use single sign-on, enter <kirranas-username>@kirranas.local"},
 {"id":"duplicati","name":"Duplicati (encrypted versioned backup)","port":8200,"description":"Upstream Duplicati, credited: AES-256 encrypted, deduplicated, versioned backups with retention. Gate front door; set its web password first open."},
 {"id":"urbackup","name":"UrBackup (PC image+file backup)","port":55414,"description":"Upstream UrBackup (AGPL), credited: client/server file and whole-disk image backup for Windows/Linux/macOS PCs. Gate front door; create admin first open."},
-{"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"Auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Continue with KirraNAS SSO. Standalone: github.com/KirraSyncAU/KirraNVR"},
+{"id":"kirranvr","name":"KirraNVR (cameras)","port":8770,"description":"KirraNVR 0.3.15 cameras: auto-discover ONVIF/RTSP cameras, one-click add with brand suggestions, live view grid, recording to pool/share with schedule + retention. Server is embedded in KirraNAS, so the native (systemd, ffmpeg) install works offline; Windows Desktop Agent download is Setup EXE + MSI only. Continue with KirraNAS SSO or its own login/setup. On plain KirraNAS it is installed only if you choose; on the KirraNVR ISO it is the default app. Standalone: github.com/KirraSyncAU/KirraNVR"},
 {"id":"pikistudio","name":"PikiStudio (video editor)","port":8768,"builtin":True,"description":"Free open-source video editor by Arib Mahmud, built into KirraNAS — no Docker, no setup, no separate account. Opens behind your KirraNAS login; import media from your pools/shares/home and save projects and exported videos back to the NAS. Optional Python/FFmpeg render engine built in (v0.6.0): background renders on the NAS with progress, cancel and preflight warnings; browser export always stays available."},
 {"id":"kirraencode","name":"KirraEncode","port":8765,"description":"Safe x265 encoding queue: browse-and-select source/output folders on pools, homes and mounts, originals untouched, progress per job. Docker or native (ffmpeg included); open via gatekeeper, HTTPS on 8477."},
 {"id":"kirrabackup","name":"KirraBackup & Sync","port":8766,"description":"KirraBackup & Sync 0.3.8. ⭐ Default installed with KirraNAS (backup is a core NAS function) and in the left menu; uninstalling it is respected and it will not reinstall itself. Scheduled backup and sync jobs (selectable rclone flags, edit jobs in place, left-panel remote tree) (rclone engine, credited upstream; incremental/full/mirror), Immich preset, versioned copies, Essential Eight checklist and restore; pools, homes and mounts visible. Docker or native (rclone included), data in /srv/kirra-apps/kirrabackup; open via Gatekeeper (Continue with KirraNAS SSO or its own login, first-run wizard), HTTPS on 8478. Windows Backup PCs connect with a scoped token from Settings → Integration — no admin password shared. KirraBackup & Sync 0.3.8 is the standard backup app (Ashi's icon); existing jobs/settings are preserved on update."},
@@ -8705,7 +8831,8 @@ def dashboard_bundle_apps(st, cfg, apps_dir=None, port_open=None, running_names=
             or bool(check_port(b["port"]))
         installed = bool(rec.get("installed")) or compose.exists() or running or (base/b["id"]/"native"/"installed.json").exists()
         configured = cameras if b["id"] == "kirranvr" else False
-        if installed or configured or b["id"] in DASHBOARD_ALWAYS_BUNDLES:
+        if installed or configured or b["id"] in DASHBOARD_ALWAYS_BUNDLES \
+                or b["id"] == overlay_default_app_id():
             out.append(dict(b, _installed=installed, _running=running and installed,
                             _configured=configured, _mode=rec.get("mode","docker")))
     return out
@@ -8895,6 +9022,10 @@ def app_icon_svg(app_id="", name="", category="", size=18):
     if app_id == "kirrabackup":
         return (f'<img class=licon src="/kirrabackup-icon.png" '
                 f'alt="KirraBackup & Sync icon" width="{size}" height="{size}">')
+    if app_id and app_id == overlay_default_app_id() and overlay_icon_file():
+        return (f'<img class=licon src="/app-icon" '
+                f'alt="{html.escape(overlay_app_name() or app_id)} icon" '
+                f'width="{size}" height="{size}">')
     paths=_ICON_PATHS[app_icon_name(app_id,name,category)]
     return (f'<svg class=licon width="{size}" height="{size}" viewBox="0 0 24 24" '
             f'fill="none" stroke="currentColor" stroke-width="2" '
@@ -8909,7 +9040,7 @@ def optional_bundle_not_installed(app_id):
     when nothing is installed. KirraWatch is optional, NOT default:
     it is not in DEFAULT_INSTALLED_BUNDLES and ensure_default_apps
     never installs it."""
-    if DEMO or app_id in DEFAULT_INSTALLED_BUNDLES: return False
+    if DEMO or app_id in effective_default_installed_bundles(): return False
     bundle=next((b for b in BUNDLES if b["id"]==app_id),None)
     if not bundle or bundle.get("builtin"): return False
     try:
@@ -10059,6 +10190,7 @@ Wants=network-online.target
 ExecStart=/usr/bin/python3 /opt/kirranvr/app.py --port 8770
 WorkingDirectory=/opt/kirranvr
 Environment=KIRRANVR_HOME={home}
+Environment=KIRRANVR_DOWNLOADS_DIR=/opt/kirranvr/downloads
 Environment=KIRRANVR_OIDC_ISSUER=https://{host}:8768
 Environment=KIRRANVR_OIDC_CLIENT_ID={client['client_id']}
 Environment=KIRRANVR_OIDC_CLIENT_SECRET={client['client_secret']}
@@ -10337,20 +10469,48 @@ def install_bundle_native(bundle_id, job_id=None):
             "bundle":True,"mode":"native"}
         save_state(st); upd(100,"Done","DEMO native install simulated")
         return {"ok":True,"message":"✅ KirraNVR native (systemd) install simulated in demo — unit written, no Docker. On a real NAS: apt python3/ffmpeg, /opt/kirranvr/app.py, kirranvr.service enabled.","log":log}
-    # Real install
-    upd(15,"Installing native packages (python3, ffmpeg)…")
-    if shutil.which("apt-get"):
-        r=subprocess.run("apt-get update -qq && apt-get install -y -qq python3 ffmpeg avahi-utils libpam0g",
-                         shell=True,capture_output=True,text=True,timeout=900)
-        log += (r.stdout+r.stderr).splitlines()[-10:]
+    # Real install. The KirraNVR ISO (and KirraNAS) bake ffmpeg in, so
+    # apt is only touched when a dependency is actually missing --
+    # the app-ISO first boot works fully offline.
+    if shutil.which("python3") and shutil.which("ffmpeg"):
+        upd(15,"Native packages already present (python3, ffmpeg)…")
+        log.append("python3 + ffmpeg present; no apt download needed.")
+    else:
+        upd(15,"Installing native packages (python3, ffmpeg)…")
+        if shutil.which("apt-get"):
+            r=subprocess.run("apt-get update -qq && apt-get install -y -qq python3 ffmpeg avahi-utils libpam0g",
+                             shell=True,capture_output=True,text=True,timeout=900)
+            log += (r.stdout+r.stderr).splitlines()[-10:]
+            if r.returncode!=0:
+                return {"ok":False,"message":"Native package install failed — check internet/DNS, then Retry. Log below.","log":log}
+    # Embedded server first (apps/kirranvr, version-stamped): the ISO
+    # carries KirraNVR 0.3.15, so no GitHub download is needed. The
+    # GitHub fetch stays only as a fallback for installs whose
+    # embedded copy is missing.
+    Path("/opt/kirranvr/downloads").mkdir(parents=True,exist_ok=True)
+    embedded = EMBEDDED_APPS_DIR / "kirranvr" / "app.py"
+    if embedded.is_file():
+        version = ""
+        try:
+            version = (EMBEDDED_APPS_DIR / "kirranvr" / "VERSION").read_text().strip()
+        except Exception:
+            pass
+        upd(45,f"Installing embedded KirraNVR {version or ''} (offline)…")
+        shutil.copy2(embedded, "/opt/kirranvr/app.py")
+        for extra in ("VERSION",):
+            src = EMBEDDED_APPS_DIR / "kirranvr" / extra
+            if src.is_file():
+                shutil.copy2(src, Path("/opt/kirranvr") / extra)
+        assets = EMBEDDED_APPS_DIR / "kirranvr" / "assets"
+        if assets.is_dir():
+            shutil.copytree(assets, "/opt/kirranvr/assets", dirs_exist_ok=True)
+        log.append(f"KirraNVR {version} copied from embedded apps/kirranvr (offline).")
+    else:
+        upd(45,"Downloading KirraNVR…")
+        r=subprocess.run(["curl","-fsSL","https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/app.py",
+                          "-o","/opt/kirranvr/app.py"],capture_output=True,text=True,timeout=300)
         if r.returncode!=0:
-            return {"ok":False,"message":"Native package install failed — check internet/DNS, then Retry. Log below.","log":log}
-    upd(45,"Downloading KirraNVR…")
-    Path("/opt/kirranvr").mkdir(parents=True,exist_ok=True)
-    r=subprocess.run(["curl","-fsSL","https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/app.py",
-                      "-o","/opt/kirranvr/app.py"],capture_output=True,text=True,timeout=300)
-    if r.returncode!=0:
-        return {"ok":False,"message":"Could not download KirraNVR from GitHub — check internet/DNS, then Retry.","log":log+[r.stderr[-300:]]}
+            return {"ok":False,"message":"Embedded KirraNVR is missing and it could not be downloaded from GitHub — check internet/DNS, then Retry.","log":log+[r.stderr[-300:]]}
     # free port 8770 from Docker bundle if running
     compose=folder/"docker-compose.yml"
     if compose.exists() and shutil.which("docker"):
@@ -12305,7 +12465,7 @@ def page(username="admin"):
                     +("🖥️ <b>Native</b>: systemd service on the OS, lighter, works on 32-bit. " if _m['native']=="available" else f"🖥️ Native: {_m['native']} — {_m['note']} ")
                     +"Your choice; data/config is kept if you switch.</p>")
         _docker_btn="" if NAS_ONLY else f"<button onclick=\"bundle('{b['id']}','docker')\">🐳 Install Docker</button>"
-        _badge=("⭐ Default installed" if b['id'] in DEFAULT_INSTALLED_BUNDLES
+        _badge=("⭐ Default installed" if b['id'] in effective_default_installed_bundles()
                 else "Kirra app" if is_kirra_app(b) else "Normal app")
         _ann=next((x for x in bundle_apps if x["id"]==b["id"]),None)
         if _ann is not None:
@@ -12642,6 +12802,7 @@ body.menu-max .dockexpand{display:flex}
 <div class=dockgroup data-group=apps><button class=dockgrouphead onclick="toggleDockGroup(this)" aria-expanded=true aria-label="Toggle Kirra Apps group">📦 Kirra Apps <span class=chev>▾</span></button>
 __STORE_DOCK__
 <button class=dockbtn data-win=backup onclick="openModule('backup','KirraBackup & Sync',980,680,true)"><span class=ic><img src="/kirrabackup-icon.png" alt="" width="22" height="22"></span>KirraBackup</button>
+__OVERLAY_DOCK__
 <button class=dockbtn data-win=vault onclick="openModule('vault','KirraVault — KeePass',980,680,true)"><span class=ic>🔐</span>KirraVault</button>
 __DOCKER_DOCK__
 </div>
@@ -15937,6 +16098,7 @@ refresh();setInterval(refresh,10000);
             "__NASONLY_NOTE__": (f"<p class=muted>⚠ {NAS_ONLY_MSG}</p>" if NAS_ONLY else ""),
             "__STORE_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=store onclick=\"openModule('store','App Store',980,680,true)\"><span class=ic>🛍️</span>App Store</button>"),
             "__DOCKER_DOCK__": ("" if NAS_ONLY else "<button class=dockbtn data-win=docker onclick=\"openModule('docker','Docker Manager',980,680)\"><span class=ic>🐳</span>Docker</button>"),
+            "__OVERLAY_DOCK__": overlay_dock_html(),
             "__STORE_BTN__": ("" if NAS_ONLY else "<button onclick=\"openModule('store','App Store',980,680,true)\">🛍️ App Store</button>"),
                         "__SYSTEM_PANELS__": '<p class=muted>KirraNAS own system tools — everything built in, one login, no extra panel needed.</p><div class=appgrid><div class=appcard><div class=apphead><div class=appicon>🌐</div><div><h3>Network</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Interfaces, static IP / DHCP, hostname, DNS</p><div class=btnrow><button onclick="openModule(\'network\',\'Network\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>🗄️</div><div><h3>Storage & Disks</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Pools, disks, SMART health, import/export</p><div class=btnrow><button onclick="openModule(\'storage\',\'Storage & Disks\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>⚙️</div><div><h3>Services</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Start, stop and restart system services</p><div class=btnrow><button onclick="openModule(\'services\',\'Services\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>🗓️</div><div><h3>Scheduler — Tasks & Cron</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Scheduled jobs and cron</p><div class=btnrow><button onclick="openModule(\'tasks\',\'Scheduler — Tasks & Cron\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>📜</div><div><h3>Logs</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>System and service logs</p><div class=btnrow><button onclick="openModule(\'logs\',\'Logs\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>🧾</div><div><h3>Audit Log</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Who changed what, and when</p><div class=btnrow><button onclick="openModule(\'audit\',\'Audit Log\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>💻</div><div><h3>Shell</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Host shell in the portal</p><div class=btnrow><button onclick="openModule(\'shell\',\'Shell\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>👥</div><div><h3>Users</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Users, groups and permissions</p><div class=btnrow><button onclick="openModule(\'users\',\'Users\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>📁</div><div><h3>Shares</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>SMB/NFS shares and access</p><div class=btnrow><button onclick="openModule(\'shares\',\'Shares\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>🐳</div><div><h3>Docker</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Containers and images</p><div class=btnrow><button onclick="openModule(\'docker\',\'Docker\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>🛡️</div><div><h3>KirraBackup</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>Backup jobs, sync and restore</p><div class=btnrow><button onclick="openModule(\'backup\',\'KirraBackup\')">Open</button></div></div><div class=appcard><div class=apphead><div class=appicon>🔧</div><div><h3>Settings</h3><p class=muted>KirraNAS built-in</p></div></div><p class=desc>SSH, printers, SSL, remote access</p><div class=btnrow><button onclick="openModule(\'settings\',\'Settings\')">Open</button></div></div></div>',
             "__WEBMIN__": "", "__COSMOS__": "", "__CASAOS__": "", "__PWHEALTH_JS__": PASSWORD_HEALTH_JS}
@@ -15963,14 +16125,17 @@ class Handler(BaseHTTPRequestHandler):
         if DEMO: return True
         return self.session() is not None
     def login_page(self,setup=False,err=""):
-        title="Create admin account" if setup else "KirraNAS login"
+        _ov_name = overlay_app_name()
+        _brand = (_ov_name + " · KirraNAS OS") if _ov_name else "KirraNAS OS"
+        _logo = "/app-icon" if overlay_icon_file() else "/icon.webp"
+        title="Create admin account" if setup else ((_ov_name + " login") if _ov_name else "KirraNAS login")
         hint=("Create a portal admin account. You can also sign in with your "
               "Debian/Ubuntu user (root or a sudo user) once the service runs as root."
               if setup else
               "Sign in with your Debian/Ubuntu user (root or a sudo user), "
               "or your portal admin account. Username is not "
               "case-sensitive; password is.")
-        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href=/icon.webp><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'+('?next='+__import__('urllib.parse',fromlist=['quote']).quote(__import__('urllib.parse',fromlist=['parse_qs']).parse_qs(__import__('urllib.parse',fromlist=['urlparse']).urlparse(self.path).query).get('next',[''])[0],safe='') if 'next=' in self.path else '')}><img class=logo src=/icon.webp alt='KirraNAS OS logo'><div class=brand>KirraNAS OS</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required autocomplete=username><input name=password id=setupPw type=password placeholder=Password required autocomplete={'new-password data-pw-health' if setup else 'current-password'}>{'<input name=confirm type=password placeholder="Repeat password" required autocomplete=new-password data-pw-confirm-for=setupPw>' if setup else ''}<input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button><script>document.querySelectorAll('input[type=password]').forEach(i=>{{
+        body=f"""<!doctype html><html><head><meta charset=utf-8><title>{title}</title><link rel=icon href={_logo}><style>body{{font-family:system-ui;background:#17102b;color:#f3efff;display:grid;place-items:center;height:100vh}}form{{background:#241a45;padding:28px;border-radius:16px;max-width:340px;text-align:center}}.logo{{width:96px;height:96px;border-radius:22px;margin:0 auto 6px;display:block}}.brand{{font-size:26px;font-weight:800;letter-spacing:.5px}}.tag{{color:#e8b64c;font-size:13px;margin:2px 0 10px}}input,button{{display:block;margin:10px 0;padding:10px;border-radius:8px;width:100%;box-sizing:border-box}}button{{background:#e8b64c;border:0;font-weight:700}}p{{color:#cbbcff;font-size:14px}}</style></head><body><form method=POST action={'/setup' if setup else '/login'+('?next='+__import__('urllib.parse',fromlist=['quote']).quote(__import__('urllib.parse',fromlist=['parse_qs']).parse_qs(__import__('urllib.parse',fromlist=['urlparse']).urlparse(self.path).query).get('next',[''])[0],safe='') if 'next=' in self.path else '')}><img class=logo src={_logo} alt='{_brand} logo'><div class=brand>{_brand}</div><div class=tag>Open source · No limitations · No subscription</div><h1 style='font-size:18px'>{title}</h1><p>{err}</p><p>{hint}</p><input name=username placeholder=Username required autocomplete=username><input name=password id=setupPw type=password placeholder=Password required autocomplete={'new-password data-pw-health' if setup else 'current-password'}>{'<input name=confirm type=password placeholder="Repeat password" required autocomplete=new-password data-pw-confirm-for=setupPw>' if setup else ''}<input name=code inputmode=numeric placeholder='2FA code (if enabled)'><button>{'Create admin' if setup else 'Login'}</button><script>document.querySelectorAll('input[type=password]').forEach(i=>{{
  const b=document.createElement('button');b.type='button';b.textContent='👁';
  b.title='Show/hide password';b.style.cssText='width:auto;position:absolute;right:8px;top:50%;transform:translateY(-50%);margin:0;padding:4px 8px;background:transparent';
  const w=document.createElement('div');w.style.cssText='position:relative;margin:10px 0';
@@ -16503,7 +16668,7 @@ management, and NAS mounts are not visible to those users.</p>
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers(); self.wfile.write(body); return
-        if not DEMO and path not in ("/login","/setup","/icon.webp","/kirrabackup-icon.png","/manifest.json"):
+        if not DEMO and path not in ("/login","/setup","/icon.webp","/kirrabackup-icon.png","/manifest.json","/app-icon"):
             if not self.authed():
                 if path.startswith("/api/"):
                     return self.send_json({"ok":False,"error":"login required"},401)
@@ -16591,10 +16756,17 @@ management, and NAS mounts are not visible to those users.</p>
                 "ok": True, "version": WINDOWS_BACKUP_AGENT_VERSION,
                 "downloads": windows_backup_agent_downloads()})
         elif path == "/manifest.json":
-            return self.send_json({"name":"KirraNAS OS","short_name":"KirraNAS",
+            _ov_name = overlay_app_name()
+            return self.send_json({
+                "name": (_ov_name + " (KirraNAS)") if _ov_name else "KirraNAS OS",
+                "short_name": _ov_name or "KirraNAS",
                 "start_url":"/","display":"standalone","background_color":"#17102b",
                 "theme_color":"#17102b",
-                "icons":[{"src":"/icon.webp","sizes":"512x512","type":"image/webp"}]})
+                "icons":[{"src": "/app-icon" if overlay_icon_file() else "/icon.webp",
+                          "sizes":"512x512",
+                          "type": "image/svg+xml" if overlay_icon_file()
+                                  and overlay_icon_file().suffix == ".svg"
+                                  else "image/webp"}]})
         if path.startswith("/help-img/"):
             name = path[len("/help-img/"):].strip("/")
             if name.replace("-","").isalnum():
@@ -16616,6 +16788,21 @@ management, and NAS mounts are not visible to those users.</p>
                 self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             else:
                 self.send_json({"error": "no icon"}, 404)
+        elif path == "/app-icon":
+            # App-ISO branding icon (--app-icon baked into the image,
+            # else the overlay app's embedded icon). 404 on plain NAS.
+            icon = overlay_icon_file()
+            if icon:
+                ctype = {".svg": "image/svg+xml", ".png": "image/png",
+                         ".webp": "image/webp", ".ico": "image/x-icon",
+                         ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}.get(
+                             icon.suffix.lower(), "application/octet-stream")
+                body = icon.read_bytes()
+                self.send_response(200); self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            else:
+                self.send_json({"error": "no app icon"}, 404)
         elif path == "/icon.webp":
             icon = ROOT / "assets" / "icon.webp"
             if icon.exists():

@@ -4205,7 +4205,7 @@ class BaseIsoOverlayTests(unittest.TestCase):
             self.assertIn(frag, script)
         doc = (root / "docs/BASE-ISO.md").read_text()
         self.assertIn("one base", doc.lower())
-        self.assertIn("Implemented vs documented", doc)
+        self.assertIn("Implemented (portal consumes the manifest)", doc)
 
     def test_overlay_dry_run(self):
         import subprocess

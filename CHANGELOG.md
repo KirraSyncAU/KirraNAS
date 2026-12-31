@@ -2,6 +2,24 @@
 
 ## Unreleased — 30 Dec 2026 (Rasel)
 
+- 📹 **KirraNVR amd64 ISO support in the base builder (31 Dec
+  2026):** the portal now consumes `/etc/kirranas/iso-overlay.json` —
+  on an app ISO the `--default-app` is default-installed once
+  (native where available), visible in the left menu/dashboard,
+  opens via Gatekeeper SSO or its own login, and brands
+  login/manifest/`/app-icon`; uninstall/opt-out respected. Plain
+  KirraNAS is unchanged (KirraNVR chosen-only, no left menu there).
+  KirraNVR server **0.3.15 is embedded** (`apps/kirranvr/`,
+  version-stamped, camera icon) so native install works offline,
+  with `ffmpeg` in the app-ISO package list. Windows agent download
+  stays **Setup EXE + MSI only** (0.3.7, sizes/SHA256 pinned): real
+  installers are hash-verified and baked to
+  `/opt/kirranvr/downloads/` only if present at build time,
+  otherwise KirraNVR plainly says not hosted yet + placement path —
+  no fake binaries, no build kit. Build:
+  `sudo bash ./build-iso.sh --arch=amd64 --version=0.3.15 --app-name=KirraNVR --app-slug=kirranvr --app-icon=assets/kirranvr-icon.svg --default-app=kirranvr --app-port=8770`
+  → `kirranvr-0.3.15-amd64.iso`. No release published.
+
 - 🏠 **KirraNAS is the primary panel — product-name audit
   (Rasel, 30 Dec 2026):** README, Help, feature checklist, install
   guide/illustration and App Store cards no longer headline optional

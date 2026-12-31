@@ -35,6 +35,35 @@ case "$APP_SLUG" in *[!a-z0-9-]*|"") echo "Bad --app-slug: $APP_SLUG (a-z0-9-)" 
 case "$APP_PORT" in *[!0-9]*|"") echo "Bad --app-port: $APP_PORT" >&2; exit 1;; esac
 [ -z "$APP_ICON" ] || [ -f "$APP_ICON" ] || { echo "ERROR: --app-icon not found: $APP_ICON" >&2; exit 1; }
 VOLID="$(printf '%s' "$APP_SLUG" | tr 'a-z-' 'A-Z_' | cut -c1-32)"
+# KirraNVR ISO defaults to its own camera icon (assets/kirranvr-icon.svg,
+# from the KirraNVR repo favicon work) unless --app-icon overrides it.
+SCRIPT_DIR_EARLY="$(cd "$(dirname "$0")" && pwd)"
+if [ "$DEFAULT_APP" = kirranvr ] && [ -z "$APP_ICON" ] && [ -f "$SCRIPT_DIR_EARLY/assets/kirranvr-icon.svg" ]; then
+  APP_ICON="$SCRIPT_DIR_EARLY/assets/kirranvr-icon.svg"
+fi
+# Windows Desktop Agent installers (EXE + MSI only, agent 0.3.7). Large
+# and not in git: baked into a KirraNVR ISO only when the real files are
+# present at build time (KIRRA_AGENT_DOWNLOADS_DIR or
+# apps/kirranvr/downloads/) AND hash-verify; otherwise the ISO ships
+# with KirraNVR's plain "not hosted yet" card and the placement path
+# /opt/kirranvr/downloads/. Never fake binaries, never a build kit.
+AGENT_EXE="KirraNVRAgent-Setup-0.3.7.exe"
+AGENT_EXE_SIZE=144779265
+AGENT_EXE_SHA256=8d24045473342fcdc6ebcdc8dd368ff7a347c2ed9a558c15652105ea27d323b9
+AGENT_MSI="KirraNVRAgent-0.3.7.msi"
+AGENT_MSI_SIZE=155279360
+AGENT_MSI_SHA256=98fecf4d28fde3ab30ffe49617472aed33f436ce345e8166aac697c4d3ba1aef
+agent_dl_dir() {
+  if [ -n "${KIRRA_AGENT_DOWNLOADS_DIR:-}" ]; then printf '%s' "$KIRRA_AGENT_DOWNLOADS_DIR";
+  else printf '%s' "$SCRIPT_DIR_EARLY/apps/kirranvr/downloads"; fi
+}
+agent_file_state() { # file size sha -> present-verified|present-BAD|absent
+  local f="$(agent_dl_dir)/$1"
+  [ -f "$f" ] || { echo absent; return; }
+  if [ "$(stat -c%s "$f" 2>/dev/null)" = "$2" ] && \
+     [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$3" ]; then echo present-verified;
+  else echo present-BAD; fi
+}
 case "$ARCH" in amd64|i386) ;; *) echo "Unsupported arch: $ARCH (amd64|i386)" >&2; exit 1;; esac
 # Debian 13 (trixie) dropped i386 as a release architecture (no installer/
 # live images), so the 32-bit NAS-only build uses bookworm. 32-bit has no
@@ -81,6 +110,12 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "[dry-run] packages: python3 samba samba-ad-dc krb5-user nfs rclone $([ "$ARCH" = amd64 ] && echo docker.io docker-compose || echo '(no Docker on 32-bit)')"
   echo "[dry-run] hook: copy KirraNAS to /opt/kirranas, enable kirranas.service (port 8768); optional apps bundled (KirraWatch v0.5.0, install only if chosen)"
   echo "[dry-run] overlay: app_name=$APP_NAME app_slug=$APP_SLUG default_app=${DEFAULT_APP:-none} app_port=$APP_PORT app_icon=${APP_ICON:-none} volid=$VOLID"
+  if [ "$DEFAULT_APP" = kirranvr ]; then
+    echo "[dry-run] kirranvr: embedded server apps/kirranvr (VERSION $(cat "$SCRIPT_DIR_EARLY/apps/kirranvr/VERSION" 2>/dev/null || echo MISSING)) baked to /opt/kirranas/apps/kirranvr; packages += ffmpeg avahi-utils libpam0g; native default install offline"
+    echo "[dry-run] kirranvr agent EXE: $(agent_file_state "$AGENT_EXE" "$AGENT_EXE_SIZE" "$AGENT_EXE_SHA256") ($AGENT_EXE)"
+    echo "[dry-run] kirranvr agent MSI: $(agent_file_state "$AGENT_MSI" "$AGENT_MSI_SIZE" "$AGENT_MSI_SHA256") ($AGENT_MSI)"
+    echo "[dry-run] kirranvr agent placement if absent: /opt/kirranvr/downloads/ (plain not-hosted card until placed)"
+  fi
   echo "[dry-run] lb build  ->  $OUT"
   exit 0
 fi
@@ -251,6 +286,16 @@ docker-compose
 grub-efi-amd64-bin
 EOF
 fi
+if [ "$DEFAULT_APP" = kirranvr ]; then
+  # KirraNVR native dependencies baked in (ffmpeg is also in the base
+  # list; named again here so the app ISO never depends on apt at
+  # first boot -- camera snapshot/stream/record need ffmpeg offline).
+  cat >> config/package-lists/kirranas.list.chroot <<'EOF'
+ffmpeg
+avahi-utils
+libpam0g
+EOF
+fi
 # ZFS: zfsutils alone ships no kernel module. zfs-dkms must build it in the
 # chroot, which needs dkms + headers matching the live kernel flavour, or
 # zfs-load-module.service fails at boot (seen on Proxmox, 24 Dec 2026).
@@ -303,14 +348,42 @@ cp -a "$REPO_DIR"/assets "$REPO_DIR"/scripts config/includes.chroot/opt/kirranas
 mkdir -p config/includes.chroot/opt/kirranas/apps && cp -a "$REPO_DIR"/apps/kirraphotos-app config/includes.chroot/opt/kirranas/apps/ 2>/dev/null || true
 cp -a "$REPO_DIR"/apps/kirraplaysuite config/includes.chroot/opt/kirranas/apps/ 2>/dev/null || true
 for _a in kirraencode kirrabackup kirrawatch; do cp -a "$REPO_DIR/apps/$_a" config/includes.chroot/opt/kirranas/apps/ 2>/dev/null || true; done
+# KirraNVR server embedded (apps/kirranvr, version-stamped) so the
+# native install works offline on every ISO; it is only the DEFAULT
+# app on the KirraNVR overlay ISO, chosen-only on plain KirraNAS.
+# Agent EXE/MSI are never copied from here (see below).
+mkdir -p config/includes.chroot/opt/kirranas/apps/kirranvr
+cp -a "$REPO_DIR/apps/kirranvr/app.py" "$REPO_DIR/apps/kirranvr/VERSION" config/includes.chroot/opt/kirranas/apps/kirranvr/
+cp -a "$REPO_DIR/apps/kirranvr/assets" "$REPO_DIR/apps/kirranvr/downloads" config/includes.chroot/opt/kirranas/apps/kirranvr/
+rm -f "config/includes.chroot/opt/kirranas/apps/kirranvr/downloads/$AGENT_EXE" \
+      "config/includes.chroot/opt/kirranas/apps/kirranvr/downloads/$AGENT_MSI"
+if [ "$DEFAULT_APP" = kirranvr ]; then
+  [ -f "$REPO_DIR/apps/kirranvr/app.py" ] || { echo "ERROR: embedded KirraNVR missing (apps/kirranvr/app.py)" >&2; exit 1; }
+  mkdir -p config/includes.chroot/opt/kirranvr/downloads
+  for _spec in "$AGENT_EXE $AGENT_EXE_SIZE $AGENT_EXE_SHA256" "$AGENT_MSI $AGENT_MSI_SIZE $AGENT_MSI_SHA256"; do
+    set -- $_spec
+    case "$(agent_file_state "$1" "$2" "$3")" in
+      present-verified)
+        cp -a "$(agent_dl_dir)/$1" "config/includes.chroot/opt/kirranvr/downloads/$1"
+        log "KirraNVR agent baked (hash verified): $1" ;;
+      present-BAD)
+        echo "ERROR: $1 in $(agent_dl_dir) does not match expected size/SHA256 -- refusing to bake an unverified installer" >&2; exit 1 ;;
+      absent)
+        log "KirraNVR agent NOT baked: $1 not present at build time; KirraNVR will show its plain not-hosted card until an admin places it in /opt/kirranvr/downloads/" ;;
+    esac
+  done
+fi
 mkdir -p config/includes.chroot/opt/kirranas/docs && cp -a "$REPO_DIR"/docs/screenshot-*.svg config/includes.chroot/opt/kirranas/docs/ 2>/dev/null || true
 
 # Base-ISO overlay manifest: the ONE place app-ISO identity lives.
 # Portal/first-boot reads /etc/kirranas/iso-overlay.json (default app
 # to open/install, app port); base KirraNAS ISO ships slug=kirranas.
 mkdir -p config/includes.chroot/etc/kirranas
+DEFAULT_APP_VERSION=""
+[ -n "$DEFAULT_APP" ] && [ -f "$REPO_DIR/apps/$DEFAULT_APP/VERSION" ] && \
+  DEFAULT_APP_VERSION="$(tr -d ' \n' < "$REPO_DIR/apps/$DEFAULT_APP/VERSION")"
 cat > config/includes.chroot/etc/kirranas/iso-overlay.json <<OVEREOF
-{"app_name": "$APP_NAME", "app_slug": "$APP_SLUG", "default_app": "$DEFAULT_APP", "app_port": $APP_PORT, "base": "kirranas", "version": "$VERSION", "arch": "$ARCH"}
+{"app_name": "$APP_NAME", "app_slug": "$APP_SLUG", "default_app": "$DEFAULT_APP", "default_app_version": "$DEFAULT_APP_VERSION", "app_port": $APP_PORT, "base": "kirranas", "version": "$VERSION", "arch": "$ARCH"}
 OVEREOF
 cp config/includes.chroot/etc/kirranas/iso-overlay.json config/includes.chroot/opt/kirranas/iso-overlay.json
 if [ -n "$APP_ICON" ]; then
