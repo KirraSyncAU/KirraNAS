@@ -1,7 +1,7 @@
 'use strict';
 /* KirraPlay Suite service worker: cache the app shell only.
    Never cache /api (live library, rooms, signed stream URLs) or /auth. */
-var CACHE = 'kirraplay-suite-shell-v18';
+var CACHE = 'kirraplay-suite-shell-v20';
 var SHELL = [
   './',
   './index.html',

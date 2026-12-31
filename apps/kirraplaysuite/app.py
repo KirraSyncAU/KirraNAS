@@ -20,7 +20,34 @@ import urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.7.7"
+VERSION = "0.7.9"
+BUILD = "0.7.9+20261231"
+# Help -> About standard (Rasel, 30 Dec 2026): no separate About tab;
+# About lives inside Help, mode-aware (standalone play/media/cast modes
+# name their own app and repo; suite mode names KirraPlaySuite).
+MODE_REPOS = {"suite": "KirraPlaySuite", "play": "KirraPlay",
+              "media": "KirraMedia", "cast": "KirraCast"}
+ORG = "KirraSyncAU"
+CONTACT = "KirraSyncAU@gmail.com"
+
+
+def about_info():
+    """Help -> About details for the running mode. No secrets, ever."""
+    repo = MODE_REPOS.get(MODE, "KirraPlaySuite")
+    base = "https://github.com/KirraSyncAU/" + repo
+    return {
+        "app": APP_NAME, "version": VERSION, "build": BUILD,
+        "mode": MODE, "repo": repo, "repo_url": base,
+        "org": ORG, "org_url": "https://github.com/KirraSyncAU",
+        "releases_url": base + "/releases",
+        "changelog_url": base + "/blob/main/CHANGELOG.md",
+        "issues_url": base + "/issues",
+        "licence": "MIT", "contact": CONTACT,
+        "credit": ("Concept, idea, product vision and project "
+                   "management \u2014 Rasel Mahmud (founder, "
+                   "KirraSyncAU). Developers: Ashi and Arizrah."),
+    }
+
 # Standalone modes (Phase 2 step 4): one codebase, four entry points.
 # KIRRAPLAY_MODE=suite (default, all three apps) | play | media | cast.
 # A single-app mode opens on that app and hides the other apps' nav;
@@ -2127,6 +2154,25 @@ def ytdlp_path():
 _ytdlp_install = {"status": "idle", "progress": 0, "message": ""}
 _ytdlp_lock = threading.Lock()
 
+def js_runtime_path():
+    """Find deno/node for yt-dlp YouTube challenge checks: explicit env,
+    PATH, the KirraPlay data-folder tools (Docker bundle drops deno
+    there), then the usual system locations (native bundle). PATH alone
+    missed the data-folder deno when the service PATH was minimal, so
+    fetch/download failed 'format not available' on hub12 while the
+    same build worked on a host with deno on PATH."""
+    env = os.environ.get("KIRRAPLAY_JS_RUNTIME", "")
+    cands = [("deno", env), ("deno", shutil.which("deno") or ""),
+             ("deno", os.path.join(HOME, "tools", "deno")),
+             ("deno", "/usr/local/bin/deno"), ("deno", "/usr/bin/deno"),
+             ("node", shutil.which("node") or ""),
+             ("node", os.path.join(HOME, "tools", "node")),
+             ("node", "/usr/local/bin/node"), ("node", "/usr/bin/node")]
+    for name, path in cands:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return name, path
+    return "", ""
+
 def ytdlp_status():
     path = ytdlp_path()
     version = ""
@@ -2140,7 +2186,9 @@ def ytdlp_status():
             version = ""
     with _ytdlp_lock:
         install = dict(_ytdlp_install)
+    js_name, js_path = js_runtime_path()
     return {"available": bool(path), "version": version, "install": install,
+            "js_runtime": js_name, "js_runtime_path": js_path,
             "formats": [{"id": k, "label": v[0]}
                         for k, v in DOWNLOAD_FORMATS.items()],
             "guidance": ("" if path else
@@ -2174,7 +2222,7 @@ def _run_ytdlp_install():
                            timeout=300)
         step(45, "Downloading the downloader (yt-dlp)…")
         pip = os.path.join(venv, "bin", "pip")
-        subprocess.run([pip, "install", "--upgrade", "yt-dlp"],
+        subprocess.run([pip, "install", "--upgrade", "yt-dlp[default]"],
                        check=True, capture_output=True, text=True,
                        timeout=900)
         if not ytdlp_path():
@@ -2198,14 +2246,11 @@ def ytdlp_common_args():
     come back missing/storyboard-only and downloads fail with
     'Requested format is not available' even though the video is fine
     (other downloaders bundle this). No cookies, no DRM/age bypass."""
-    args = []
-    for name in ("deno", "node"):
-        path = shutil.which(name)
-        if path:
-            args += ["--js-runtimes", "%s:%s" % (name, path),
-                     "--remote-components", "ejs:github"]
-            break
-    return args
+    name, path = js_runtime_path()
+    if path:
+        return ["--js-runtimes", "%s:%s" % (name, path),
+                "--remote-components", "ejs:github"]
+    return []
 
 def _ytdlp_json(url, playlist=False, timeout=60):
     cmd = [ytdlp_path(), "--dump-single-json", "--no-warnings",
@@ -2976,10 +3021,21 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def _cookie_attrs(self):
+        # Behind the KirraNAS HTTPS proxy (Gatekeeper iframe, possibly
+        # NAS hostname vs app IP = cross-site) SameSite=Lax cookies are
+        # dropped in the frame and SSO loops back to loading/login.
+        # Forwarded-https requests get SameSite=None; Secure; direct
+        # LAN HTTP keeps Lax (None requires Secure).
+        if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https":
+            return "SameSite=None; Secure"
+        return "SameSite=Lax"
+
     def login_cookie(self, user_id):
         token = new_session(user_id)
         return {"Set-Cookie": "kirra_session=%s; Path=/; HttpOnly; "
-                "SameSite=Lax; Max-Age=%d" % (token, SESSION_DAYS * 86400)}
+                "%s; Max-Age=%d" % (token, self._cookie_attrs(),
+                                    SESSION_DAYS * 86400)}
 
     def public_base(self, toward_host=None):
         configured = os.environ.get("KIRRAPLAY_PUBLIC_URL", "")
@@ -2988,6 +3044,15 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_address[1]
         if toward_host:
             return "http://%s:%s" % (local_ip_toward(toward_host), port)
+        # Behind the KirraNAS HTTPS proxy Host is rewritten to
+        # 127.0.0.1:<backend>; the public address is in
+        # X-Forwarded-Host/Proto. Ignoring it built
+        # http://127.0.0.1:8772 redirect/stream URLs (SSO loop,
+        # broken download/stream links over HTTPS).
+        fwd_host = (self.headers.get("X-Forwarded-Host") or "").strip()
+        fwd_proto = (self.headers.get("X-Forwarded-Proto") or "").strip()
+        if fwd_host and fwd_proto in ("http", "https"):
+            return "%s://%s" % (fwd_proto, fwd_host)
         host = self.headers.get("Host") or ("127.0.0.1:%s" % port)
         return "http://" + host
 
@@ -3568,7 +3633,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(302)
         self.send_header("Location", doc["authorization_endpoint"] + "?" + params)
         self.send_header("Set-Cookie", "kirra_oidc_state=%s; Path=/; HttpOnly; "
-                         "SameSite=Lax; Max-Age=600" % state)
+                         "%s; Max-Age=600" % (state, self._cookie_attrs()))
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -3628,16 +3693,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             user = self.current_user()
             return self.send_json({
-                "app": APP_NAME, "version": VERSION,
+                "app": APP_NAME, "version": VERSION, "build": BUILD,
+                "about": about_info(),
                 "mode": MODE, "areas": MODE_AREAS,
                 "default_area": DEFAULT_AREA,
                 "needs_setup": user_count() == 0,
                 "user": ({"username": user["username"],
                           "is_admin": bool(user["is_admin"])} if user else None),
                 "ffmpeg": bool(ffmpeg_path()),
-                "yt_dlp": bool(ytdlp_path()),
-                "js_runtime": next((n for n in ("deno", "node")
-                                    if shutil.which(n)), ""),
                 "oidc_enabled": oidc_enabled(),
                 "online_metadata": False})
         user = self.require_user()
@@ -4310,7 +4373,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             drop_session(self.cookie_token())
             return self.send_json({"ok": True}, extra_headers={
-                "Set-Cookie": "kirra_session=; Path=/; HttpOnly; Max-Age=0"})
+                "Set-Cookie": "kirra_session=; Path=/; HttpOnly; %s; "
+                "Max-Age=0" % self._cookie_attrs()})
         user = self.require_user()
         if not user:
             return
@@ -4930,6 +4994,8 @@ def main():
     parser.add_argument("--port", type=int,
                         default=int(os.environ.get("KIRRAPLAY_PORT", "8771")))
     parser.add_argument("--host", default=os.environ.get("KIRRAPLAY_HOST", "0.0.0.0"))
+    parser.add_argument("--about", action="store_true",
+                        help="print Help -> About details and exit")
     parser.add_argument("--mode", choices=sorted(MODES), default=MODE,
                         help="suite (default) or a standalone app: "
                              "play, media or cast")
@@ -4938,6 +5004,19 @@ def main():
         globals()["MODE"] = args.mode
         globals()["APP_NAME"], globals()["MODE_AREAS"] = MODES[args.mode]
         globals()["DEFAULT_AREA"] = MODE_AREAS[0]
+    if args.about:
+        info = about_info()
+        print("⭐ About %s %s (build %s)" % (info["app"],
+              info["version"], info["build"]))
+        print("In the app: Help → ⭐ About, with 📋 Copy system info "
+              "(no passwords, tokens or secrets).")
+        print(info["credit"])
+        print("GitHub: %s (org %s)" % (info["repo_url"], info["org_url"]))
+        print("Releases/updates: %s" % info["releases_url"])
+        print("Changelog: %s" % info["changelog_url"])
+        print("Report an issue: %s" % info["issues_url"])
+        print("Licence: MIT. Copyright contact: " + CONTACT)
+        return
     init_db()
     ensure_download_worker()
     server = ThreadingHTTPServer((args.host, args.port), Handler)

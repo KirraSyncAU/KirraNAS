@@ -9638,7 +9638,13 @@ def _https_proxy_conn(client, client_ip, app_id, spec):
             _ctx.check_hostname=False; _ctx.verify_mode=_ssl.CERT_NONE
             backend=_ctx.wrap_socket(backend,server_hostname="127.0.0.1")
         req,upgrade=_rewrite_proxy_request(head, client_ip, backend_port)
-        backend.settimeout(120)
+        # WebSocket upgrades (MeTube socket.io, live progress) idle
+        # between messages; the old 120s recv timeout killed them and
+        # the download page reconnect-looped/stuck. Upgrades relay
+        # until either side closes; plain requests keep a generous
+        # timeout for long-poll/SSE/download responses.
+        backend.settimeout(None if upgrade else 600)
+        client.settimeout(None if upgrade else 600)
         backend.sendall(req+rest)
         up=threading.Thread(target=_relay,args=(client,backend),daemon=True)
         up.start()

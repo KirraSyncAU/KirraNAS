@@ -28,6 +28,7 @@
     <button type="button" class="nav-btn" data-area="help"><span class="help-mark" aria-hidden="true">?</span> Help</button>
   </nav>
   <div class="top-actions">
+    <button type="button" id="versionChip" class="version-chip" title="Help → About">v0.7.9</button>
     <span id="userChip" class="user-chip" hidden></span>
     <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle light or dark theme" title="Light / dark theme">◐</button>
     <button id="logoutBtn" class="btn btn-ghost" type="button" hidden>Sign out</button>
@@ -494,18 +495,34 @@
           <li id="ffmpegStatus">Checking audio conversion (FFmpeg) status…</li>
           <li id="versionStatus"></li>
         </ul>
-        <h2>About</h2>
-        <p>KirraPlay Suite — KirraPlay, KirraMedia and KirraCast in one bundle by KirraSyncAU.<br>
+        <h2 id="about">⭐ About <span id="aboutAppName">KirraPlay Suite</span></h2>
+        <p><strong id="aboutAppName2">KirraPlay Suite</strong> by
+        <a href="https://github.com/KirraSyncAU" target="_blank" rel="noopener">KirraSyncAU</a> —
+        KirraPlay, KirraMedia and KirraCast in one bundle.<br>
+        Version <strong id="aboutVersion">0.7.9</strong> · build <span id="aboutBuild">0.7.9+20261231</span><br>
         Concept, idea, product vision and project management — <strong>Rasel Mahmud</strong> (founder, KirraSyncAU).<br>
         Developers — <strong>Ashi</strong> and <strong>Arizrah</strong>, on his team.<br>
+        Licence: <strong>MIT</strong> · Copyright contact:
+        <a href="mailto:KirraSyncAU@gmail.com">KirraSyncAU@gmail.com</a><br>
         No subscription. No cloud account required.</p>
+        <ul class="about-links">
+          <li><a id="aboutRepoLink" href="https://github.com/KirraSyncAU/KirraPlaySuite" target="_blank" rel="noopener">GitHub repository</a>
+              (<a href="https://github.com/KirraSyncAU" target="_blank" rel="noopener">KirraSyncAU organisation</a>)</li>
+          <li><a id="aboutReleasesLink" href="https://github.com/KirraSyncAU/KirraPlaySuite/releases" target="_blank" rel="noopener">Releases / updates</a></li>
+          <li><a id="aboutChangelogLink" href="https://github.com/KirraSyncAU/KirraPlaySuite/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a></li>
+          <li><a id="aboutIssuesLink" href="https://github.com/KirraSyncAU/KirraPlaySuite/issues" target="_blank" rel="noopener">Report an issue</a></li>
+        </ul>
+        <p><button type="button" class="btn" id="copySysInfoBtn">📋 Copy system info</button>
+        <span class="muted">Copies app, version, build and browser details only — no passwords, tokens or secrets. Paste it into an issue report.</span></p>
+        <textarea id="sysInfoBox" rows="6" readonly hidden aria-label="System info (no secrets)"></textarea>
       </div>
     </section>
   </div>
 </main>
 
 <footer class="footer">
-  <p><strong>KirraPlay Suite</strong> by KirraSyncAU · Concept, idea, product vision and project management — Rasel Mahmud (founder) · Developers Ashi and Arizrah · No subscription</p>
+  <p><strong>KirraPlay Suite</strong> by KirraSyncAU · Concept, idea, product vision and project management — Rasel Mahmud (founder) · Developers Ashi and Arizrah · No subscription<br>
+  <button type="button" id="footerVersion" class="version-link" title="Help → About">KirraPlay Suite v0.7.9 · KirraSyncAU</button></p>
 </footer>
 
 <!-- Folder picker -->
@@ -562,5 +579,139 @@
   <button id="miniNext" class="icon-btn" type="button" aria-label="Next">⏭</button>
   <button id="miniOpen" class="btn small-btn" type="button">Open player</button>
 </div>
+<script>
+/* Kirra Build SOP login standard (Rasel approved 31 Dec 2026): password eye +
+   strength, Essential Eight, fixed status colours, Forgot/SSO, theme, favicon,
+   in-app modal + recovery codes copy/download/print. No browser popups. */
+(function(){if(window.__kirraLoginSop)return;window.__kirraLoginSop=1;
+function escK(s){return String(s??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+window.escK=escK;
+function kirraModal(html){return new Promise(res=>{document.querySelectorAll('.kirra-modal').forEach(e=>e.remove());
+ const w=document.createElement('div');w.className='kirra-modal';w.setAttribute('role','dialog');w.setAttribute('aria-modal','true');
+ w.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;z-index:9999;padding:16px';
+ w.innerHTML='<div style="background:#241a45;color:#f3efff;border:1px solid #4a3a7d;border-radius:14px;padding:20px;max-width:520px;width:100%;max-height:88vh;overflow:auto;text-align:left">'+html+'</div>';
+ document.body.appendChild(w);const f=w.querySelector('button,input');if(f)f.focus();res(w)})}
+function kirraClose(){const w=document.querySelector('.kirra-modal');if(w)w.remove()}
+async function kirraAlert(msg){msg=String(msg??'');
+ const codes=msg.match(/[A-Z0-9]{4,}-[A-Z0-9]{4,}(?:-[A-Z0-9]{4,})*/g);
+ if(/recovery codes/i.test(msg)&&codes&&codes.length>=3)return kirraRecoveryModal(codes);
+ const w=await kirraModal('<h3>ℹ️ Kirra</h3><p style="white-space:pre-wrap">'+escK(msg)+'</p><button class=btn id=kmOk>OK</button>');
+ return new Promise(r=>{w.querySelector('#kmOk').onclick=()=>{kirraClose();r(true)}})}
+async function kirraRecoveryModal(codes){
+ const w=await kirraModal('<h3>🔑 Save your recovery codes</h3>'
+ +'<p>🧭 Shown <b>ONCE</b> — each code works once if you forget your password or lose 2FA. Store them securely (password manager or printed copy). No backdoor, no default password.</p>'
+ +'<pre id=kmCodes style="font-size:16px;line-height:1.7">'+codes.join('\n')+'</pre>'
+ +'<p><button class=btn id=kmMask>🙈 Hide codes</button> <button class=btn id=kmCopy>📋 Copy</button> '
+ +'<button class=btn id=kmDl>⬇️ Download .txt</button> <button class=btn id=kmPrint>🖨 Print</button></p>'
+ +'<label><input type=checkbox id=kmSaved> I have saved these recovery codes securely</label>'
+ +'<p><button class=btn id=kmOk disabled>Continue</button></p>');
+ let masked=false;const pre=w.querySelector('#kmCodes');
+ w.querySelector('#kmMask').onclick=e=>{masked=!masked;
+  pre.textContent=masked?codes.map(()=>'••••-••••-••••').join('\n'):codes.join('\n');
+  e.target.textContent=masked?'👁 Show codes':'🙈 Hide codes'};
+ w.querySelector('#kmCopy').onclick=async()=>{try{await navigator.clipboard.writeText(codes.join('\n'));
+  w.querySelector('#kmCopy').textContent='✓ Copied'}catch(e){w.querySelector('#kmCopy').textContent='Copy failed — use Download'}};
+ w.querySelector('#kmDl').onclick=()=>{const a=document.createElement('a');
+  a.href='data:text/plain;charset=utf-8,'+encodeURIComponent('Kirra recovery codes — keep private, each works once\n\n'+codes.join('\n'));
+  a.download='kirra-recovery-codes.txt';a.click()};
+ w.querySelector('#kmPrint').onclick=()=>{const p=window.open('','_blank');
+  p.document.write('<h1>Kirra recovery codes</h1><p>Keep private. Each code works once.</p><pre style="font-size:18px">'+codes.join('\n')+'</pre>');p.document.close();p.print()};
+ const ok=w.querySelector('#kmOk');
+ w.querySelector('#kmSaved').onchange=e=>ok.disabled=!e.target.checked;
+ return new Promise(r=>{ok.onclick=()=>{kirraClose();r(true)}})}
+async function kirraConfirm(msg){const w=await kirraModal('<h3>⚠ Are you sure?</h3><p style="white-space:pre-wrap">'+escK(msg)+'</p><button class=btn id=kmYes>Yes, continue</button> <button class=btn id=kmNo>Cancel</button>');
+ return new Promise(r=>{w.querySelector('#kmYes').onclick=()=>{kirraClose();r(true)};
+  w.querySelector('#kmNo').onclick=()=>{kirraClose();r(false)}})}
+async function kirraPrompt(msg,def){const w=await kirraModal('<h3>✏️ Kirra</h3><p>'+escK(msg)+'</p><input id=kmIn style="width:100%" value="'+escK(def||'')+'"><p><button class=btn id=kmOk>OK</button> <button class=btn id=kmNo>Cancel</button></p>');
+ return new Promise(r=>{w.querySelector('#kmOk').onclick=()=>{const v=w.querySelector('#kmIn').value;kirraClose();r(v)};
+  w.querySelector('#kmNo').onclick=()=>{kirraClose();r(null)}})}
+function kirraConfirmSubmit(ev,msg){const f=ev.target;
+ if(f.dataset.kirraConfirmed)return true;ev.preventDefault();
+ kirraConfirm(msg).then(ok=>{if(ok){f.dataset.kirraConfirmed=1;f.requestSubmit()}});return false}
+window.kirraAlert=kirraAlert;window.kirraConfirm=kirraConfirm;window.kirraPrompt=kirraPrompt;
+window.kirraRecoveryModal=kirraRecoveryModal;window.kirraConfirmSubmit=kirraConfirmSubmit;
+function essential8Card(){return '<div class="card kirra-e8" style="margin-top:12px;text-align:left"><h3>🛡 Essential Eight recommendation</h3>'
+ +'<p>🧭 <b>Recommended for every Kirra install:</b> strong unique password (12+), turn on <b>2FA</b> after first login, save recovery codes, keep updates on, use a separate admin account, restrict admin rights, application control, macro settings, user hardening and regular backups.</p>'
+ +'<p><span style="background:#1d7a3a;color:#fff;border-radius:6px;padding:2px 8px;font-weight:700">Good</span> '
+ +'<span style="background:#e8b33d;color:#241a00;border-radius:6px;padding:2px 8px;font-weight:700">Caution</span> '
+ +'<span style="background:#c62828;color:#fff;border-radius:6px;padding:2px 8px;font-weight:700">Bad</span> '
+ +'<span style="background:#1565c0;color:#fff;border-radius:6px;padding:2px 8px;font-weight:700">Info</span> '
+ +'status colours stay the same in every theme.</p></div>'}
+window.essential8Card=essential8Card;
+function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
+ i.dataset.eye=1;const w=document.createElement('span');
+ w.style.cssText='position:relative;display:inline-flex;vertical-align:middle;max-width:100%';
+ if(i.parentNode){i.parentNode.insertBefore(w,i);w.appendChild(i)}i.style.paddingRight='38px';
+ const b=document.createElement('button');b.type='button';b.textContent='👁';b.title='Show/hide password';
+ b.setAttribute('aria-label','Show/hide password');b.className='pweye';
+ b.style.cssText='position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:2px 6px;background:transparent;border:0;cursor:pointer;font-size:15px;width:auto';
+ b.onclick=()=>{i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'👁':'🙈';i.focus()};
+ w.appendChild(b);
+ if(!/token|secret/i.test((i.id||'')+' '+(i.name||'')+' '+(i.placeholder||''))){
+  const m=document.createElement('div');m.className='pwstrength';m.setAttribute('aria-live','polite');
+  m.style.cssText='font-size:12px;margin:2px 0 6px;text-align:left';w.after(m);
+  const upd=()=>{const v=i.value;let s=0;if(v.length>=8)s++;if(v.length>=12)s++;
+   if(/[a-z]/.test(v)&&/[A-Z]/.test(v))s++;if(/\d/.test(v))s++;if(/[^A-Za-z0-9]/.test(v))s++;
+   const lab=['','Weak','Fair','Good','Strong','Excellent'][s];
+   const col=['#888','#e5484d','#f5a524','#f5d90a','#30a46c','#30a46c'][s];
+   m.innerHTML=v?'Password strength: <b style="color:'+col+'">'+lab+'</b> <span style="display:inline-block;width:90px;height:7px;background:#333;border-radius:4px;vertical-align:middle"><i style="display:block;height:7px;border-radius:4px;width:'+(s*20)+'%;background:'+col+'"></i></span> '+(v.length<12?'— 12+ characters recommended (Essential Eight)':'')
+    :'Password strength: <b style="color:#888">—</b> <span style="display:inline-block;width:90px;height:7px;background:#333;border-radius:4px;vertical-align:middle"></span> 12+ characters recommended (Essential Eight)'};
+  i.addEventListener('input',upd);upd();}
+});}
+window.pwEyes=pwEyes;
+function kirraLoginExtras(){
+ /* favicon */
+ if(!document.querySelector('link[rel*="icon"]')){const l=document.createElement('link');l.rel='icon';
+  l.href='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#3b1d7a"/><text x="32" y="44" font-size="36" text-anchor="middle" fill="#f5c542" font-family="sans-serif" font-weight="bold">K</text></svg>');
+  document.head.appendChild(l)}
+ /* theme selector (persisted) */
+ const applyTheme=t=>{document.documentElement.dataset.kirraTheme=t;
+  const bg={kirra:'',dark:'#0d0d12',light:'#f4f1ff',midnight:'#050510',teal:'#062a2a'}[t];
+  if(bg)document.body.style.background=bg;else document.body.style.background='';
+  document.body.style.color=(t=='light')?'#241547':''};
+ let theme='kirra';try{theme=localStorage.getItem('kirra-theme')||'kirra'}catch(e){}
+ applyTheme(theme);
+ if(!document.querySelector('#themesel,[data-kirra-theme-select]')){
+  const host=document.querySelector('header')||document.querySelector('.card,.box,.login,main')||document.body;
+  const lab=document.createElement('label');lab.className='chip';lab.title='App theme — status colours stay green/yellow/red/blue in every theme';
+  lab.innerHTML='🎨 Theme <select id=themesel data-kirra-theme-select aria-label="Theme">'
+   +['kirra|Kirra Purple','dark|Dark','light|Light','midnight|Midnight','teal|Teal']
+     .map(o=>{const p=o.split('|');return '<option value='+p[0]+(p[0]==theme?' selected':'')+'>'+p[1]+'</option>'}).join('')+'</select>';
+  lab.style.cssText='display:inline-flex;gap:6px;align-items:center;margin:6px 0;font-size:13px';
+  host.prepend(lab);
+  lab.querySelector('select').onchange=e=>{try{localStorage.setItem('kirra-theme',e.target.value)}catch(x){}applyTheme(e.target.value)}}
+ /* login form extras: confirm on setup, Forgot, SSO hint, Essential Eight */
+ document.querySelectorAll('form').forEach(f=>{
+  const pws=f.querySelectorAll('input[type=password]');
+  if(!pws.length||f.dataset.kirraLogin)return;f.dataset.kirraLogin=1;
+  const isSetup=/setup/i.test(f.action||'')||/create/i.test(f.textContent||'');
+  const main=[...pws].find(i=>/^(password|setupPassword|pw)$/i.test(i.name||i.id||''))||pws[0];
+  if(isSetup&&main&&![...pws].some(i=>/confirm|again|repeat|2$/i.test((i.name||'')+(i.id||'')))){
+   const c=document.createElement('input');c.type='password';c.name='confirm_password';
+   c.placeholder='Confirm password';c.required=true;c.autocomplete='new-password';
+   c.setAttribute('aria-label','Confirm password');main.after(c);
+   f.addEventListener('submit',e=>{if(c.value!==main.value){e.preventDefault();
+    kirraAlert('Passwords do not match — type the same password twice.');c.focus()}},true)}
+  if(!/forgot password/i.test(document.body.textContent)){
+   const fb=document.createElement('button');fb.type='button';fb.className='btn';fb.textContent='Forgot password?';
+   fb.style.cssText='margin:8px 6px 0 0';fb.onclick=()=>kirraAlert(
+    'Forgot password?\n\n• Open this app from KirraNAS Installed Apps and Continue with KirraNAS (SSO) if enabled, or ask a KirraNAS admin to reset your login.\n'
+    +'• Use a recovery code / 2FA backup code if this app gave you one at setup.\n'
+    +'• On the server console/SSH, the owner can reset the admin login (see Help → Account recovery).\n\n'
+    +'There is no backdoor and no default password — that protects your data.');
+   f.after(fb)}
+  if(!/Continue with KirraNAS/i.test(document.body.textContent)&&!/KirraNAS( —| -| sign| login|$)/i.test(document.title)){
+   const s=document.createElement('p');s.className='muted';
+   s.textContent='Or open from KirraNAS Installed Apps — Continue with KirraNAS (SSO) where enabled.';
+   f.after(s)}
+  if(!document.querySelector('.kirra-e8')&&!/Essential Eight recommendation/.test(document.body.textContent)){
+   const d=document.createElement('div');d.innerHTML=essential8Card();f.after(d)}
+ });
+ pwEyes();}
+try{new MutationObserver(()=>{pwEyes()}).observe(document.body,{childList:true,subtree:true})}catch(e){}
+if(document.readyState=='loading')document.addEventListener('DOMContentLoaded',kirraLoginExtras);
+else kirraLoginExtras();
+})();
+</script>
 </body>
 </html>
